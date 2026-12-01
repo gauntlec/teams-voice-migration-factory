@@ -6,6 +6,8 @@ import type { GeocodeConfig } from './records';
 
 /** One extra address as the form holds it: every value a string, as the other fields do. */
 export interface AddressEntry {
+  /** the saved address's id: sent back so saving the site keeps the address (and the E911 places in it) */
+  id?: string;
   label: string;
   address: string;
   latitude: string;
@@ -19,6 +21,7 @@ export function addressesToText(v: unknown): string {
   const list = Array.isArray(v) ? (v as Record<string, unknown>[]) : [];
   return JSON.stringify(
     list.map((a) => ({
+      ...(a.id ? { id: String(a.id) } : {}),
       label: String(a.label ?? ''),
       address: String(a.address ?? ''),
       latitude: a.latitude == null ? '' : String(a.latitude),
@@ -41,6 +44,7 @@ export function addressesToPayload(text: string | undefined) {
   return parseAddressText(text)
     .filter((a) => a.address.trim())
     .map((a) => ({
+      ...(a.id ? { id: a.id } : {}),
       label: a.label.trim(),
       address: a.address.trim(),
       latitude: a.latitude.trim() === '' || Number.isNaN(Number(a.latitude)) ? null : Number(a.latitude),

@@ -88,3 +88,32 @@ describe('notification requirements', () => {
     expect(e911NotificationSchema.safeParse({ mode: 'notification_only', notify: ['a@contoso.test'], dialOutNumber: '555-0100' }).success).toBe(false);
   });
 });
+
+describe('C1: where things are and what is still needed', () => {
+  it('turns the place picker value into columns and back', async () => {
+    const { e911PlaceRef, e911PlaceColumns, e911PlaceRefSchema } = await import('./e911');
+    const id = '0b7d1f3e-2c4a-4e5f-9a1b-2c3d4e5f6a7b';
+    expect(e911PlaceColumns('main')).toEqual({ address_id: null, place_id: null });
+    expect(e911PlaceColumns(null)).toEqual({ address_id: null, place_id: null });
+    expect(e911PlaceColumns(`address:${id}`)).toEqual({ address_id: id, place_id: null });
+    expect(e911PlaceColumns(id)).toEqual({ address_id: null, place_id: id });
+    expect(e911PlaceRef({ address_id: id, place_id: null })).toBe(`address:${id}`);
+    expect(e911PlaceRef({})).toBe('main');
+    expect(e911PlaceRefSchema.safeParse('').success).toBe(true);
+    expect(e911PlaceRefSchema.safeParse('address:nope').success).toBe(false);
+  });
+
+  it('lists the address, its confirmation and empty required items, only while E911 is on', async () => {
+    const { e911Missing, e911DefaultRequested, E911_ITEMS } = await import('./e911');
+    const none = Object.fromEntries(E911_ITEMS.map((i) => [i, 0])) as never;
+    const requested = e911DefaultRequested('DirectRouting');
+    expect(e911Missing({ on: true, addressText: '', confirmed: false, requested }, none)).toEqual([
+      'the civic address',
+      'places',
+      'internal subnets',
+      'trusted IP addresses',
+    ]);
+    expect(e911Missing({ on: true, addressText: '1 Main St', confirmed: true, requested }, { ...(none as object), places: 2, internal_subnets: 1, trusted_ips: 1 } as never)).toEqual([]);
+    expect(e911Missing({ on: false, addressText: '', confirmed: false, requested }, none)).toEqual([]);
+  });
+});

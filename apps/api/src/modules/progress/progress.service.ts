@@ -4,6 +4,7 @@ import { tenantDb } from '@tvmf/db';
 import {
   can,
   deriveSiteProgress,
+  e911Missing,
   progressShortDate,
   SR_OPEN_STATUSES,
   type CustomerProgress,
@@ -14,6 +15,8 @@ import {
 } from '@tvmf/shared';
 import type { AuthedUser, TenantContext } from '../../common/request';
 import { InjectDb, type Db } from '../../db/db.module';
+import { siteE911 } from '../data-collection/data-collection.service';
+import { e911CountsBySite } from '../data-collection/e911-counts';
 import { isSiteScoped } from '../data-collection/site-scope';
 import { BuildService } from '../build/build.service';
 
@@ -46,7 +49,26 @@ export class ProgressService {
     const s = tenantDb(this.db, t.schema);
     const fullView = can(user.role, 'build:read') && can(user.role, 'deployment:read');
 
-    let sitesQ = s.selectFrom('discovery_sites').select(['id', 'sitecode', 'name', 'mode', 'review_status']).orderBy('sitecode');
+    let sitesQ = s
+      .selectFrom('discovery_sites')
+      .select([
+        'id',
+        'sitecode',
+        'name',
+        'mode',
+        'review_status',
+        // E911 (C1): what the site still needs
+        'country',
+        'address',
+        'overview',
+        'e911_enabled',
+        'e911_requested',
+        'e911_address_confirmed_by_name',
+        'e911_address_confirmed_at',
+        'e911_address_confirmed_text',
+        'e911_notification',
+      ])
+      .orderBy('sitecode');
     if (isSiteScoped(t)) sitesQ = sitesQ.where('id', 'in', t.siteScope);
     const sites = await sitesQ.execute();
     const siteIds = sites.map((x) => x.id);
@@ -149,6 +171,12 @@ export class ProgressService {
       s.selectFrom('handover_packs').select(['version', 'status', 'issued_at', 'source']).orderBy('version', 'desc').execute(),
     ]);
     const rollupBySite = new Map(rollup.map((r) => [r.id, r]));
+    const e911Counts = await e911CountsBySite(s, siteIds);
+    const extraAddresses = await s.selectFrom('discovery_site_addresses').select(['site_id', 'label', 'address']).where('site_id', 'in', siteIds).orderBy('sort_order').execute();
+    const e911MissingOf = (site: (typeof sites)[number]) => {
+      const e = siteE911(site, extraAddresses.filter((a) => a.site_id === site.id));
+      return e911Missing({ ...e, confirmed: !!e.confirmation }, e911Counts.get(site.id)!);
+    };
 
     const runOf = (siteId: string, mode: 'dry_run' | 'execute'): ProgressRun | null => {
       const r = finishedRuns.find((x) => x.site_id === siteId && x.mode === mode);
@@ -197,6 +225,7 @@ export class ProgressService {
           draftVersion: draft?.version ?? null,
         },
         mode: site.mode,
+        e911Missing: e911MissingOf(site),
       };
       out.sites.push({ id: site.id, sitecode: site.sitecode, name: site.name, ...deriveSiteProgress(input, fullView) });
     }

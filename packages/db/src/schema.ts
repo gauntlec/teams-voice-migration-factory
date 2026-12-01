@@ -920,7 +920,56 @@ export interface DiscoveryNetworkTable {
   location: string | null;
   vlan_id: number | null;
   network_type: 'LAN' | 'WLAN' | null;
+  /** E911 (migration 0105): the address it's in (null = the main address) and the place in it (null = the whole building) */
+  address_id: ColumnType<string | null, string | null | undefined, string | null>;
+  place_id: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: Ts;
+}
+
+/* E911 chunk C1 (migration 0105, docs/E911-LOCATIONS.md section 3a): what Site Data collects, as typed. */
+
+/** Where a row is: an address (null = the site's main address) and a place in it (null = the whole building). */
+interface E911Where {
+  address_id: ColumnType<string | null, string | null | undefined, string | null>;
+  place_id: ColumnType<string | null, string | null | undefined, string | null>;
+}
+
+interface E911Row {
+  id: Generated<string>;
+  site_id: string;
+  description: string | null;
+  created_at: Ts;
+  updated_at: Ts;
+}
+
+/** A place inside one of a site's addresses ("Floor 2"). */
+export interface DiscoveryLocationsTable extends E911Row {
+  address_id: ColumnType<string | null, string | null | undefined, string | null>;
+  name: string;
+  sort_order: ColumnType<number, number | undefined, number>;
+}
+
+export interface DiscoveryWirelessAccessPointsTable extends E911Row, E911Where {
+  bssid: string;
+}
+
+export interface DiscoverySwitchesTable extends E911Row, E911Where {
+  chassis_id: string;
+}
+
+export interface DiscoverySwitchPortsTable extends E911Row, E911Where {
+  switch_id: string;
+  port_id: string;
+}
+
+export interface DiscoveryTrustedIpsTable extends E911Row {
+  ip_address: string;
+  mask: number | null;
+}
+
+export interface DiscoveryNetworkSitesTable extends E911Row {
+  name: string;
+  subnets: string | null;
 }
 
 export interface AttachmentsTable {
@@ -2008,6 +2057,12 @@ export interface DB {
   number_port_requests: NumberPortRequestsTable;
   number_port_request_items: NumberPortRequestItemsTable;
   discovery_network: DiscoveryNetworkTable;
+  discovery_locations: DiscoveryLocationsTable;
+  discovery_wireless_access_points: DiscoveryWirelessAccessPointsTable;
+  discovery_switches: DiscoverySwitchesTable;
+  discovery_switch_ports: DiscoverySwitchPortsTable;
+  discovery_trusted_ips: DiscoveryTrustedIpsTable;
+  discovery_network_sites: DiscoveryNetworkSitesTable;
   discovery_flows: DiscoveryFlowsTable;
   discovery_calling_policies: DiscoveryCallingPoliciesTable;
   phone_numbers: PhoneNumbersTable;
