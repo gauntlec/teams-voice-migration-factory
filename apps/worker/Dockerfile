@@ -34,9 +34,9 @@ FROM mcr.microsoft.com/powershell:7.4-debian-12 AS runtime-base-amd64
 
 # ARM64 (experimental, e.g. a 64-bit Raspberry Pi): the same PowerShell 7.4 from Microsoft's release page, unpacked where Microsoft's image puts it, with the
 # libraries it needs. Docker itself downloads the file and refuses it unless its SHA-256 is exactly the one pinned below (taken from Microsoft's published
-# hashes.sha256 for v7.4.21), so a changed or tampered download stops the build. To move to another 7.4.x release, change the version in the URL and the hash.
+# hashes.sha256 for v7.4.22), so a changed or tampered download stops the build. To move to another 7.4.x release, change the version in the URL and the hash.
 FROM debian:bookworm-slim AS runtime-base-arm64
-ADD --checksum=sha256:d0c216cec4c6c866fc15a105f039740228b53206f8576d2ed0bcd656a35ed6f6 https://github.com/PowerShell/PowerShell/releases/download/v7.4.21/powershell-7.4.21-linux-arm64.tar.gz /tmp/pwsh.tar.gz
+ADD --checksum=sha256:ef95973facf60cf735f6d8caef3383394b9e8200cbd078d6068f7e14ca6b9078 https://github.com/PowerShell/PowerShell/releases/download/v7.4.22/powershell-7.4.22-linux-arm64.tar.gz /tmp/pwsh.tar.gz
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates libicu72 libssl3 libgssapi-krb5-2 zlib1g libstdc++6 libgcc-s1 tzdata less; \
