@@ -22,6 +22,7 @@ import { HandsetCell, HandsetListFilterDropdown, HandsetTrackerCard, type Handse
 import { SiteSuggestionsCard } from './discovery/siteSuggestions';
 import { SiteChangesCard, SiteReviewBar } from './site/siteReview';
 import { goLiveQueryKey, SiteGoLive } from './site/siteGoLive';
+import { SiteE911Card } from './site/siteE911';
 import { NumberInventory, FlowImportButton, RaNumbersButton } from './site/siteNumbers';
 
 const useLocalStyles = makeStyles({
@@ -179,7 +180,7 @@ export function SiteWorkspace() {
   if (summary.isLoading) return <Spinner label="Loading site…" />;
   if (summary.isError) return <LoadError message={(summary.error as Error).message} />;
 
-  const { site, review, pendingChanges, callingPolicies, numberSummary, overview, contactUsers } = summary.data!;
+  const { site, review, pendingChanges, callingPolicies, numberSummary, overview, contactUsers, e911 } = summary.data!;
   const canReview = can('discovery:review');
   // Nothing is locked by the review: data keeps changing until the migration, and changes after submission are tracked.
   const locked = !can('discovery:write');
@@ -845,10 +846,11 @@ export function SiteWorkspace() {
 
       {tab === 'network' && (
         <>
+          <SiteE911Card base={base} siteId={siteId} e911={e911} canWrite={!locked} onChanged={refreshSummary} />
           <NetworkDiagramCard base={base} tid={tid ?? ''} siteId={siteId} />
           <PagedSection
-            title="Network (E911)"
-            hint="Internal and external subnets used for emergency-call location and media routing."
+            title="Subnets"
+            hint="Internal and external subnets, used for media routing and, where E911 is on, to work out where an emergency call is coming from."
             endpoint={`${base}/network`}
             queryKey={['network', tid, siteId]}
             params={{ siteId }}

@@ -29,6 +29,8 @@ export interface SiteSummary {
   overview: DiscoverySiteOverview;
   /** the users picked in the site's roles, so they show by name */
   contactUsers: import('./siteContacts').ContactUser[];
+  /** E911 for the site: the switch, the confirmed address, who is notified (docs/E911-LOCATIONS.md, C0) */
+  e911: import('@tvmf/shared').SiteE911;
 }
 
 export const TABS = [
@@ -67,7 +69,7 @@ export const TAB_LABEL: Record<TabKey, string> = {
   caps: 'Common area phones',
   'voice-apps': 'Auto attendants & call queues',
   'resource-accounts': 'Resource accounts',
-  network: 'Network (E911)',
+  network: 'Network & E911',
 };
 
 /**
