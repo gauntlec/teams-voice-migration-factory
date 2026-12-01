@@ -41,6 +41,7 @@ import {
   normalizeVoicemailLanguage,
 } from './domain';
 import { HEX_COLOR_RE } from './color';
+import { E911_ASK_LEVELS, E911_ITEMS, E911_SETTINGS, e911AskField, type E911AskLevel, type E911Item } from './e911';
 import { BUILD_ISSUE_SHEETS } from './validation-issues';
 import { MAX_CONTACTS_PER_ROLE } from './site-contacts';
 import { isHandoverSectionKey } from './handover';
@@ -482,6 +483,13 @@ export const discoverySiteSchema = z
     /** the site's other addresses; when sent, this list replaces the saved one */
     additionalAddresses: z.array(siteAddressSchema).max(MAX_SITE_ADDRESSES).optional(),
     paging: z.record(z.string(), z.unknown()).optional(),
+    /** E911 switch (Tenancy > Sites): automatic = on for a US site, off elsewhere */
+    e911: z.enum(E911_SETTINGS).optional(),
+    /** what Site Data asks the site for, one select per item (e911_ask_places, ...) */
+    ...(Object.fromEntries(E911_ITEMS.map((i) => [e911AskField(i), z.enum(E911_ASK_LEVELS).optional().or(z.literal(''))])) as Record<
+      `e911_ask_${E911Item}`,
+      z.ZodUnion<[z.ZodOptional<z.ZodEnum<{ [K in E911AskLevel]: K }>>, z.ZodLiteral<''>]>
+    >),
   })
   .strict();
 export type DiscoverySiteInput = z.infer<typeof discoverySiteSchema>;

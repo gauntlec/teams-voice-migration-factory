@@ -8,7 +8,7 @@ const useLocalStyles = makeStyles({
 
 
 /**
- * Live network diagram for the Network (E911) tab. Redraws from the subnet rows
+ * Live network diagram for the Network & E911 tab. Redraws from the subnet rows
  * the customer enters:
  *   - office building in the centre
  *   - one connector to the internet cloud per "External Subnet" row

@@ -6,7 +6,29 @@ import {
 } from '@nestjs/common';
 import { sql } from 'kysely';
 import { platformDb, setHandsetStage, setHandsetInstalled, siteHandsetDevices, siteHandsets, tenantDb } from '@tvmf/db';
-import { asSiteRegion, contactUserIds, goLiveDate, handsetModelKey, type SiteContact, type SiteContacts, type SiteHandsetStatusInput } from '@tvmf/shared';
+import {
+  asSiteRegion,
+  contactUserIds,
+  E911_ITEMS,
+  e911AddressText,
+  e911AskField,
+  e911EffectiveRequested,
+  e911EnabledOf,
+  e911IsOn,
+  e911RequestedOverrides,
+  e911SettingOf,
+  e911SwitchLabel,
+  goLiveDate,
+  handsetModelKey,
+  sameE911Address,
+  type E911AskLevel,
+  type E911Item,
+  type E911Notification,
+  type SiteContact,
+  type SiteContacts,
+  type SiteE911,
+  type SiteHandsetStatusInput,
+} from '@tvmf/shared';
 import type {
   DiscoveryFlowInput,
   DiscoveryListQuery,
@@ -24,6 +46,70 @@ import { assertCustomerWide, assertSiteInScope } from './site-scope';
 
 type Actor = Pick<AuthedUser, 'id' | 'email'>;
 const actorOf = (u: AuthedUser): Actor => ({ id: u.id, email: u.email });
+
+/** The columns a site's E911 state is read from (migration 0104). */
+interface SiteE911Columns {
+  country: string | null;
+  address: string | null;
+  overview: unknown;
+  e911_enabled: boolean | null;
+  e911_requested: unknown;
+  e911_address_confirmed_by_name: string | null;
+  e911_address_confirmed_at: string | null;
+  e911_address_confirmed_text: string | null;
+  e911_notification: unknown;
+}
+
+const licensingOf = (overview: unknown) => (overview as DiscoverySiteOverview | null)?.licensingModel ?? null;
+
+/** A site's E911 state (docs/E911-LOCATIONS.md, C0), from its row and its additional addresses. */
+export function siteE911(site: SiteE911Columns, additional: { label: string | null; address: string }[]): SiteE911 {
+  const addressText = e911AddressText(site.address, additional);
+  const confirmed = site.e911_address_confirmed_at && site.e911_address_confirmed_text != null;
+  return {
+    setting: e911SettingOf(site.e911_enabled),
+    on: e911IsOn(site.e911_enabled, site.country),
+    label: e911SwitchLabel(site.e911_enabled, site.country),
+    requested: e911EffectiveRequested(site.e911_requested, licensingOf(site.overview)),
+    addressText,
+    // A confirmation of a different address doesn't count (the address is cleared on change; this also covers older rows).
+    confirmation:
+      confirmed && sameE911Address(site.e911_address_confirmed_text, addressText)
+        ? { byName: site.e911_address_confirmed_by_name, at: site.e911_address_confirmed_at!, text: site.e911_address_confirmed_text! }
+        : null,
+    notification: (site.e911_notification as E911Notification | null) ?? null,
+  };
+}
+
+/** The E911 fields Tenancy > Sites lists and edits, flattened onto the site row. */
+function e911RowFields(e: SiteE911) {
+  return {
+    e911: e.setting,
+    e911_label: e.label,
+    e911_on: e.on,
+    e911_confirmed: !!e.confirmation,
+    ...Object.fromEntries(E911_ITEMS.map((i) => [e911AskField(i), e.requested[i]])),
+  };
+}
+
+/** Splits the E911 fields off a site form's patch: the switch, and the asked-for choices that were sent. */
+function takeE911Fields<T extends Partial<DiscoverySiteInput>>(patch: T) {
+  const rest: Record<string, unknown> = { ...patch };
+  const setting = patch.e911;
+  delete rest.e911;
+  const ask: Partial<Record<E911Item, E911AskLevel>> = {};
+  let askSent = false;
+  for (const i of E911_ITEMS) {
+    const k = e911AskField(i);
+    if (k in rest) {
+      const v = rest[k];
+      if (v) ask[i] = v as E911AskLevel;
+      askSent = true;
+      delete rest[k];
+    }
+  }
+  return { rest: rest as Omit<T, 'e911' | `e911_ask_${E911Item}`>, setting, ask: askSent ? ask : null };
+}
 
 @Injectable()
 export class DataCollectionService {
@@ -116,7 +202,16 @@ export class DataCollectionService {
     return {
       callingPolicies,
       siteScope: scope,
-      sites: sites.map((x) => ({ ...x, counts: counts[x.id] ?? empty, pendingChanges: pendingBySite.get(x.id) ?? 0, additionalAddresses: addressesBySite.get(x.id) ?? [] })),
+      sites: sites.map((x) => {
+        const additionalAddresses = addressesBySite.get(x.id) ?? [];
+        return {
+          ...x,
+          ...e911RowFields(siteE911(x, additionalAddresses)),
+          counts: counts[x.id] ?? empty,
+          pendingChanges: pendingBySite.get(x.id) ?? 0,
+          additionalAddresses,
+        };
+      }),
     };
   }
 
@@ -268,7 +363,8 @@ export class DataCollectionService {
       submitted_at: site.submitted_at,
       accepted_at: site.accepted_at,
     };
-    return { site, review, pendingChanges: Number(pendingChanges?.n ?? 0), callingPolicies, numberSummary, overview, contactUsers };
+    const e911 = siteE911(site, await this.addressesOf(t, siteId));
+    return { site, review, pendingChanges: Number(pendingChanges?.n ?? 0), callingPolicies, numberSummary, overview, contactUsers, e911 };
   }
 
   /**
@@ -568,6 +664,7 @@ export class DataCollectionService {
    * permissions and validate `input` with discoverySiteSchema first.
    */
   async insertSite(t: TenantContext, user: AuthedUser, input: DiscoverySiteInput) {
+    const e911 = takeE911Fields(input);
     let row;
     try {
       row = await this.scoped(t)
@@ -582,6 +679,8 @@ export class DataCollectionService {
           longitude: input.longitude ?? null,
           overview: {},
           paging: input.paging ?? {},
+          e911_enabled: e911.setting ? e911EnabledOf(e911.setting) : null,
+          e911_requested: e911.ask ? e911RequestedOverrides(e911.ask, null) : {},
         })
         .returningAll()
         .executeTakeFirstOrThrow();
@@ -597,7 +696,7 @@ export class DataCollectionService {
       targetType: 'discovery_site',
       targetId: row.id,
     });
-    return { ...row, additionalAddresses };
+    return { ...row, ...e911RowFields(siteE911(row, additionalAddresses)), additionalAddresses };
   }
 
   private addressesOf(t: TenantContext, siteId: string) {
@@ -627,11 +726,17 @@ export class DataCollectionService {
     canReview: boolean,
   ) {
     assertCustomerWide(t, 'Sites');
-    const { additionalAddresses: sentAddresses, ...sitePatch } = patch;
+    const e911 = takeE911Fields(patch);
+    const { additionalAddresses: sentAddresses, ...sitePatch } = e911.rest;
     const set = cleanPatch(sitePatch);
     if ('sitecode' in set && set.sitecode == null) {
       throw new ConflictException('A site must have a site code.');
     }
+    const before = await this.scoped(t).selectFrom('discovery_sites').selectAll().where('id', '=', id).executeTakeFirst();
+    if (!before) throw new NotFoundException('site not found');
+    const e911Before = siteE911(before, await this.addressesOf(t, id));
+    if (e911.setting) set.e911_enabled = e911EnabledOf(e911.setting);
+    if (e911.ask) set.e911_requested = e911RequestedOverrides(e911.ask, licensingOf(before.overview));
     let row;
     try {
       row = Object.keys(set).length
@@ -650,8 +755,111 @@ export class DataCollectionService {
       targetType: 'discovery_site',
       targetId: id,
     });
-    await this.trackChange(t, user, { siteId: id, entity: 'Site details', action: 'changed', label: row.sitecode, detail: [...Object.keys(set), ...(sentAddresses ? ['additionalAddresses'] : [])].join(', ') });
-    return { ...row, additionalAddresses };
+    // Only what actually changed is listed: the form sends every field, the E911 ones included.
+    const changed = Object.keys(set).filter((k) => JSON.stringify((before as Record<string, unknown>)[k] ?? null) !== JSON.stringify(set[k] ?? null));
+    if (changed.length || sentAddresses) {
+      await this.trackChange(t, user, { siteId: id, entity: 'Site details', action: 'changed', label: row.sitecode, detail: [...changed, ...(sentAddresses ? ['additionalAddresses'] : [])].join(', ') });
+    }
+    // A confirmed civic address that no longer reads the same is no longer confirmed.
+    let after = siteE911(row, additionalAddresses);
+    if (e911Before.confirmation && !sameE911Address(e911Before.confirmation.text, after.addressText)) {
+      row = (await this.scoped(t)
+        .updateTable('discovery_sites')
+        .set({ e911_address_confirmed_by: null, e911_address_confirmed_by_name: null, e911_address_confirmed_at: null, e911_address_confirmed_text: null })
+        .where('id', '=', id)
+        .returningAll()
+        .executeTakeFirstOrThrow());
+      after = siteE911(row, additionalAddresses);
+      await this.trackChange(t, user, {
+        siteId: id,
+        entity: 'E911 address confirmation',
+        action: 'removed',
+        label: row.sitecode,
+        detail: 'The address changed, so the site contact needs to confirm it again.',
+      });
+    }
+    return { ...row, ...e911RowFields(after), additionalAddresses };
+  }
+
+  /* ------------------------------- E911 (C0) ------------------------------ */
+
+  /** The site row and its E911 state, for the two Site Data E911 actions. Refused while E911 is off for the site. */
+  private async e911Site(t: TenantContext, siteId: string) {
+    assertSiteInScope(t, siteId);
+    const site = await this.scoped(t).selectFrom('discovery_sites').selectAll().where('id', '=', siteId).executeTakeFirst();
+    if (!site) throw new NotFoundException('site not found');
+    const e911 = siteE911(site, await this.addressesOf(t, siteId));
+    if (!e911.on) throw new ConflictException('E911 is off for this site. It is switched on under Tenancy > Sites.');
+    return { site, e911 };
+  }
+
+  /**
+   * The site contact (or anyone who can write the site's data) confirms that the civic address is right, or takes the
+   * confirmation back. The address is kept with it, so a later change to the address clears it (updateSite).
+   */
+  async confirmE911Address(t: TenantContext, user: AuthedUser, siteId: string, confirmed: boolean): Promise<SiteE911> {
+    const { site, e911 } = await this.e911Site(t, siteId);
+    if (confirmed && !e911.addressText) throw new ConflictException('The site has no address to confirm yet.');
+    const row = await this.scoped(t)
+      .updateTable('discovery_sites')
+      .set(
+        confirmed
+          ? {
+              e911_address_confirmed_by: user.id,
+              e911_address_confirmed_by_name: user.displayName || user.email,
+              e911_address_confirmed_at: new Date().toISOString(),
+              e911_address_confirmed_text: e911.addressText,
+            }
+          : { e911_address_confirmed_by: null, e911_address_confirmed_by_name: null, e911_address_confirmed_at: null, e911_address_confirmed_text: null },
+      )
+      .where('id', '=', siteId)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    await this.audit.tenant(t.schema, confirmed ? 'discovery.e911_address_confirmed' : 'discovery.e911_address_unconfirmed', {
+      actor: actorOf(user),
+      targetType: 'discovery_site',
+      targetId: siteId,
+      detail: confirmed ? { address: e911.addressText } : undefined,
+    });
+    await this.trackChange(t, user, {
+      siteId,
+      entity: 'E911 address confirmation',
+      action: confirmed ? 'added' : 'removed',
+      label: site.sitecode,
+      detail: confirmed ? e911.addressText : null,
+    });
+    return siteE911(row, await this.addressesOf(t, siteId));
+  }
+
+  /** Who is told of an emergency call at the site, in the customer's words. Design & Build turns it into the policy (C2). */
+  async setE911Notification(t: TenantContext, user: AuthedUser, siteId: string, input: E911Notification): Promise<SiteE911> {
+    const { site } = await this.e911Site(t, siteId);
+    const value: E911Notification = {
+      mode: input.mode,
+      notify: input.mode === 'none' ? [] : input.notify,
+      dialOutNumber: input.mode === 'none' ? '' : (input.dialOutNumber ?? ''),
+      note: input.note ?? '',
+    };
+    const row = await this.scoped(t)
+      .updateTable('discovery_sites')
+      .set({ e911_notification: value })
+      .where('id', '=', siteId)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    await this.audit.tenant(t.schema, 'discovery.e911_notification_updated', {
+      actor: actorOf(user),
+      targetType: 'discovery_site',
+      targetId: siteId,
+      detail: { mode: value.mode, entries: value.notify.length },
+    });
+    await this.trackChange(t, user, {
+      siteId,
+      entity: 'E911 notifications',
+      action: 'changed',
+      label: site.sitecode,
+      detail: [value.mode, ...value.notify, value.dialOutNumber ? `dial out ${value.dialOutNumber}` : ''].filter(Boolean).join(', '),
+    });
+    return siteE911(row, await this.addressesOf(t, siteId));
   }
 
   async deleteSite(t: TenantContext, user: AuthedUser, id: string, canReview: boolean) {

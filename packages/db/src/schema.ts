@@ -526,6 +526,18 @@ export interface DiscoverySitesTable {
   first_go_live: string | null;
   go_live_changed_at: string | null;
   go_live_changed_by: string | null;
+  /** E911 switch (migration 0104): null = automatic (on for a US site), true = on, false = off. See docs/E911-LOCATIONS.md. */
+  e911_enabled: boolean | null;
+  /** What Site Data asks the site for: only the choices that differ from the defaults (e911EffectiveRequested in @tvmf/shared). */
+  e911_requested: JsonOpt<Record<string, string>>;
+  /** The site contact's confirmation of the civic address; cleared when the address changes. */
+  e911_address_confirmed_by: string | null;
+  e911_address_confirmed_by_name: string | null;
+  e911_address_confirmed_at: string | null;
+  /** the address (e911AddressText) as it read when confirmed */
+  e911_address_confirmed_text: string | null;
+  /** Who is told of an emergency call, in the customer's words (E911Notification). */
+  e911_notification: Json<import('@tvmf/shared').E911Notification> | null;
 }
 
 /** The customer's figures once a day (migration 0084): data is a MetricSnapshot from @tvmf/shared. */

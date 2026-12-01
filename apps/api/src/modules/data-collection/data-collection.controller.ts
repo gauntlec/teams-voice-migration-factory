@@ -7,6 +7,10 @@ import {
   discoverySiteOverviewSchema,
   discoverySiteSchema,
   siteHandsetStatusSchema,
+  e911ConfirmSchema,
+  e911NotificationSchema,
+  type E911ConfirmInput,
+  type E911Notification,
   handsetInstalledSchema,
   type HandsetInstalledInput,
   type DiscoveryFlowInput,
@@ -117,6 +121,32 @@ export class DataCollectionController {
     @Body(new ZodBody(discoverySiteOverviewSchema)) body: DiscoverySiteOverviewInput,
   ) {
     return this.svc.updateSiteOverview(t, u, siteId, body, this.review(u));
+  }
+
+  /* --------------------------------- E911 -------------------------------- */
+
+  /** The site contact confirms the site's civic address is right (or takes it back). Anyone who can write the site's data. */
+  @Put('sites/:siteId/e911/confirmation')
+  @RequirePermission('discovery:write')
+  confirmE911Address(
+    @TenantCtx() t: TenantContext,
+    @CurrentUser() u: AuthedUser,
+    @Param('siteId') siteId: string,
+    @Body(new ZodBody(e911ConfirmSchema)) body: E911ConfirmInput,
+  ) {
+    return this.svc.confirmE911Address(t, u, siteId, body.confirmed);
+  }
+
+  /** Who is told of an emergency call at the site. */
+  @Put('sites/:siteId/e911/notification')
+  @RequirePermission('discovery:write')
+  setE911Notification(
+    @TenantCtx() t: TenantContext,
+    @CurrentUser() u: AuthedUser,
+    @Param('siteId') siteId: string,
+    @Body(new ZodBody(e911NotificationSchema)) body: E911Notification,
+  ) {
+    return this.svc.setE911Notification(t, u, siteId, body);
   }
 
   /* ----------------------------- site review ----------------------------- */
