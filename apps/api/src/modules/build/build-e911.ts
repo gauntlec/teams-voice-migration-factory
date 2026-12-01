@@ -1,6 +1,8 @@
 import type { tenantDb } from '@tvmf/db';
 import {
   bssidProblems,
+  countryToIso,
+  type EmergencyNumber,
   chassisIdProblems,
   civicAddressDifferences,
   e911AddressLine,
@@ -32,6 +34,7 @@ import {
 } from '@tvmf/shared';
 import { e911CountsBySite } from '../data-collection/e911-counts';
 import { siteE911 } from '../data-collection/data-collection.service';
+import { isDirectRoutingSite } from './build-e911-policies.service';
 
 type TenantDb = ReturnType<typeof tenantDb>;
 
@@ -201,5 +204,118 @@ export async function e911SiteIssues(s: TenantDb, siteId: string, companyName: s
     for (const issue of addressIssues(a)) out.push({ sheet: 'e911', rowId: a.ref === E911_MAIN_REF ? siteId : a.ref, upn: '', displayName: `Address: ${a.label}`, issue });
   }
   for (const p of await valueProblems(s, siteId)) for (const problem of p.problems) out.push({ sheet: 'e911', rowId: p.rowId, upn: '', displayName: p.name, issue: e911Issue(problem) });
+  out.push(...(await rowLocationIssues(s, d)), ...(await policyIssues(s, d)));
+  return out;
+}
+
+/** Whether a row's Emergency location (emergency_place) points at something that exists, or is no location at all. */
+function placeOf(v: string | null, d: Loaded): 'ok' | 'none' | 'gone' {
+  const hasMain = !!(d.site.address ?? '').trim();
+  if (v == null) return hasMain ? 'ok' : 'none';
+  if (v === 'none') return 'none';
+  if (v === 'main') return hasMain ? 'ok' : 'gone';
+  if (v.startsWith('address:')) return d.extra.some((a) => a.id === v.slice(8)) ? 'ok' : 'gone';
+  if (v.startsWith('live:')) {
+    const id = v.slice(5);
+    return d.liveLocations.some((l) => l.id === id) || d.liveAddresses.some((a) => a.defaultLocationId === id) ? 'ok' : 'gone';
+  }
+  return d.places.some((p) => p.id === v) ? 'ok' : 'gone';
+}
+
+/**
+ * Section 5: a Calling Plan number, or a resource account a Shared Calling policy uses, must have an emergency location (blocks);
+ * a common area phone without one is a warning; a location that's gone, or an old free-text id Discovery doesn't know, too.
+ */
+async function rowLocationIssues(s: TenantDb, d: Loaded): Promise<BuildIssueRow[]> {
+  const siteId = d.site.id;
+  const [users, caps, ras, shared] = await Promise.all([
+    s.selectFrom('build_users').select(['id', 'upn', 'e164', 'number_type', 'emergency_place']).where('site_id', '=', siteId).where('hidden', '=', false).execute(),
+    s.selectFrom('build_caps').select(['id', 'upn', 'display_name', 'e164', 'number_type', 'emergency_place']).where('site_id', '=', siteId).where('hidden', '=', false).execute(),
+    s.selectFrom('build_resource_accounts').select(['id', 'upn', 'display_name', 'phone_number', 'number_type', 'emergency_place', 'location_id']).where('site_id', '=', siteId).execute(),
+    s.selectFrom('build_shared_calling_policies').select('resource_account_id').where('site_id', '=', siteId).execute(),
+  ]);
+  const sharedRas = new Set(shared.map((x) => x.resource_account_id).filter(Boolean));
+  const issue = (severity: ValidationIssue['severity'], label: string, detail: string): ValidationIssue => ({ code: 'e911_location', severity, label, detail });
+  const gone = issue('warning', 'Emergency location not found', "The emergency location chosen for this number isn't there any more (a place or address was removed, or it's gone from Teams). Choose where it is again.");
+  const out: BuildIssueRow[] = [];
+  for (const r of users) {
+    const p = placeOf(r.emergency_place, d);
+    if (p === 'gone') out.push({ sheet: 'users', rowId: r.id, upn: r.upn, displayName: null, issue: gone });
+    else if (p === 'none' && r.e164 && r.number_type === 'CallingPlan')
+      out.push({ sheet: 'users', rowId: r.id, upn: r.upn, displayName: null, issue: issue('blocking', 'No emergency location', `A Calling Plan number needs an emergency location. Choose where ${r.upn} is in the Emergency location column.`) });
+  }
+  for (const r of caps) {
+    const p = placeOf(r.emergency_place, d);
+    if (p === 'gone') out.push({ sheet: 'caps', rowId: r.id, upn: r.upn, displayName: r.display_name, issue: gone });
+    else if (p === 'none' && r.e164)
+      out.push({
+        sheet: 'caps',
+        rowId: r.id,
+        upn: r.upn,
+        displayName: r.display_name,
+        issue:
+          r.number_type === 'CallingPlan'
+            ? issue('blocking', 'No emergency location', 'A Calling Plan number needs an emergency location. Choose where this phone is in the Emergency location column.')
+            : issue('warning', 'No emergency location', "A common area phone's emergency location is sent straight to the emergency centre. Choose where this phone is in the Emergency location column."),
+      });
+  }
+  for (const r of ras) {
+    const legacy = (r.location_id ?? '').trim();
+    if (r.emergency_place == null && legacy) {
+      out.push({ sheet: 'resource-accounts', rowId: r.id, upn: r.upn, displayName: r.display_name, issue: issue('warning', 'Old emergency location ID', `The emergency location ID "${legacy}" typed here before isn't a location Discovery found in Teams. Choose where the number is in the Emergency location column.`) });
+      continue;
+    }
+    const p = placeOf(r.emergency_place, d);
+    if (p === 'gone') out.push({ sheet: 'resource-accounts', rowId: r.id, upn: r.upn, displayName: r.display_name, issue: gone });
+    else if (p === 'none' && r.phone_number && sharedRas.has(r.id))
+      out.push({ sheet: 'resource-accounts', rowId: r.id, upn: r.upn, displayName: r.display_name, issue: issue('blocking', 'No emergency location', "A Shared Calling policy uses this account, so its number needs an emergency location, whatever its type. Choose where it is in the Emergency location column.") });
+    else if (p === 'none' && r.phone_number && r.number_type === 'CallingPlan')
+      out.push({ sheet: 'resource-accounts', rowId: r.id, upn: r.upn, displayName: r.display_name, issue: issue('blocking', 'No emergency location', 'A Calling Plan number needs an emergency location. Choose where it is in the Emergency location column.') });
+  }
+  return out;
+}
+
+/** Sections 3 and 3b: the site's emergency calling policy, its country's routing policy (Direct Routing), and dynamic emergency calling. */
+async function policyIssues(s: TenantDb, d: Loaded): Promise<BuildIssueRow[]> {
+  const siteId = d.site.id;
+  const issue = (severity: ValidationIssue['severity'], label: string, detail: string): ValidationIssue => ({ code: 'e911_policy', severity, label, detail });
+  const out: BuildIssueRow[] = [];
+  const calling = await s.selectFrom('build_emergency_calling_policies').selectAll().where('site_id', '=', siteId).executeTakeFirst();
+  if (!calling)
+    out.push({ sheet: 'emergency-calling', rowId: siteId, upn: '', displayName: 'Emergency calling policy', issue: issue('warning', 'No emergency calling policy', "The site has no emergency calling policy yet, so nobody is told of an emergency call. Make it from the site's notification requirements on Design & Build > Emergency calling.") });
+  else if (calling.dial_out_number && calling.notification_mode === 'NotificationOnly')
+    out.push({ sheet: 'emergency-calling', rowId: calling.id, upn: '', displayName: `Policy ${calling.name}`, issue: issue('warning', 'Dial-out number not used', `Teams only dials ${calling.dial_out_number} into the call when the security desk is conferenced in. With "Notify only" it isn't called.`) });
+
+  if (isDirectRoutingSite(d.site.overview)) {
+    const country = countryToIso(d.site.country);
+    const routing = country ? await s.selectFrom('build_emergency_call_routing_policies').selectAll().where('country', '=', country).executeTakeFirst() : undefined;
+    if (!routing)
+      out.push({ sheet: 'emergency-calling', rowId: siteId, upn: '', displayName: 'Emergency call routing policy', issue: issue('warning', 'No emergency call routing policy', `A Direct Routing site needs an emergency call routing policy for its country${country ? ` (${country})` : ''}, so Teams knows which numbers are emergency calls and how to route them. Add it on Design & Build > Emergency calling.`) });
+    else {
+      const numbers = (routing.emergency_numbers as unknown as EmergencyNumber[]) ?? [];
+      const usages = new Set(
+        (await s.selectFrom('tenant_objects').select('object_key').where('object_type', '=', 'pstn_usage').where('removed_at', 'is', null).execute()).map((u) => u.object_key),
+      );
+      const name = `Policy ${routing.name}`;
+      if (!numbers.length) out.push({ sheet: 'emergency-calling', rowId: routing.id, upn: '', displayName: name, issue: issue('blocking', 'No emergency numbers', `${routing.name} has no emergency numbers, so no call would be treated as an emergency call.`) });
+      const missing = [...new Set(numbers.map((n) => n.pstn_usage))].filter((u) => !u || !usages.has(u));
+      if (missing.length)
+        out.push({
+          sheet: 'emergency-calling',
+          rowId: routing.id,
+          upn: '',
+          displayName: name,
+          issue: issue(
+            'blocking',
+            'PSTN usage not in Teams',
+            missing.includes('')
+              ? `${routing.name} has no PSTN usage chosen. Choose the one whose voice route carries emergency calls; Voxshift doesn't create PSTN usages.`
+              : `${routing.name} routes by "${missing.join('", "')}", which isn't a PSTN usage in Teams (as of the last Discovery sync). Voxshift doesn't create PSTN usages or voice routes.`,
+          ),
+        });
+    }
+    if (d.e911.counts.internal_subnets === 0)
+      out.push({ sheet: 'e911', rowId: siteId, upn: '', displayName: 'Internal subnets', issue: { code: 'e911_value', severity: 'warning', label: 'No internal subnets', detail: "A Direct Routing site with no internal subnets linked to places won't give Teams clients a dynamic location; emergency calls fall back to each number's own location." } });
+  }
   return out;
 }

@@ -1,8 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { BadRequestException, ConflictException, Injectable, Optional, NotFoundException } from '@nestjs/common';
 import { sql, type Kysely, type Selectable } from 'kysely';
-import { computeSiteDrift, coolingUntil, makeAutoAttendantTargetResolver, refreshNumberConflict, releasedNumber, resolveLiveNumberTypes, tenantDb, type DB } from '@tvmf/db';
+import { computeSiteDrift, coolingUntil, makeAutoAttendantTargetResolver, refreshNumberConflict, releasedNumber, resolveLiveNumberTypes, resolvePlannedPolicyNames, tenantDb, type DB } from '@tvmf/db';
 import {
+  isPlannedPolicyId,
+  parsePlannedPolicyId,
+  PLANNED_POLICY_KEY,
   identityDriftNotAccepted,
   VOICE_AUDIO_MAX_BYTES,
   VOICE_AUDIO_TYPES,
@@ -995,6 +998,7 @@ export class BuildService {
         migration_wave: rest.migration_wave ?? null,
         comments: rest.comments ?? null,
         hidden: rest.hidden ?? false,
+        emergency_place: rest.emergency_place ?? null,
         policies: resolved?.policies ?? rest.policies ?? {},
         policy_ids: resolved?.policy_ids ?? {},
         voicemail: rest.voicemail ?? {},
@@ -1295,6 +1299,7 @@ export class BuildService {
         kind: body.kind,
         upn: body.upn ?? '',
         location_id: body.location_id ?? null,
+        emergency_place: body.emergency_place ?? null,
         number_type,
         voice_routing_policy: resolved?.policies.voice_routing_policy ?? body.voice_routing_policy ?? null,
         voice_routing_policy_id: resolved?.policy_ids.voice_routing_policy ?? null,
@@ -2859,7 +2864,9 @@ export class BuildService {
     // Only real policy kinds: the request schema allows any key, and a key such as '__proto__' or 'constructor' must not be
     // written onto the maps below. Unknown keys are dropped, the way the request schemas drop unknown fields.
     const entries = Object.entries(ids).filter((e): e is [PolicyKey, string | null | undefined] => isPolicyKey(e[0]));
-    const wantedIds = [...new Set(entries.map(([, v]) => v).filter((v): v is string => !!v))];
+    // A planned policy (E911 C2) names the Design & Build row the deployment creates; it must be of the kind it's given as.
+    const planned = await resolvePlannedPolicyNames(this.s(t), entries.map(([, v]) => v));
+    const wantedIds = [...new Set(entries.map(([, v]) => v).filter((v): v is string => !!v && !isPlannedPolicyId(v)))];
     const rows = wantedIds.length
       ? await this.s(t)
           .selectFrom('tenant_policies')
@@ -2875,6 +2882,14 @@ export class BuildService {
       if (!value) {
         idPairs.push([key, null]);
         namePairs.push([key, null]);
+        continue;
+      }
+      const plan = parsePlannedPolicyId(value);
+      if (plan) {
+        const name = PLANNED_POLICY_KEY[plan.kind] === key ? planned.get(value) : undefined;
+        if (name === undefined) throw new ConflictException('That planned policy no longer exists in Design & Build - refresh and pick again.');
+        idPairs.push([key, value]);
+        namePairs.push([key, name]);
         continue;
       }
       const found = byId.get(value);

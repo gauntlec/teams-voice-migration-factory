@@ -996,6 +996,35 @@ export interface BuildE911AddressesTable {
   updated_at: Ts;
 }
 
+/** The emergency calling policy designed for a site (migration 0107, E911 C2). */
+export interface BuildEmergencyCallingPoliciesTable {
+  id: Generated<string>;
+  site_id: string;
+  name: string;
+  description: ColumnType<string, string | undefined, string>;
+  notification_mode: ColumnType<string, string | undefined, string>;
+  notification_group: ColumnType<string[], string[] | undefined, string[]>;
+  dial_out_number: ColumnType<string, string | undefined, string>;
+  external_location_lookup: ColumnType<boolean, boolean | undefined, boolean>;
+  disclaimer: ColumnType<string, string | undefined, string>;
+  quiet_test_calls: ColumnType<boolean, boolean | undefined, boolean>;
+  created_at: Ts;
+  updated_at: Ts;
+}
+
+/** The emergency call routing policy designed for a country, Direct Routing (migration 0107, E911 C2). */
+export interface BuildEmergencyCallRoutingPoliciesTable {
+  id: Generated<string>;
+  country: string;
+  name: string;
+  description: ColumnType<string, string | undefined, string>;
+  /** [{dial_string, dial_mask, pstn_usage}] */
+  emergency_numbers: ColumnType<Json, Json | undefined, Json>;
+  allow_enhanced_emergency_services: ColumnType<boolean, boolean | undefined, boolean>;
+  created_at: Ts;
+  updated_at: Ts;
+}
+
 export interface AttachmentsTable {
   id: Generated<string>;
   filename: string;
@@ -1013,6 +1042,8 @@ export interface AttachmentsTable {
  */
 interface BuildIdentityRowBase {
   id: Generated<string>;
+  /** E911 (migration 0107): null = the site's default place; 'none'; 'main' / 'address:<id>' / a place id; 'live:<LocationId>' */
+  emergency_place: ColumnType<string | null, string | null | undefined, string | null>;
   /** FK -> discovery_sites.id (ON DELETE CASCADE). Build rows are always site-scoped. */
   site_id: string;
   upn: string;
@@ -1110,6 +1141,8 @@ export interface BuildTemplatesTable {
 
 export interface BuildResourceAccountsTable {
   id: Generated<string>;
+  /** E911 (migration 0107): as on build_users; replaces the free-text location_id in the form */
+  emergency_place: ColumnType<string | null, string | null | undefined, string | null>;
   /** FK -> discovery_sites.id (ON DELETE CASCADE). Build rows are always site-scoped. */
   site_id: string;
   /** FK -> discovery_resource_accounts.id (ON DELETE SET NULL): the row this was seeded from. */
@@ -2088,6 +2121,8 @@ export interface DB {
   discovery_trusted_ips: DiscoveryTrustedIpsTable;
   discovery_network_sites: DiscoveryNetworkSitesTable;
   build_e911_addresses: BuildE911AddressesTable;
+  build_emergency_calling_policies: BuildEmergencyCallingPoliciesTable;
+  build_emergency_call_routing_policies: BuildEmergencyCallRoutingPoliciesTable;
   discovery_flows: DiscoveryFlowsTable;
   discovery_calling_policies: DiscoveryCallingPoliciesTable;
   phone_numbers: PhoneNumbersTable;

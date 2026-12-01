@@ -42,6 +42,7 @@ import {
 } from './domain';
 import { HEX_COLOR_RE } from './color';
 import { E911_ASK_LEVELS, E911_ITEMS, E911_SETTINGS, e911AskField, e911PlaceRefSchema, type E911AskLevel, type E911Item } from './e911';
+import { emergencyPlaceSchema, policyChoiceIdSchema } from './e911-policies';
 import { BUILD_ISSUE_SHEETS } from './validation-issues';
 import { MAX_CONTACTS_PER_ROLE } from './site-contacts';
 import { isHandoverSectionKey } from './handover';
@@ -1136,7 +1137,7 @@ export type AddFromDiscoveryInput = z.infer<typeof addFromDiscoverySchema>;
 
 const policyMap = z.record(z.string(), z.string().nullable()).optional();
 /** Picker submits a tenant_policies.id per PolicyKey - see BuildService.resolvePolicyIds. */
-const policyIdMap = z.record(z.string(), z.guid().nullable()).optional();
+const policyIdMap = z.record(z.string(), policyChoiceIdSchema.nullable()).optional();
 /** RecordDialog's `type: 'select'` sends '' for an untouched/cleared dropdown - treat as null, not a validation error. */
 const numberType = blankToNull(z.enum(NUMBER_TYPES));
 
@@ -1223,6 +1224,8 @@ const buildIdentityWritable = {
   hidden: z.boolean().optional(),
   /** assign / move / clear this row's number in the same call - null clears it */
   phone_number_id: refId,
+  /** E911 (C2): where this person is for emergency calls (e911-policies.ts); null = the site's default */
+  emergency_place: emergencyPlaceSchema,
 };
 
 export const buildIdentityCreateSchema = z
@@ -1329,6 +1332,8 @@ export type BuildResourceAccountRequestInput = z.infer<typeof buildResourceAccou
 
 const buildResourceAccountWritable = {
   location_id: optStr(80),
+  /** E911 (C2): where the account's number is for emergency calls; replaces the free-text location_id in the form */
+  emergency_place: emergencyPlaceSchema,
   number_type: numberType,
   voice_routing_policy: optStr(160),
   /** picker submits a tenant_policies.id - see BuildService.resolvePolicyIds */

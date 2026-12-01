@@ -816,7 +816,10 @@ export function PagedSection({
   onEditRow,
   bulkDelete,
   fitScreen,
+  noAdd,
 }: {
+  /** hide Add (rows can still be edited), e.g. for a list that holds at most one row and has it */
+  noAdd?: boolean;
   title: string;
   hint?: string;
   endpoint: string;
@@ -964,7 +967,7 @@ export function PagedSection({
               Delete all…
             </Button>
           )}
-          {!readOnly && (
+          {!readOnly && !noAdd && (
             <Button
               size="small"
               icon={<AddRegular />}

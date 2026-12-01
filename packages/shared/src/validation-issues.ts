@@ -31,7 +31,11 @@ export type ValidationIssueCode =
   /** E911 (docs/E911-LOCATIONS.md, C1b): a value Site Data collected that won't deploy as typed, or looks wrong (e911-process.ts) */
   | 'e911_value'
   /** E911: a civic address that isn't ready for Teams (not split, missing fields, a choice to make, not validated) */
-  | 'e911_address';
+  | 'e911_address'
+  /** E911 (C2): a user, common area phone or resource account whose number needs an emergency location and has none */
+  | 'e911_location'
+  /** E911 (C2): an emergency policy that won't deploy as designed (a PSTN usage not in Teams, too many people to notify) */
+  | 'e911_policy';
 
 export interface ValidationIssue {
   code: ValidationIssueCode;
@@ -160,7 +164,7 @@ export function hasValidationIssue(v: BuildRowValidation | null | undefined): bo
 
 /** One line of the Validation issues tab: an issue and the row it is on. */
 /** The Design & Build tabs an issue can be on - each is also the tab's own name, so "Open" goes straight to it. */
-export const BUILD_ISSUE_SHEETS = ['users', 'caps', 'resource-accounts', 'auto-attendants', 'call-queues', 'e911'] as const;
+export const BUILD_ISSUE_SHEETS = ['users', 'caps', 'resource-accounts', 'auto-attendants', 'call-queues', 'e911', 'emergency-calling'] as const;
 
 export interface BuildIssueRow {
   sheet: (typeof BUILD_ISSUE_SHEETS)[number];
@@ -184,6 +188,7 @@ const SHEET_EXPORT_LABEL: Record<BuildIssueRow['sheet'], string> = {
   'auto-attendants': 'Auto attendants',
   'call-queues': 'Call queues',
   e911: 'Emergency locations',
+  'emergency-calling': 'Emergency calling',
 };
 
 /** The one column the Microsoft 365 / Entra bulk member upload reads: UPNs under this exact title. */

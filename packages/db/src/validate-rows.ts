@@ -1,6 +1,6 @@
 import { sql } from 'kysely';
-import { POLICY_KINDS, POLICY_KIND_TO_TENANT_TYPE, lineUriToNumber, policyMatchesLive, usageLocationMismatch, userAccountProblems, blockingIssues, type BuildRowValidation, type NumberChange, type PolicyKey } from '@tvmf/shared';
-import type { Scoped } from './live-state';
+import { PLANNED_POLICY_KEY, isPlannedPolicyId, parsePlannedPolicyId, POLICY_KINDS, POLICY_KIND_TO_TENANT_TYPE, lineUriToNumber, policyMatchesLive, usageLocationMismatch, userAccountProblems, blockingIssues, type BuildRowValidation, type NumberChange, type PolicyKey } from '@tvmf/shared';
+import { resolvePlannedPolicyNames, type Scoped } from './live-state';
 
 export interface IdentityRow {
   id: string;
@@ -84,9 +84,12 @@ export async function validateIdentityRows(s: Scoped, rows: IdentityRow[]): Prom
     // checked against the linked tenant_policies row directly instead of by
     // name - a rename doesn't break the link, it just makes the stored
     // policies.<key> text stale (surfaced separately as "renamed" below).
-    const linkedIds = [
+    const allLinked = [
       ...new Set(rows.flatMap((r) => POLICY_KINDS.map((k) => r.policy_ids?.[k.key]).filter((v): v is string => !!v))),
     ];
+    // A planned policy (E911 C2) is a Design & Build row the deployment creates; it counts as known while that row exists.
+    const linkedIds = allLinked.filter((v) => !isPlannedPolicyId(v));
+    const plannedNames = await resolvePlannedPolicyNames(s, allLinked);
     const linkedPolicies = linkedIds.length
       ? await s.selectFrom('tenant_policies').select(['id', 'name', 'policy_type', 'removed_at']).where('id', 'in', linkedIds).execute()
       : [];
@@ -164,7 +167,12 @@ export async function validateIdentityRows(s: Scoped, rows: IdentityRow[]): Prom
         // the stored text. Used for the mismatch-vs-live-assignment check
         // below so a rename doesn't produce a false mismatch either.
         let effectiveTarget = value;
-        if (linkedId) {
+        const planned = parsePlannedPolicyId(linkedId);
+        if (planned) {
+          const plannedName = PLANNED_POLICY_KEY[planned.kind] === kind.key ? plannedNames.get(linkedId!) : undefined;
+          if (plannedName === undefined) unknownPolicies.push({ key: kind.key, label: kind.label, value });
+          else effectiveTarget = plannedName;
+        } else if (linkedId) {
           if (!linked || linked.removed_at || linked.policy_type !== tenantType) {
             unknownPolicies.push({ key: kind.key, label: kind.label, value });
           } else {

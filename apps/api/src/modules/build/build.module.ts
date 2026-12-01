@@ -7,6 +7,7 @@ import { FilesModule } from '../files/files.module';
 import { BuildController } from './build.controller';
 import { BuildE911Controller } from './build-e911.controller';
 import { BuildE911Service } from './build-e911.service';
+import { BuildE911PoliciesService } from './build-e911-policies.service';
 import { BuildIssuesEmailService } from './build-issues-email.service';
 import { BuildService } from './build.service';
 import { BuildValidationService } from './build-validation.service';
@@ -17,7 +18,7 @@ import { BuildValidationService } from './build-validation.service';
   // for the Resource Account Request document. FilesModule: stores it.
   imports: [BrandingModule, TenantDiscoveryModule, DeploymentModule, FilesModule, MailModule],
   controllers: [BuildController, BuildE911Controller],
-  providers: [BuildService, BuildValidationService, BuildIssuesEmailService, BuildE911Service],
+  providers: [BuildService, BuildValidationService, BuildIssuesEmailService, BuildE911Service, BuildE911PoliciesService],
   exports: [BuildService],
 })
 export class BuildModule {}
