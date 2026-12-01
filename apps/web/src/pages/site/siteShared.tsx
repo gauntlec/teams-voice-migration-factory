@@ -42,6 +42,7 @@ export const TABS = [
   'voice-apps',
   'resource-accounts',
   'network',
+  'e911',
 ] as const;
 
 export type TabKey = (typeof TABS)[number];
@@ -70,6 +71,7 @@ export const TAB_LABEL: Record<TabKey, string> = {
   'voice-apps': 'Auto attendants & call queues',
   'resource-accounts': 'Resource accounts',
   network: 'Network & E911',
+  e911: 'Emergency locations',
 };
 
 /**

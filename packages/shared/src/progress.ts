@@ -70,6 +70,8 @@ export interface SiteProgressInput {
     draftVersion: number | null;
   };
   mode: 'project' | 'operations';
+  /** E911 is on and these are still needed (e911Missing: "places", "the civic address confirmation"); empty or omitted = nothing */
+  e911Missing?: string[];
 }
 
 export interface ProgressStage {
@@ -158,6 +160,13 @@ export function deriveSiteProgress(input: SiteProgressInput, fullView = true): S
     // Only worth flagging when nothing else has happened either - a site
     // designed straight from the live tenant can have no capture at all.
     if (capturedTotal === 0 && !designed) blockers.push({ stage: 'data_collection', message: 'No users, phones or resource accounts captured yet' });
+  }
+  /* E911 (docs/E911-LOCATIONS.md, C1): a required item left empty keeps Site Data from being finished. */
+  const e911Missing = input.e911Missing ?? [];
+  if (e911Missing.length) {
+    const sd = stages[stages.length - 1]!;
+    if (sd.state === 'done') sd.state = 'attention';
+    blockers.push({ stage: 'data_collection', message: `E911 still needs ${e911Missing.join(', ')}` });
   }
 
   /* Designed: any build row for the site. */

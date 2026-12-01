@@ -15,6 +15,8 @@ import {
   e911EffectiveRequested,
   e911EnabledOf,
   e911IsOn,
+  e911Missing,
+  e911PlaceRef,
   e911RequestedOverrides,
   e911SettingOf,
   e911SwitchLabel,
@@ -42,6 +44,8 @@ import { AuditService } from '../../common/audit.service';
 import type { AuthedUser, TenantContext } from '../../common/request';
 import { InjectDb, type Db } from '../../db/db.module';
 import { cleanPatch } from './clean-patch';
+import { e911CountsBySite } from './e911-counts';
+import { e911PlaceColumnsFor, e911PlaceLabeler } from './e911-places';
 import { assertCustomerWide, assertSiteInScope } from './site-scope';
 
 type Actor = Pick<AuthedUser, 'id' | 'email'>;
@@ -363,7 +367,9 @@ export class DataCollectionService {
       submitted_at: site.submitted_at,
       accepted_at: site.accepted_at,
     };
-    const e911 = siteE911(site, await this.addressesOf(t, siteId));
+    const base = siteE911(site, await this.addressesOf(t, siteId));
+    const counts = (await e911CountsBySite(s, [siteId])).get(siteId)!;
+    const e911: SiteE911 = { ...base, counts, missing: e911Missing({ ...base, confirmed: !!base.confirmation }, counts) };
     return { site, review, pendingChanges: Number(pendingChanges?.n ?? 0), callingPolicies, numberSummary, overview, contactUsers, e911 };
   }
 
@@ -531,10 +537,13 @@ export class DataCollectionService {
       const like = `%${q.q}%`;
       b = b.where((eb) => eb.or([eb('subnet', 'ilike', like), eb('location', 'ilike', like)]));
     }
-    const [items, cnt] = await Promise.all([
+    const [rows, cnt] = await Promise.all([
       b.selectAll().orderBy('scope').orderBy('subnet').limit(limit).offset(offset).execute(),
       b.select((eb) => eb.fn.countAll<string>().as('n')).executeTakeFirst(),
     ]);
+    // Where each subnet is, for E911 (C1): the picker's value and how it reads.
+    const label = await e911PlaceLabeler(s, [...new Set(rows.map((r) => r.site_id).filter((x): x is string => !!x))]);
+    const items = rows.map((r) => ({ ...r, place: e911PlaceRef(r), place_label: label(r) }));
     return { items, total: Number(cnt?.n ?? 0), page, limit };
   }
 
@@ -704,18 +713,42 @@ export class DataCollectionService {
   }
 
   /** Replaces a site's additional addresses with this list (blank ones dropped), in the order given. Returns what is saved. */
+  /**
+   * Saves a site's additional addresses. Each is kept by its id (or, where none was sent, by the same address text), so saving the
+   * site doesn't replace the addresses and lose the E911 places in them; addresses no longer listed are removed.
+   */
   private async saveAddresses(t: TenantContext, siteId: string, list: SiteAddressInput[]) {
     const s = this.scoped(t);
     const clean = list
-      .map((a) => ({ label: a.label?.trim() || null, address: a.address.trim(), latitude: a.latitude ?? null, longitude: a.longitude ?? null }))
+      .map((a) => ({ id: a.id, label: a.label?.trim() || null, address: a.address.trim(), latitude: a.latitude ?? null, longitude: a.longitude ?? null }))
       .filter((a) => a.address);
-    await s.deleteFrom('discovery_site_addresses').where('site_id', '=', siteId).execute();
-    if (!clean.length) return [];
-    return s
-      .insertInto('discovery_site_addresses')
-      .values(clean.map((a, i) => ({ site_id: siteId, ...a, sort_order: i })))
-      .returning(['id', 'label', 'address', 'latitude', 'longitude'])
-      .execute();
+    const existing = await s.selectFrom('discovery_site_addresses').select(['id', 'address']).where('site_id', '=', siteId).execute();
+    const unused = new Map(existing.map((e) => [e.id, e]));
+    const out: { id: string; label: string | null; address: string; latitude: number | null; longitude: number | null }[] = [];
+    for (const [i, { id, ...a }] of clean.entries()) {
+      const match = (id && unused.get(id)) || [...unused.values()].find((e) => sameE911Address(e.address, a.address));
+      if (match) {
+        unused.delete(match.id);
+        out.push(
+          await s
+            .updateTable('discovery_site_addresses')
+            .set({ ...a, sort_order: i })
+            .where('id', '=', match.id)
+            .returning(['id', 'label', 'address', 'latitude', 'longitude'])
+            .executeTakeFirstOrThrow(),
+        );
+      } else {
+        out.push(
+          await s
+            .insertInto('discovery_site_addresses')
+            .values({ site_id: siteId, ...a, sort_order: i })
+            .returning(['id', 'label', 'address', 'latitude', 'longitude'])
+            .executeTakeFirstOrThrow(),
+        );
+      }
+    }
+    if (unused.size) await s.deleteFrom('discovery_site_addresses').where('id', 'in', [...unused.keys()]).execute();
+    return out;
   }
 
   async updateSite(
@@ -784,7 +817,8 @@ export class DataCollectionService {
   /* ------------------------------- E911 (C0) ------------------------------ */
 
   /** The site row and its E911 state, for the two Site Data E911 actions. Refused while E911 is off for the site. */
-  private async e911Site(t: TenantContext, siteId: string) {
+  /** The site and its E911 state, refused while E911 is off for it (or it is outside the caller's sites). */
+  async e911SiteFor(t: TenantContext, siteId: string) {
     assertSiteInScope(t, siteId);
     const site = await this.scoped(t).selectFrom('discovery_sites').selectAll().where('id', '=', siteId).executeTakeFirst();
     if (!site) throw new NotFoundException('site not found');
@@ -798,7 +832,7 @@ export class DataCollectionService {
    * confirmation back. The address is kept with it, so a later change to the address clears it (updateSite).
    */
   async confirmE911Address(t: TenantContext, user: AuthedUser, siteId: string, confirmed: boolean): Promise<SiteE911> {
-    const { site, e911 } = await this.e911Site(t, siteId);
+    const { site, e911 } = await this.e911SiteFor(t, siteId);
     if (confirmed && !e911.addressText) throw new ConflictException('The site has no address to confirm yet.');
     const row = await this.scoped(t)
       .updateTable('discovery_sites')
@@ -833,7 +867,7 @@ export class DataCollectionService {
 
   /** Who is told of an emergency call at the site, in the customer's words. Design & Build turns it into the policy (C2). */
   async setE911Notification(t: TenantContext, user: AuthedUser, siteId: string, input: E911Notification): Promise<SiteE911> {
-    const { site } = await this.e911Site(t, siteId);
+    const { site } = await this.e911SiteFor(t, siteId);
     const value: E911Notification = {
       mode: input.mode,
       notify: input.mode === 'none' ? [] : input.notify,
@@ -907,9 +941,11 @@ export class DataCollectionService {
     canReview: boolean,
   ) {
     assertSiteInScope(t, input.site_id ?? null);
+    const where = input.site_id ? await e911PlaceColumnsFor(this.scoped(t), input.site_id, input.place) : { address_id: null, place_id: null };
     const row = await this.scoped(t)
       .insertInto('discovery_network')
       .values({
+        ...where,
         site_id: input.site_id ?? null,
         scope: input.scope,
         subnet: input.subnet,
@@ -938,9 +974,20 @@ export class DataCollectionService {
   ) {
     await this.assertRowSiteInScope(t, 'discovery_network', id, 'subnet not found');
     if ('site_id' in patch) assertSiteInScope(t, patch.site_id ?? null);
+    const { place, ...rest } = patch;
+    const set: Record<string, unknown> = cleanPatch(rest);
+    if ('place' in patch || 'site_id' in patch) {
+      // A place belongs to one site: it's checked against the site the subnet ends up on, and moving the subnet to another site
+      // without picking a place there puts it at that site's main address.
+      const prev = await this.scoped(t).selectFrom('discovery_network').select('site_id').where('id', '=', id).executeTakeFirst();
+      const siteId = 'site_id' in patch ? (patch.site_id ?? null) : (prev?.site_id ?? null);
+      const moved = siteId !== (prev?.site_id ?? null);
+      const ref = 'place' in patch ? place : moved ? null : undefined;
+      if (ref !== undefined) Object.assign(set, siteId ? await e911PlaceColumnsFor(this.scoped(t), siteId, ref) : { address_id: null, place_id: null });
+    }
     const row = await this.scoped(t)
       .updateTable('discovery_network')
-      .set(cleanPatch(patch))
+      .set(set)
       .where('id', '=', id)
       .returningAll()
       .executeTakeFirst();

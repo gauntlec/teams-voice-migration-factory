@@ -3,7 +3,7 @@ import { Link, useParams, useSearchParams } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Spinner, Tab, TabList, Text , makeStyles, shorthands, tokens } from '@fluentui/react-components';
 import { ArrowLeftRegular, ArrowUploadRegular, WarningRegular } from '@fluentui/react-icons';
-import { portDue, portStageText, CALLER_ID_OPTIONS, FLOW_KINDS, NETWORK_LOCATIONS, NETWORK_SCOPES, NETWORK_TYPES, NUMBER_RANGE_KINDS, NUMBER_RANGE_KIND_LABELS, type NumberRangeKind, RESOURCE_ACCOUNT_KINDS, VOICEMAIL_PROMPT_LANGUAGES, type AutoAttendantWizardAnswers, type CallQueueWizardAnswers, type Paginated, type TenantUserSummary, callFlowDefaultsForSite, visualFlowFromRows, type VisualCallFlow, type VisualFlowRow } from '@tvmf/shared';
+import { portDue, portStageText, E911_MAIN_PLACE, CALLER_ID_OPTIONS, FLOW_KINDS, NETWORK_LOCATIONS, NETWORK_SCOPES, NETWORK_TYPES, NUMBER_RANGE_KINDS, NUMBER_RANGE_KIND_LABELS, type NumberRangeKind, RESOURCE_ACCOUNT_KINDS, VOICEMAIL_PROMPT_LANGUAGES, type AutoAttendantWizardAnswers, type CallQueueWizardAnswers, type Paginated, type TenantUserSummary, callFlowDefaultsForSite, visualFlowFromRows, type VisualCallFlow, type VisualFlowRow } from '@tvmf/shared';
 import { api, ApiError } from '../api';
 import { useAuth } from '../auth';
 import { AutoAttendantWizard } from '../components/AutoAttendantWizard';
@@ -23,6 +23,7 @@ import { SiteSuggestionsCard } from './discovery/siteSuggestions';
 import { SiteChangesCard, SiteReviewBar } from './site/siteReview';
 import { goLiveQueryKey, SiteGoLive } from './site/siteGoLive';
 import { SiteE911Card } from './site/siteE911';
+import { EmergencyLocationsTab } from './site/siteEmergencyLocations';
 import { NumberInventory, FlowImportButton, RaNumbersButton } from './site/siteNumbers';
 
 const useLocalStyles = makeStyles({
@@ -57,6 +58,12 @@ export function SiteWorkspace() {
     queryKey: ['site-summary', tid, siteId],
     enabled: !!tid && !!siteId,
     queryFn: () => api<SiteSummary>(`${base}/sites/${siteId}`),
+  });
+  // Where each subnet is, for E911 (C1): the site's addresses and places, offered on the Subnets form while E911 is on.
+  const e911PlaceChoices = useQuery({
+    queryKey: ['e911-place-choices', tid, siteId],
+    enabled: !!tid && !!siteId && !!summary.data?.e911.on,
+    queryFn: () => api<Choice[]>(`${base}/sites/${siteId}/e911/places`),
   });
 
   // Available numbers for this site, for the phone-number pickers.
@@ -291,7 +298,7 @@ export function SiteWorkspace() {
       <SiteSuggestionsCard siteId={siteId} sitecode={site.sitecode} locked={locked} onAdded={refreshSummary} />
 
       <TabList selectedValue={tab} onTabSelect={(_, d) => setTab(d.value as TabKey)}>
-        {TABS.map((t) => (
+        {TABS.filter((t) => t !== 'e911' || e911.on).map((t) => (
           <Tab key={t} value={t}>
             {TAB_LABEL[t]}
           </Tab>
@@ -856,6 +863,7 @@ export function SiteWorkspace() {
             params={{ siteId }}
             fixed={{ site_id: siteId }}
             readOnly={locked}
+            onChanged={refreshSummary}
             columns={[
               { key: 'scope', label: 'Scope' },
               { key: 'subnet', label: 'Subnet' },
@@ -863,6 +871,8 @@ export function SiteWorkspace() {
               { key: 'location', label: 'Location' },
               { key: 'vlan_id', label: 'VLAN ID', render: (r) => (r.vlan_id as number | null) ?? '—' },
               { key: 'network_type', label: 'Type' },
+              // Where the subnet is, for E911 (C1): only while E911 is on for the site.
+              ...(e911.on ? [{ key: 'place_label', label: 'Where it is (E911)' }] : []),
             ]}
             fields={[
               { key: 'scope', label: 'Scope', type: 'select', options: NETWORK_SCOPES, required: true },
@@ -871,9 +881,22 @@ export function SiteWorkspace() {
               { key: 'location', label: 'Location', type: 'select', options: NETWORK_LOCATIONS },
               { key: 'vlan_id', label: 'VLAN ID (optional)', type: 'number', placeholder: 'e.g. 20' },
               { key: 'network_type', label: 'Network type', type: 'select', options: NETWORK_TYPES },
+              ...(e911.on ? [{ key: 'place', label: 'Where it is (E911)', type: 'ref' as const, choices: e911PlaceChoices.data ?? [], default: E911_MAIN_PLACE }] : []),
             ]}
           />
         </>
+      )}
+
+      {tab === 'e911' && e911.on && tid && (
+        <EmergencyLocationsTab
+          base={base}
+          tid={tid}
+          siteId={siteId}
+          e911={e911}
+          readOnly={locked}
+          onChanged={refreshSummary}
+          openNetwork={() => setTab('network')}
+        />
       )}
 
       {/* Reopening a wizard-captured call flow for editing (Edit call flow on its row) - a

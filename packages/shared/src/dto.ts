@@ -41,7 +41,7 @@ import {
   normalizeVoicemailLanguage,
 } from './domain';
 import { HEX_COLOR_RE } from './color';
-import { E911_ASK_LEVELS, E911_ITEMS, E911_SETTINGS, e911AskField, type E911AskLevel, type E911Item } from './e911';
+import { E911_ASK_LEVELS, E911_ITEMS, E911_SETTINGS, e911AskField, e911PlaceRefSchema, type E911AskLevel, type E911Item } from './e911';
 import { BUILD_ISSUE_SHEETS } from './validation-issues';
 import { MAX_CONTACTS_PER_ROLE } from './site-contacts';
 import { isHandoverSectionKey } from './handover';
@@ -462,6 +462,8 @@ const longitude = z.preprocess(
 /** Another address on a site (a second building on a campus): shown on the map under the site's code. */
 export const siteAddressSchema = z
   .object({
+    /** the saved address's id, so saving the site keeps it (and the places in it) rather than replacing it */
+    id: z.guid().optional(),
     label: optStr(120),
     address: z.string().trim().min(1, 'enter the address').max(500),
     latitude,
@@ -643,6 +645,8 @@ export const discoveryNetworkSchema = z
       (v) => (v === '' ? null : v),
       z.enum(NETWORK_TYPES).nullable().optional(),
     ),
+    /** where the subnet is, for E911 (e911PlaceRef): empty = the site's main address, whole building */
+    place: e911PlaceRefSchema,
   })
   .strict();
 export type DiscoveryNetworkInput = z.infer<typeof discoveryNetworkSchema>;

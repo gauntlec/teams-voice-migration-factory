@@ -1,6 +1,6 @@
 # Emergency locations (E911) - design and build plan (Phase C)
 
-Status: **approved, being built** (C0 built, see the [build log](#build-log)). Version 1.5, 1 December 2026.
+Status: **approved, being built** (C0 and C1 built, see the [build log](#build-log)). Version 1.6, 1 December 2026.
 1.1 (2 November): approach checked against Microsoft Learn, see [section 9](#9-checked-against-microsoft-learn).
 1.2 (11 November): the feature request "E911 for Site Data, Design & Build, and Deployment" folded in (section 0): a
 per-site switch, the site contact confirming the address, the emergency calling policy and its notifications
@@ -15,6 +15,11 @@ scope, one per country (new section 3b). "What to ask this site for" is set on T
 1.5 (1 December): approved, and C0 built. One change from section 5: the Network tab stays for every site, because
 its subnets are also used for media routing. It is now called "Network & E911", and its E911 card says E911 is off
 where it is.
+1.6 (1 December): C1 built. Changes from sections 3 and 5: the link columns are `address_id` and `place_id` (not
+`location_id`, as `discovery_network` already has a `location` column for the subnet's role); the Emergency locations
+tab shows only while E911 is on; internal subnets stay in the Subnets list on Network & E911, with a "Where it is"
+column there; and saving a site now keeps its additional addresses by id instead of replacing them, so the places in
+them aren't lost.
 
 Phase C of the build and deployment automation plan (Phase A: call forwarding, delegates and pickup groups;
 Phase B: call queues and auto attendants - both shipped). The first version of this plan (7 September 2026)
@@ -440,3 +445,19 @@ groups, an optional dial-out number, a note). New routes `PUT sites/:siteId/e911
 E911 is off). Nothing changes in Teams. Not in C0: counting required items in the site's progress (C1, when there
 is something to collect) and Design & Build's read-only view of what's asked (C1b). Tests:
 `packages/shared/src/e911.test.ts`, `tests/db/src/data-collection/site-e911.db.test.ts`.
+
+**C1 - collect in Site Data** (1 December 2026). Tenant migration `0105_e911_collect` adds `discovery_locations`
+(places: name, address, description), `address_id`/`place_id` on `discovery_network`, and the raw lists
+`discovery_wireless_access_points`, `discovery_switches`, `discovery_switch_ports`, `discovery_trusted_ips` and
+`discovery_network_sites`, all as typed. Where something is, is one picker value (`e911PlaceRef` in
+`packages/shared/src/e911.ts`): `main` (the main address, whole building), `address:<id>` (another address, whole
+building) or a place's id; a place brings its own address. Routes: `GET/POST e911/:kind`, `PATCH/DELETE
+e911/:kind/:id` and `GET sites/:siteId/e911/places` (the picker's choices), in `data-collection.e911.controller.ts`
+(`E911CollectService`); a site contact only for their own sites; nothing can be added while E911 is off or for an item
+the site isn't asked for (editing and removing stay allowed). Changes after submission go in the site's change list
+as "E911: <item>". Site Data's new **Emergency locations** tab lists what the site is asked for with counts and
+"Still needed", the address and its confirmation, and one list per asked item. What's still needed (`e911Missing`:
+the address, its confirmation, each required item with nothing in it) is on the site summary and in the home-page
+progress as a Site Data blocker ("E911 still needs ..."), which also marks a finished Site Data stage as needing
+attention. `saveAddresses` now updates additional addresses in place (matched by id, or by the same text). Nothing
+changes in Teams. Tests: `packages/shared/src/e911.test.ts`, `tests/db/src/data-collection/site-e911-collect.db.test.ts`.
