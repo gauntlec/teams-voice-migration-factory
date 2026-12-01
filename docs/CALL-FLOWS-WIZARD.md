@@ -1,6 +1,6 @@
 # Call Flows (preview): plan
 
-Version 0.5, 11 November 2026. From the feature request "Visual Auto Attendant and Call Queue Wizard". 0.2: the four decisions answered, and step 2 built. 0.3: step 3, the canvas. 0.4: step 4, reopening, messages, keyboard and screen readers. 0.5: step 5's holidays.
+Version 0.6, 1 December 2026. From the feature request "Visual Auto Attendant and Call Queue Wizard". 0.2: the four decisions answered, and step 2 built. 0.3: step 3, the canvas. 0.4: step 4, reopening, messages, keyboard and screen readers. 0.5: step 5's holidays. 0.6: the two warnings asked for on 24 November.
 
 ## What was asked for
 
@@ -105,3 +105,11 @@ Steps 1 and 2 are a first version to try. Each step after that is its own PR.
 - A flow with holidays always has its auto attendant in front: a call queue can't handle holidays.
 - Flows the classic wizard made with holidays are no longer sent to the classic wizard for that reason (an operator still is).
 - **Still to do for step 5:** the session with the requester on real sites. The "Preview" label stays until they're happy.
+
+## Warnings asked for on 24 November (version 0.6)
+
+The reply on the feature request confirmed the four decisions and asked for two warnings:
+
+- **Straight to the group.** When "Send calls straight to the group" is on, a warning under the switch, and again on Review, says there is no phone menu in front. Opening hours, a different route after hours, holidays or a greeting can't be switched on later: the call flow has to be made again with a phone menu in front, and the number moved to it. A flow saved that way shows the same warning when it is reopened. If the switch is on but something else now happens first (a holiday, say), the canvas says a phone menu will answer instead.
+- **A number already in use.** Typing part of a number that already answers a call flow shows a warning with "Open that call flow". Typing the whole number (with or without the country code or a leading 0) opens that call flow straight away instead of a new one. A warning at the top says this happened and that saving changes the existing flow. A flow that opens in the classic wizard gets the same message as a notification.
+
