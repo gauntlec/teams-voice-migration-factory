@@ -712,7 +712,8 @@ export const TENANT_DISCOVERY_STEP_TYPES: Record<TenantDiscoveryStep, readonly T
   numbers: ['phone_number'],
   policies: ['policy'],
   voice_routing: ['pstn_gateway', 'pstn_usage', 'voice_route'],
-  emergency: ['emergency_location', 'civic_address'],
+  // E911 C4 adds the network identifiers dynamic emergency calling uses, and the trusted IP addresses.
+  emergency: ['emergency_location', 'civic_address', 'lis_subnet', 'lis_wireless_access_point', 'lis_switch', 'lis_port', 'trusted_ip'],
   voice_apps: ['auto_attendant', 'call_queue', 'schedule'],
 };
 
@@ -761,6 +762,11 @@ export const TENANT_OBJECT_TYPES = [
   'pstn_gateway',
   'emergency_location',
   'civic_address',
+  'lis_subnet',
+  'lis_wireless_access_point',
+  'lis_switch',
+  'lis_port',
+  'trusted_ip',
   'auto_attendant',
   'call_queue',
   'schedule',
@@ -778,6 +784,11 @@ export const TENANT_OBJECT_TYPE_LABELS: Record<TenantObjectType, string> = {
   pstn_gateway: 'PSTN gateways',
   emergency_location: 'Emergency locations',
   civic_address: 'Civic addresses',
+  lis_subnet: 'Emergency subnets',
+  lis_wireless_access_point: 'Emergency Wi-Fi access points',
+  lis_switch: 'Emergency switches',
+  lis_port: 'Emergency switch ports',
+  trusted_ip: 'Trusted IP addresses',
   auto_attendant: 'Auto attendants',
   call_queue: 'Call queues',
   schedule: 'Schedules',

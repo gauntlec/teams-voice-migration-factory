@@ -4,7 +4,7 @@ import type { DeploymentPreviewRow } from './index';
 
 const row = (rowId: string, objectType: DeploymentPreviewRow['objectType'], wave?: string | null): DeploymentPreviewRow => ({ rowId, objectType, upn: rowId, calls: [], renderedCommands: [], warnings: [], wave });
 const ORDER: DeploymentPreviewRow['objectType'][] = ['user', 'cap', 'resource_account', 'shared_calling_policy', 'call_queue', 'auto_attendant'];
-const LABEL = { user: 'User', cap: 'Common Area Phone', resource_account: 'Resource Account', shared_calling_policy: 'Shared Calling Policy', call_queue: 'Call Queue', auto_attendant: 'Auto Attendant', emergency_calling_policy: 'Emergency Calling Policy', emergency_call_routing_policy: 'Emergency Call Routing Policy', civic_address: 'Emergency Address', lis_location: 'Emergency Place' };
+const LABEL = { user: 'User', cap: 'Common Area Phone', resource_account: 'Resource Account', shared_calling_policy: 'Shared Calling Policy', call_queue: 'Call Queue', auto_attendant: 'Auto Attendant', emergency_calling_policy: 'Emergency Calling Policy', emergency_call_routing_policy: 'Emergency Call Routing Policy', civic_address: 'Emergency Address', lis_location: 'Emergency Place', lis_subnet: 'Emergency Subnet', lis_wireless_access_point: 'Emergency Wi-Fi Access Point', lis_switch: 'Emergency Switch', lis_port: 'Emergency Switch Port', trusted_ip: 'Trusted IP Address' };
 
 describe('grouping the planned changes', () => {
   const rows = [row('aa', 'auto_attendant'), row('u10', 'user', 'Wave 10'), row('u2', 'user', 'Wave 2'), row('c2', 'cap', 'Wave 2'), row('u0', 'user'), row('ra', 'resource_account', '  ')];

@@ -12,6 +12,17 @@ import {
   planLisLocation,
   samePlaceName,
   civicAddressVar,
+  bssidProblems,
+  chassisIdProblems,
+  e911EffectiveRequested,
+  e911PlaceRef,
+  internalSubnetProblems,
+  ipv4NetworkId,
+  normalizeMac,
+  planNetworkIdentifier,
+  planTrustedIp,
+  trustedIpProblems,
+  type E911ValueProblem,
   type CmdletInvocation,
   type DiscoverySiteOverview,
   type E911AddressFields,
@@ -111,11 +122,14 @@ function placeLiveId(d: E911DeploySite, place: { id: string; name: string; addre
  * Steps 0 to 2 of section 6 for one site: the site's emergency calling policy, its country's routing policy (Direct Routing),
  * each address that isn't in Teams, and each place that isn't. Nothing while E911 is off.
  */
-export async function planE911SiteCalls(s: Scoped, siteId: string): Promise<{ calls: CmdletInvocation[]; notDeployed: E911NotDeployed[] }> {
+export async function planE911SiteCalls(
+  s: Scoped,
+  siteId: string,
+): Promise<{ calls: CmdletInvocation[]; notDeployed: E911NotDeployed[]; befores: (Record<string, unknown> | undefined)[] }> {
   const d = await loadE911Deploy(s, siteId);
   const calls: CmdletInvocation[] = [];
   const notDeployed: E911NotDeployed[] = [];
-  if (!d || !d.on) return { calls, notDeployed };
+  if (!d || !d.on) return { calls, notDeployed, befores: [] };
 
   const policy = await s.selectFrom('build_emergency_calling_policies').selectAll().where('site_id', '=', siteId).executeTakeFirst();
   if (policy) {
@@ -166,7 +180,106 @@ export async function planE911SiteCalls(s: Scoped, siteId: string): Promise<{ ca
       calls.push(planLisLocation(p, civic));
     }
   }
-  return { calls, notDeployed };
+  const befores: (Record<string, unknown> | undefined)[] = calls.map(() => undefined);
+  await planNetworkSteps(s, d, calls, befores, notDeployed);
+  return { calls, notDeployed, befores };
+}
+
+/**
+ * Section 6 step 3 (C4): each internal subnet, Wi-Fi access point, switch and port mapped to its place, and each trusted IP added,
+ * as collected in Site Data. Only for a place whose address Discovery reads as validated (section 4.5); a value that won't deploy
+ * as typed is left out with the reason. What each identifier pointed at before is recorded for rollback.
+ */
+async function planNetworkSteps(
+  s: Scoped,
+  d: E911DeploySite,
+  calls: CmdletInvocation[],
+  befores: (Record<string, unknown> | undefined)[],
+  notDeployed: E911NotDeployed[],
+) {
+  const siteId = d.site.id;
+  const asked = e911EffectiveRequested(d.site.e911_requested, (d.site.overview as DiscoverySiteOverview | null)?.licensingModel);
+  const [subnets, aps, switches, ports, ips, live] = await Promise.all([
+    asked.internal_subnets === 'not_asked'
+      ? Promise.resolve([])
+      : s.selectFrom('discovery_network').select(['id', 'subnet', 'mask', 'address_id', 'place_id']).where('site_id', '=', siteId).where('scope', '=', 'internal').execute(),
+    s.selectFrom('discovery_wireless_access_points').select(['id', 'bssid', 'description', 'address_id', 'place_id']).where('site_id', '=', siteId).execute(),
+    s.selectFrom('discovery_switches').select(['id', 'chassis_id', 'description', 'address_id', 'place_id']).where('site_id', '=', siteId).execute(),
+    s.selectFrom('discovery_switch_ports').select(['id', 'switch_id', 'port_id', 'description', 'address_id', 'place_id']).where('site_id', '=', siteId).execute(),
+    s.selectFrom('discovery_trusted_ips').select(['id', 'ip_address', 'mask', 'description']).where('site_id', '=', siteId).execute(),
+    s
+      .selectFrom('tenant_objects')
+      .select(['object_type', 'object_key', 'data'])
+      .where('object_type', 'in', ['lis_subnet', 'lis_wireless_access_point', 'lis_switch', 'lis_port', 'trusted_ip'])
+      .where('removed_at', 'is', null)
+      .execute(),
+  ]);
+  const liveOf = (type: string, key: string) => {
+    const hit = live.find((l) => l.object_type === type && l.object_key.toLowerCase() === key.toLowerCase());
+    return hit ? (hit.data as Record<string, unknown>) : undefined;
+  };
+  const liveLoc = (data: Record<string, unknown> | undefined) => (data ? String(data.LocationId ?? data.locationId ?? '') || null : null);
+  const resolve = e911NumberLocationResolver(d);
+  const describe = (text: string | null | undefined, fallback: string) => (text ?? '').trim() || `${d.site.sitecode} ${fallback}`.trim();
+
+  /** Plans one identifier: left out with the reason, or Set- to its place with what it pointed at before. */
+  const one = (
+    objectType: 'lis_subnet' | 'lis_wireless_access_point' | 'lis_switch' | 'lis_port',
+    row: { id: string; address_id: string | null; place_id: string | null },
+    name: string,
+    identify: Record<string, string>,
+    liveKey: string,
+    description: string,
+    problems: E911ValueProblem[],
+  ) => {
+    const blocking = problems.find((p) => p.severity === 'blocking');
+    if (blocking) {
+      notDeployed.push({ objectType, id: row.id, name, reason: `${blocking.label}: ${blocking.detail}` });
+      return;
+    }
+    const where = resolve(e911PlaceRef(row));
+    if (!where.locationId) {
+      notDeployed.push({ objectType, id: row.id, name, reason: where.waiting ?? 'It has no emergency location.' });
+      return;
+    }
+    const prev = liveLoc(liveOf(objectType, liveKey));
+    for (const call of planNetworkIdentifier(objectType, row.id, identify, where.locationId, description, prev)) {
+      calls.push(call);
+      befores.push({ source: 'discovery_snapshot', locationId: prev });
+    }
+  };
+
+  for (const r of subnets) {
+    const problems = internalSubnetProblems(r.subnet, r.mask);
+    const id = r.mask != null ? (ipv4NetworkId(r.subnet, r.mask) ?? r.subnet.trim()) : r.subnet.trim();
+    one('lis_subnet', r, `Subnet ${r.subnet}${r.mask != null ? `/${r.mask}` : ''}`, { Subnet: id }, id, describe(null, `subnet ${id}`), problems);
+  }
+  for (const r of aps) {
+    const bssid = normalizeMac(r.bssid);
+    one('lis_wireless_access_point', r, `Wi-Fi access point ${r.bssid}`, { BSSID: bssid }, bssid, describe(r.description, 'Wi-Fi access point'), bssidProblems(r.bssid));
+  }
+  const chassisOf = new Map(switches.map((x) => [x.id, normalizeMac(x.chassis_id)]));
+  for (const r of switches) {
+    const chassis = chassisOf.get(r.id)!;
+    one('lis_switch', r, `Switch ${r.chassis_id}`, { ChassisID: chassis }, chassis, describe(r.description, 'switch'), chassisIdProblems(r.chassis_id));
+  }
+  for (const r of ports) {
+    const chassis = chassisOf.get(r.switch_id);
+    if (!chassis) continue;
+    const parent = switches.find((x) => x.id === r.switch_id)!;
+    one('lis_port', r, `Port ${r.port_id}`, { ChassisID: chassis, PortID: r.port_id.trim() }, `${chassis}|${r.port_id.trim()}`, describe(r.description, `port ${r.port_id}`), chassisIdProblems(parent.chassis_id));
+  }
+  for (const r of ips) {
+    const blocking = trustedIpProblems(r.ip_address, r.mask).find((p) => p.severity === 'blocking');
+    if (blocking) {
+      notDeployed.push({ objectType: 'trusted_ip', id: r.id, name: `Trusted IP ${r.ip_address}`, reason: `${blocking.label}: ${blocking.detail}` });
+      continue;
+    }
+    for (const call of planTrustedIp(r.id, r.ip_address, r.mask, describe(r.description, 'trusted IP'), !!liveOf('trusted_ip', r.ip_address.trim()))) {
+      calls.push(call);
+      befores.push({ source: 'discovery_snapshot', existed: false });
+    }
+  }
 }
 
 /** Where a row's number is for emergency calls in Teams, or why it can't be set yet. */

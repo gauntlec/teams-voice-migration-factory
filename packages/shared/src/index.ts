@@ -564,7 +564,7 @@ export type DeploymentRowActivity = 'deploying' | 'checking' | 'unconfirmed';
 export interface DeploymentPreviewRow {
   rowId: string;
   /** E911 C3 adds the emergency step's objects (E911_DEPLOY_OBJECT_TYPES). */
-  objectType: 'user' | 'cap' | 'resource_account' | 'call_queue' | 'auto_attendant' | 'shared_calling_policy' | 'emergency_calling_policy' | 'emergency_call_routing_policy' | 'civic_address' | 'lis_location';
+  objectType: 'user' | 'cap' | 'resource_account' | 'call_queue' | 'auto_attendant' | 'shared_calling_policy' | 'emergency_calling_policy' | 'emergency_call_routing_policy' | 'civic_address' | 'lis_location' | 'lis_subnet' | 'lis_wireless_access_point' | 'lis_switch' | 'lis_port' | 'trusted_ip';
   upn: string;
   calls: CmdletInvocation[];
   renderedCommands: string[];

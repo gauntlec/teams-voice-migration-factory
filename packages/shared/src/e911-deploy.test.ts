@@ -104,3 +104,28 @@ describe('rolling back', () => {
     ]);
   });
 });
+
+describe('dynamic emergency calling (C4)', () => {
+  it('maps an identifier to its place, or leaves it when Teams has it there already', async () => {
+    const { planNetworkIdentifier, planTrustedIp } = await import('./e911-deploy');
+    const [call] = planNetworkIdentifier('lis_port', 'p1', { ChassisID: '00-11-22-33-44-55', PortID: 'Gi1/0/12' }, 'loc-1', 'US01 port', 'loc-0');
+    expect(renderCommand(call!)).toBe("Set-CsOnlineLisPort -ChassisID '00-11-22-33-44-55' -PortID 'Gi1/0/12' -LocationId 'loc-1' -Description 'US01 port'");
+    expect(call!.differences).toEqual([{ setting: 'Emergency location', design: 'loc-1', teams: 'loc-0' }]);
+    expect(planNetworkIdentifier('lis_subnet', 's1', { Subnet: '10.20.0.0' }, 'LOC-1', '', 'loc-1')).toEqual([]);
+    expect(renderCommand(planTrustedIp('t1', '203.0.113.10', 32, 'US01 trusted IP', false)[0]!)).toBe("New-CsTenantTrustedIPAddress -IPAddress '203.0.113.10' -MaskBits 32 -Description 'US01 trusted IP'");
+    expect(planTrustedIp('t1', '203.0.113.10', 32, '', true)).toEqual([]);
+  });
+
+  it('rolls an identifier back to its previous place, removes one the run added, and removes a trusted IP it added', () => {
+    const plan = planRollback([
+      { seq: 1, object_type: 'lis_subnet', cmdlet: 'Set-CsOnlineLisSubnet', parameters: { Subnet: '10.20.0.0', LocationId: 'loc-1' }, before: { source: 'discovery_snapshot', locationId: 'loc-0' }, result: 'applied' },
+      { seq: 2, object_type: 'lis_port', cmdlet: 'Set-CsOnlineLisPort', parameters: { ChassisID: '00-11', PortID: '12', LocationId: 'loc-1' }, before: { source: 'discovery_snapshot', locationId: null }, result: 'applied' },
+      { seq: 3, object_type: 'trusted_ip', cmdlet: 'New-CsTenantTrustedIPAddress', parameters: { IPAddress: '203.0.113.10' }, before: { source: 'discovery_snapshot', existed: false }, result: 'applied' },
+    ]);
+    expect(plan.steps.map((s) => s.command)).toEqual([
+      "Remove-CsTenantTrustedIPAddress -Identity '203.0.113.10'",
+      "Remove-CsOnlineLisPort -ChassisID '00-11' -PortID '12'",
+      "Set-CsOnlineLisSubnet -Subnet '10.20.0.0' -LocationId 'loc-0'",
+    ]);
+  });
+});

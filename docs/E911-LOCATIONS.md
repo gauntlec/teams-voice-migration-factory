@@ -1,6 +1,6 @@
 # Emergency locations (E911) - design and build plan (Phase C)
 
-Status: **approved, being built** (C0 to C3 built; C3 not yet tried against a real tenant, see the [build log](#build-log)). Version 1.9, 1 December 2026.
+Status: **approved, being built** (C0 to C4 built; C3 and C4 not yet tried against a real tenant, see the [build log](#build-log)). Version 1.10, 1 December 2026.
 1.1 (2 November): approach checked against Microsoft Learn, see [section 9](#9-checked-against-microsoft-learn).
 1.2 (11 November): the feature request "E911 for Site Data, Design & Build, and Deployment" folded in (section 0): a
 per-site switch, the site contact confirming the address, the emergency calling policy and its notifications
@@ -44,6 +44,12 @@ in Teams admin center and synced. Shared Calling policies now deploy before user
 one's grant failed the first time). Verify leaves the location-only command out of its verdict (the targeted re-check
 doesn't re-read number locations; C4's drift does). Removing a policy is not in rollback: a policy a run created is
 listed as created by the run.
+1.10 (1 December): C4 built, tested against simulated Teams only. Changes from sections 6 and 7: trusted IPs come from the
+site's Trusted IP addresses list (section 3a), not the external subnets; one Teams already has is left as it is, and
+Voxshift only adds them (rollback removes what a run added). Internal subnets are mapped only where the site is asked for
+them. A switch's chassis ID must be a MAC address (Teams also takes an interface name; that's left for later). Drift now
+covers the emergency step too: something deployed that Teams no longer has as designed shows on the Drift view, to put
+back by deploying again (it's never taken into the design).
 
 Phase C of the build and deployment automation plan (Phase A: call forwarding, delegates and pickup groups;
 Phase B: call queues and auto attendants - both shipped). The first version of this plan (7 September 2026)
@@ -547,3 +553,15 @@ run created. After each Discovery sync, rows given a planned policy move to the 
 (`promotePlannedPolicies`). Design & Build shows an address a deployment created as "Created, waiting for validation".
 The What-If preview and the change document list the emergency step first. Drift for E911 is C4. Tests:
 `packages/shared/src/e911-deploy.test.ts`, `tests/db/src/deployment/e911-deploy.db.test.ts`.
+
+**C4 - dynamic emergency calling** (1 December 2026, simulated Teams only). Discovery reads `Get-CsOnlineLisSubnet`,
+`Get-CsOnlineLisWirelessAccessPoint`, `Get-CsOnlineLisSwitch`, `Get-CsOnlineLisPort` and `Get-CsTenantTrustedIPAddress`
+into `tenant_objects` (`lis_subnet`, `lis_wireless_access_point`, `lis_switch`, `lis_port` keyed `<chassis>|<port>`,
+`trusted_ip`), shown on Discovery's Emergency tab. The deployment's emergency step gains step 3 (`planNetworkSteps` in
+`packages/db/src/e911-deploy.ts`, planners `planNetworkIdentifier` / `planTrustedIp`): `Set-CsOnlineLisSubnet` (the subnet's
+network ID), `Set-CsOnlineLisWirelessAccessPoint` (BSSID with hyphens, upper case), `Set-CsOnlineLisSwitch`,
+`Set-CsOnlineLisPort`, each to its place's LocationId, and `New-CsTenantTrustedIPAddress` for each trusted IP Teams
+doesn't have. Only for a place whose address Discovery reads as validated; nothing when Teams already has the identifier at
+that place; a value that won't deploy is left out with its reason. What each identifier pointed at before is recorded, and
+rollback puts it back (or removes it, and removes a trusted IP the run added). Drift includes the emergency step (each
+step's row gives its last edit). Tests: `packages/shared/src/e911-deploy.test.ts`, `tests/db/src/deployment/e911-network.db.test.ts`.

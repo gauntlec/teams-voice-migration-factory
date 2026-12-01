@@ -48,6 +48,11 @@ const TYPE_NOUN: Partial<Record<TenantObjectType, string>> = {
   voice_route: 'voice routes',
   emergency_location: 'emergency locations',
   civic_address: 'civic addresses',
+  lis_subnet: 'emergency subnets',
+  lis_wireless_access_point: 'emergency Wi-Fi access points',
+  lis_switch: 'emergency switches',
+  lis_port: 'emergency switch ports',
+  trusted_ip: 'trusted IP addresses',
 };
 const nounFor = (t: TenantObjectType) => TYPE_NOUN[t] ?? `${t.replace(/_/g, ' ')}s`;
 
