@@ -44,6 +44,7 @@ export * from './coordinates';
 export * from './country';
 export * from './site-contacts';
 export * from './validation-issues';
+export * from './voicemail-groups';
 export * from './common-area-phone';
 export * from './voice-app-summary';
 export * from './voice-app-wizard';

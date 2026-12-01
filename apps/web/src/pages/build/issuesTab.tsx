@@ -35,7 +35,7 @@ const SEVERITY: Record<ValidationSeverity, { label: string; plural: string; colo
 /** The categories the filter buttons offer. What deployment will change is not a validation issue; the Deployment module shows it. */
 const FILTERS: ValidationSeverity[] = ['blocking', 'warning'];
 
-const SHEET_LABEL: Record<BuildIssueRow['sheet'], string> = { users: 'Users', caps: 'Common area phones', 'resource-accounts': 'Resource accounts' };
+const SHEET_LABEL: Record<BuildIssueRow['sheet'], string> = { users: 'Users', caps: 'Common area phones', 'resource-accounts': 'Resource accounts', 'auto-attendants': 'Auto attendants', 'call-queues': 'Call queues' };
 
 /** Every validation issue on the site in one list, most serious first. */
 export function ValidationIssuesTab({
@@ -191,7 +191,7 @@ export function ValidationIssuesTab({
                   <TableCell style={{ ...WRAP, minWidth: 180 }}>
                     <div className={s.person}>
                       <span>{i.displayName ?? i.upn}</span>
-                      {i.displayName && <Text size={200} className={s.muted}>{i.upn}</Text>}
+                      {i.displayName && i.upn && <Text size={200} className={s.muted}>{i.upn}</Text>}
                     </div>
                   </TableCell>
                   <TableCell style={{ ...WRAP, minWidth: 160 }}>{i.issue.label}</TableCell>

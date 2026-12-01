@@ -22,10 +22,16 @@ describe('voicemail to a Microsoft 365 group', () => {
 
   it('notes a group that is still to be made, or only named, for the engineer to choose', () => {
     const fresh = convertAutoAttendantWizard(answers({ mode: 'voicemail', target: { kind: 'voicemail', label: 'Reception voicemail', newGroup: true } }), { siteId: 's', name: 'Main' });
-    expect(target(fresh)).toEqual({ kind: 'shared_voicemail' });
+    // the name is kept, so Design & Build can show the group still to be made and list it under Validation issues
+    expect(target(fresh)).toEqual({ kind: 'shared_voicemail', groupName: 'Reception voicemail' });
     expect(fresh.warnings.join(' ')).toMatch(/new Microsoft 365 group "Reception voicemail" that doesn't exist yet/);
 
     const named = convertAutoAttendantWizard(answers({ mode: 'voicemail', target: { kind: 'voicemail', label: 'Reception' } }), { siteId: 's', name: 'Main' });
     expect(named.warnings.join(' ')).toMatch(/goes to voicemail \("Reception"\).*Choose the group in Design & Build/);
+    expect(target(named)).toEqual({ kind: 'shared_voicemail', groupName: 'Reception' });
+
+    // a group id typed as the name is the group itself, not a name to keep
+    const typedId = convertAutoAttendantWizard(answers({ mode: 'voicemail', target: { kind: 'voicemail', label: GROUP } }), { siteId: 's', name: 'Main' });
+    expect(target(typedId)).toEqual({ kind: 'shared_voicemail', groupId: GROUP });
   });
 });

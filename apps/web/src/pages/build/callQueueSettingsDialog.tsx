@@ -37,6 +37,20 @@ const isDisconnect = (action: string) => action === 'Disconnect' || action === '
 /** The actions with a prompt of their own: a forward or personal voicemail (redirect prompt) or a disconnect. */
 const hasPrompt = (action: string) => action === 'Forward' || action === 'Voicemail' || isDisconnect(action);
 
+const GROUP_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The Microsoft 365 group Site Data asked for on this action, while it is still shared voicemail and no real group is chosen. */
+function groupToMake(init: CallQueueActionSettings | null, action: string, target: string): string | undefined {
+  if (action !== 'SharedVoicemail' || init?.action !== 'SharedVoicemail' || GROUP_ID_RE.test(target.trim())) return undefined;
+  return init.groupName?.trim() || undefined;
+}
+const keepGroupToMake = (init: CallQueueActionSettings | null, action: string, target: string): Pick<CallQueueActionSettings, 'groupName'> => {
+  const name = groupToMake(init, action, target);
+  return name ? { groupName: name } : {};
+};
+const groupToMakeHint = (name: string | undefined) =>
+  name ? { validationState: 'warning' as const, validationMessage: `Group to be made: "${name}". Make it in Microsoft 365, then choose it here.` } : {};
+
 export function CallQueueSettingsDialog({
   tenantId,
   base,
@@ -117,6 +131,7 @@ export function CallQueueSettingsDialog({
             threshold: overflowThreshold ? Number(overflowThreshold) : undefined,
             target: overflowTarget || undefined,
             ...extrasOf('overflow', overflowAction),
+            ...keepGroupToMake(overflowInit, overflowAction, overflowTarget),
           }
         : {};
       const timeout: CallQueueActionSettings = timeoutAction
@@ -125,10 +140,11 @@ export function CallQueueSettingsDialog({
             threshold: timeoutThreshold ? Number(timeoutThreshold) : undefined,
             target: timeoutTarget || undefined,
             ...extrasOf('timeout', timeoutAction),
+            ...keepGroupToMake(timeoutInit, timeoutAction, timeoutTarget),
           }
         : {};
       const no_agent_action: CallQueueActionSettings = noAgentAction
-        ? { action: noAgentAction as (typeof CALL_QUEUE_NO_AGENT_ACTIONS)[number], target: noAgentTarget || undefined, ...extrasOf('noAgent', noAgentAction) }
+        ? { action: noAgentAction as (typeof CALL_QUEUE_NO_AGENT_ACTIONS)[number], target: noAgentTarget || undefined, ...extrasOf('noAgent', noAgentAction), ...keepGroupToMake(noAgentInit, noAgentAction, noAgentTarget) }
         : {};
       return api(`${base}/call-queues/${row.id}`, {
         method: 'PATCH',
@@ -270,7 +286,7 @@ export function CallQueueSettingsDialog({
                         />
                       </Field>
                       {overflowAction === 'SharedVoicemail' && (
-                        <Field label="Target (M365 group)">
+                        <Field label="Target (M365 group)" {...groupToMakeHint(groupToMake(overflowInit, overflowAction, overflowTarget))}>
                           <GroupAutocomplete tenantId={tenantId} value={overflowTarget} onChange={setOverflowTarget} className={ls.minW220} />
                         </Field>
                       )}
@@ -305,7 +321,7 @@ export function CallQueueSettingsDialog({
                         />
                       </Field>
                       {timeoutAction === 'SharedVoicemail' && (
-                        <Field label="Target (M365 group)">
+                        <Field label="Target (M365 group)" {...groupToMakeHint(groupToMake(timeoutInit, timeoutAction, timeoutTarget))}>
                           <GroupAutocomplete tenantId={tenantId} value={timeoutTarget} onChange={setTimeoutTarget} className={ls.minW220} />
                         </Field>
                       )}
@@ -330,7 +346,7 @@ export function CallQueueSettingsDialog({
                 <div className={ls.flexWrapItemsEndGap8Mt6}>
                   {actionDropdown('Action', noAgentAction, (v) => { setNoAgentAction(v); setNoAgentTarget(''); }, CALL_QUEUE_NO_AGENT_ACTIONS)}
                   {noAgentAction === 'SharedVoicemail' && (
-                    <Field label="Target (M365 group)">
+                    <Field label="Target (M365 group)" {...groupToMakeHint(groupToMake(noAgentInit, noAgentAction, noAgentTarget))}>
                       <GroupAutocomplete tenantId={tenantId} value={noAgentTarget} onChange={setNoAgentTarget} className={ls.minW220} />
                     </Field>
                   )}

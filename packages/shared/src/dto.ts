@@ -41,6 +41,7 @@ import {
   normalizeVoicemailLanguage,
 } from './domain';
 import { HEX_COLOR_RE } from './color';
+import { BUILD_ISSUE_SHEETS } from './validation-issues';
 import { MAX_CONTACTS_PER_ROLE } from './site-contacts';
 import { isHandoverSectionKey } from './handover';
 import {
@@ -1393,6 +1394,8 @@ const callQueueActionSchema = (actions: readonly [string, ...string[]]) =>
       priority: z.number().int().min(1).max(5).optional(),
       redirectPrompt: z.string().trim().max(1000).optional(),
       redirectAudio: z.object({ fileId: z.guid(), filename: z.string().trim().min(1).max(200) }).strict().optional(),
+      /** SharedVoicemail only: the name of a Microsoft 365 group still to be made (from Site Data), kept until `target` is a real group. Never sent to Teams. */
+      groupName: optStr(200),
     })
     .strict()
     .optional();
@@ -1470,6 +1473,8 @@ const autoAttendantCallableEntitySchema = z
     number: optStr(64),
     /** M365 group Object ID - only for kind 'shared_voicemail' (New-CsAutoAttendantCallableEntity -Type SharedVoicemail -Identity). A raw GUID, no Find-CsGroup search yet. */
     groupId: refId,
+    /** kind 'shared_voicemail' only: the name of a Microsoft 365 group still to be made (from Site Data), kept until a real group is chosen. Never sent to Teams. */
+    groupName: optStr(200),
   })
   .strict();
 
@@ -1905,7 +1910,7 @@ export const emailBuildIssuesSchema = z
   .object({
     site_id: z.guid(),
     issues: z
-      .array(z.object({ sheet: z.enum(['users', 'caps', 'resource-accounts']), row_id: z.guid(), code: str(60), detail: str(2000) }).strict())
+      .array(z.object({ sheet: z.enum(BUILD_ISSUE_SHEETS), row_id: z.guid(), code: str(60), detail: str(2000) }).strict())
       .min(1)
       .max(200),
     message: optStr(2000),

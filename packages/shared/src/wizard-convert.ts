@@ -90,7 +90,8 @@ function sharedVoicemailTarget(t: WizardTarget | undefined, warnings: string[], 
       ? `${where}: goes to the voicemail of a new Microsoft 365 group${label ? ` "${label}"` : ''} that doesn't exist yet. Make the group in Microsoft 365, then choose it in Design & Build, or calls will be disconnected.`
       : `${where}: goes to voicemail${label ? ` ("${label}")` : ''} - in Teams that's a shared voicemail on a Microsoft 365 group. Choose the group in Design & Build, or calls will be disconnected.`,
   );
-  return { kind: 'shared_voicemail' };
+  // Keep the name the site contact gave, so Design & Build can show and flag the group still to be made (validation-issues.ts).
+  return { kind: 'shared_voicemail', ...(label && !GUID_RE.test(label) ? { groupName: label.slice(0, 200) } : {}) };
 }
 
 function convertTarget(t: WizardTarget | undefined, resolvers: WizardResolvers, warnings: string[], where: string): AutoAttendantCallableEntity | undefined {
@@ -284,6 +285,7 @@ export function convertCallQueueWizard(
   const actionSettings = (a: { action: string; forwardTo?: string; message?: string }, label: string, threshold?: number) => {
     const typed = a.forwardTo?.trim() || undefined;
     let target: string | undefined;
+    let groupName: string | undefined;
     if (a.action === 'Forward' || a.action === 'Voicemail') {
       if (!typed) {
         warnings.push(
@@ -298,11 +300,12 @@ export function convertCallQueueWizard(
       }
     } else if (a.action === 'SharedVoicemail') {
       if (typed && GUID_RE.test(typed)) target = typed;
-      else warnings.push(`${label}: shared voicemail${typed ? ` ("${typed}")` : ''} needs its Microsoft 365 group chosen in Design & Build after import.`);
+      else if (typed) groupName = typed.slice(0, 200);
+      if (!target) warnings.push(`${label}: shared voicemail${typed ? ` ("${typed}")` : ''} needs its Microsoft 365 group chosen in Design & Build after import.`);
     }
     // a message before a disconnect is the action's prompt in Design & Build (redirectPrompt -> -<X>DisconnectTextToSpeechPrompt)
     const message = a.action === 'Disconnect' || a.action === 'DisconnectWithBusy' ? a.message?.trim() || undefined : undefined;
-    return { action: a.action, ...(threshold !== undefined ? { threshold } : {}), target, ...(message ? { redirectPrompt: message } : {}) };
+    return { action: a.action, ...(threshold !== undefined ? { threshold } : {}), target, ...(message ? { redirectPrompt: message } : {}), ...(groupName ? { groupName } : {}) };
   };
 
   return {
