@@ -83,7 +83,7 @@ export function callingSettingsSummary(r: Row): string {
   return bits.length ? bits.join(', ') : 'Calling settings…';
 }
 
-export const BUILD_TABS = ['users', 'caps', 'resource-accounts', 'shared-calling-policies', 'call-queues', 'auto-attendants', 'issues'] as const;
+export const BUILD_TABS = ['users', 'caps', 'resource-accounts', 'shared-calling-policies', 'call-queues', 'auto-attendants', 'e911', 'issues'] as const;
 
 export type BuildTab = (typeof BUILD_TABS)[number];
 

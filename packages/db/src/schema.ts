@@ -972,6 +972,30 @@ export interface DiscoveryNetworkSitesTable extends E911Row {
   subnets: string | null;
 }
 
+/** Design & Build's copy of a site address, split into the fields Teams needs (migration 0106, E911 C1b). */
+export interface BuildE911AddressesTable {
+  id: Generated<string>;
+  site_id: string;
+  /** null = the site's main address */
+  address_id: ColumnType<string | null, string | null | undefined, string | null>;
+  source_text: ColumnType<string, string | undefined, string>;
+  company_name: ColumnType<string, string | undefined, string>;
+  house_number: ColumnType<string, string | undefined, string>;
+  house_number_suffix: ColumnType<string, string | undefined, string>;
+  pre_directional: ColumnType<string, string | undefined, string>;
+  street_name: ColumnType<string, string | undefined, string>;
+  street_suffix: ColumnType<string, string | undefined, string>;
+  post_directional: ColumnType<string, string | undefined, string>;
+  city: ColumnType<string, string | undefined, string>;
+  state_or_province: ColumnType<string, string | undefined, string>;
+  postal_code: ColumnType<string, string | undefined, string>;
+  country_or_region: ColumnType<string, string | undefined, string>;
+  /** 'auto', 'new', or the CivicAddressId an engineer picked */
+  live_link: ColumnType<string, string | undefined, string>;
+  created_at: Ts;
+  updated_at: Ts;
+}
+
 export interface AttachmentsTable {
   id: Generated<string>;
   filename: string;
@@ -2063,6 +2087,7 @@ export interface DB {
   discovery_switch_ports: DiscoverySwitchPortsTable;
   discovery_trusted_ips: DiscoveryTrustedIpsTable;
   discovery_network_sites: DiscoveryNetworkSitesTable;
+  build_e911_addresses: BuildE911AddressesTable;
   discovery_flows: DiscoveryFlowsTable;
   discovery_calling_policies: DiscoveryCallingPoliciesTable;
   phone_numbers: PhoneNumbersTable;

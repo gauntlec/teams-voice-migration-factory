@@ -92,6 +92,7 @@ import { FilesService } from '../files/files.service';
 import { TenantDiscoveryService } from '../tenant-discovery/tenant-discovery.service';
 import { assertSiteInScope } from '../data-collection/site-scope';
 import { BuildValidationService } from './build-validation.service';
+import { e911SiteIssues } from './build-e911';
 
 type Scoped = ReturnType<typeof tenantDb>;
 type DiscoveryVoiceAppRow = Selectable<DB['discovery_voice_apps']>;
@@ -3129,6 +3130,8 @@ export class BuildService {
     // Shared voicemail with no Microsoft 365 group chosen: one line per destination (voicemail-groups.ts).
     for (const r of aas) for (const gap of autoAttendantVoicemailGaps(r as unknown as BuildAutoAttendantRow)) out.push({ sheet: 'auto-attendants', rowId: r.id, upn: '', displayName: r.name, issue: voicemailGroupIssue(gap, 'auto-attendant') });
     for (const r of cqs) for (const gap of callQueueVoicemailGaps(r as unknown as BuildCallQueueRow)) out.push({ sheet: 'call-queues', rowId: r.id, upn: '', displayName: r.name, issue: voicemailGroupIssue(gap, 'call-queue') });
+    // E911 (docs/E911-LOCATIONS.md, C1b): addresses not ready for Teams, and collected values that won't deploy. None while E911 is off.
+    out.push(...(await e911SiteIssues(s, siteId, t.name)));
     const rank = { blocking: 0, warning: 1, info: 2 } as const;
     return out.sort((a, b) => rank[a.issue.severity] - rank[b.issue.severity] || (a.upn || a.displayName || '').localeCompare(b.upn || b.displayName || ''));
   }
