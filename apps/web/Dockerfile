@@ -17,7 +17,11 @@ RUN npm run build --workspace @tvmf/shared && npm run build --workspace @tvmf/we
 # ---- serve ----
 # The current stable nginx branch, slim variant (without the image-filter/XSLT modules we do not use, which pull in libx11 and libexpat), plus any Alpine fixes published since the image was built.
 FROM nginx:stable-alpine-slim AS runtime
-RUN apk upgrade --no-cache
+# Alpine's package index: BuildKit re-fetches a remote ADD and only reuses the layer when the file is unchanged, so this line makes the
+# upgrade below run again whenever Alpine publishes a fix (a cached upgrade layer would otherwise keep old packages, as the api and worker
+# images found with Debian).
+ADD https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/x86_64/APKINDEX.tar.gz /tmp/alpine-APKINDEX.tar.gz
+RUN apk upgrade --no-cache && rm -f /tmp/alpine-APKINDEX.tar.gz
 COPY apps/web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY apps/web/security-headers.conf /etc/nginx/security-headers.conf
 COPY --from=build /app/apps/web/dist /usr/share/nginx/html
