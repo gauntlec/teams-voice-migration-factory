@@ -107,9 +107,11 @@ export function SiteWorkspace() {
   const [previewOpen, setPreviewOpen] = useState(false);
   const canPreview = !!me && me.role !== 'CUSTOMER';
   /** A saved Call flow reopened: one made in Call Flows (preview) opens there (step 4), anything else in its classic wizard. */
-  const [previewEdit, setPreviewEdit] = useState<{ flowId: string; flow: VisualCallFlow; straightToQueue: boolean; number: string | null } | null>(null);
-  const openFlow = async (flow: Row) => {
+  const [previewEdit, setPreviewEdit] = useState<{ flowId: string; flow: VisualCallFlow; straightToQueue: boolean; number: string | null; notice?: string } | null>(null);
+  /** `notice`: why this flow opened by itself (the number typed in a new call flow already answers it) - shown in the wizard */
+  const openFlow = async (flow: Row, notice?: string) => {
     if (flow.editor !== 'call-flows' || !canPreview || !tid) {
+      if (notice) notify('You’re changing an existing call flow', { body: notice, intent: 'warning' });
       setEditingFlow(flow);
       return;
     }
@@ -118,23 +120,27 @@ export function SiteWorkspace() {
       const site = summary.data?.site as { country?: string | null; address?: string | null } | undefined;
       const r = visualFlowFromRows(flow as unknown as VisualFlowRow, rows, { timeZoneId: callFlowDefaultsForSite(site ?? {}).timeZoneId });
       if (!r.ok) {
-        notify('Opened in the classic wizard', { body: `The preview can't show all of it: ${r.reasons.join(' ')}`, intent: 'info' });
+        notify(notice ? 'You’re changing an existing call flow' : 'Opened in the classic wizard', { body: `${notice ? `${notice} ` : ''}The preview can't show all of it, so it opened in the classic wizard: ${r.reasons.join(' ')}`, intent: notice ? 'warning' : 'info' });
         setEditingFlow(flow);
         return;
       }
       const top = rows.find((x) => x.id === r.top.id);
       const app = siteVoiceApps.data?.items.find((a) => a.id === top?.voice_app_id);
-      setPreviewEdit({ flowId: r.top.id, flow: r.flow, straightToQueue: r.straightToQueue, number: app?.resource_accounts.flatMap((ra) => ra.numbers)[0] ?? null });
+      setPreviewEdit({ flowId: r.top.id, flow: r.flow, straightToQueue: r.straightToQueue, number: app?.resource_accounts.flatMap((ra) => ra.numbers)[0] ?? null, notice });
     } catch (e) {
       notify('Couldn’t open the call flow', { body: e instanceof ApiError ? e.message : 'Try again.', intent: 'error' });
     }
   };
-  /** A number already answering a call flow: open that flow instead. */
-  const openVoiceAppFlow = (voiceAppId: string) => {
+  /** A number already answering a call flow: open that flow instead (`jumped`: the wizard did it by itself, so say so). */
+  const openVoiceAppFlow = (voiceAppId: string, jumped?: boolean) => {
     const app = siteVoiceApps.data?.items.find((a) => a.id === voiceAppId);
     if (!app) return;
-    if (app.call_flow?.wizard_answers) void openFlow(app.call_flow);
-    else setDesignFor({ id: app.id, name: app.name, kind: app.kind as 'auto_attendant' | 'call_queue', resourceAccountId: null });
+    const notice = jumped ? `The number you typed already answers "${app.name}", so that call flow opened instead of a new one. Changes you save here change "${app.name}".` : undefined;
+    if (app.call_flow?.wizard_answers) void openFlow(app.call_flow, notice);
+    else {
+      if (notice) notify('You’re changing an existing call flow', { body: notice, intent: 'warning' });
+      setDesignFor({ id: app.id, name: app.name, kind: app.kind as 'auto_attendant' | 'call_queue', resourceAccountId: null });
+    }
   };
   const [designFor, setDesignFor] = useState<{ id: string; name: string; kind: 'auto_attendant' | 'call_queue'; resourceAccountId: string | null } | null>(null);
 
