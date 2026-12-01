@@ -1,11 +1,15 @@
 # Emergency locations (E911) - design and build plan (Phase C)
 
-Status: **plan, awaiting approval**. Version 1.2, 11 November 2026.
+Status: **plan, awaiting approval**. Version 1.3, 1 December 2026.
 1.1 (2 November): approach checked against Microsoft Learn, see [section 9](#9-checked-against-microsoft-learn).
 1.2 (11 November): the feature request "E911 for Site Data, Design & Build, and Deployment" folded in (section 0): a
 per-site switch, the site contact confirming the address, the emergency calling policy and its notifications
 designed in Design & Build, and planned policies that can be given to users before they exist in Teams. Build
 order revised (section 7); questions to settle first in [section 10](#10-questions-to-settle-first).
+1.3 (1 December): the answers on the feature request (24 November) folded in. Site Data only collects what the
+customer knows, and Design & Build does all the processing. A per-site list of what the site is asked for (section
+3a). One emergency calling policy per site. A deployment may take several steps to get an address validated.
+Question 3 asked again in plainer words.
 
 Phase C of the build and deployment automation plan (Phase A: call forwarding, delegates and pickup groups;
 Phase B: call queues and auto attendants - both shipped). The first version of this plan (7 September 2026)
@@ -32,6 +36,18 @@ How this plan takes them: 1, 2 and the notification part of 3 are new (chunk C0 
 location and subnet data in 3 are what this plan already covered (C1, C2, C4); the addresses, places and subnets
 are captured in Site Data, where the site contact confirms them, and Design & Build chooses and deploys them
 (question 1 in section 10). 5 is a Design & Build change for every policy Voxshift designs, not only E911 (C2).
+
+### Answers on the feature request (24 November 2026)
+
+1. **Site Data collects, Design & Build processes.** Site Data is what the customer sees, so it only collects the
+   information as the customer knows it. Design & Build turns it into what Teams needs (splitting addresses into
+   their fields, choosing places, matching to Teams, the policy). There also needs to be a setting that says
+   **what each site is asked for**: switch ports, switches, Wi-Fi access points, internal subnets, places, the
+   network site and trusted IP addresses. Some are always needed, others only sometimes. See section 3a.
+2. **One emergency calling policy per site.** Confirmed.
+3. **The emergency call routing policy**: the question wasn't clear. Asked again in section 10.
+4. **Validating an address may take several steps** during a deployment (for example, waiting for an address to
+   be validated before the numbers and network items that use it). That's acceptable.
 
 ## 1. What Teams needs (checked on Microsoft Learn, 2 November 2026)
 
@@ -92,7 +108,7 @@ Rules that shape the design:
 
 Build on the addresses the site already has, rather than a separate list of addresses next to them.
 
-**Addresses get structured fields** (migration on both `discovery_sites` and `discovery_site_addresses`):
+**Addresses get structured fields** (1.3: on Design & Build's copy of each address, not in Site Data; see section 3a):
 `company_name`, `house_number`, `house_number_suffix`, `pre_directional`, `street_name`, `street_suffix`,
 `post_directional`, `city`, `state_or_province`, `postal_code`, `country_or_region` (ISO alpha-2), `elin`,
 `live_civic_address_id`, `live_default_location_id`. The existing free-text `address` stays: it's still what the
@@ -156,6 +172,53 @@ policy before the grants that need it; once Discovery finds it in Teams, the cho
 id. The picker lists planned ones with "(planned)". It works for every policy Voxshift designs: emergency calling
 policies first, Shared Calling policies with the same change.
 
+## 3a. Collect in Site Data, process in Design & Build (1.3)
+
+**Site Data holds the customer's raw information only.** No structured address fields, no Teams ids and no "In
+Teams" column there. What the customer types is kept as typed:
+
+| Item | What Site Data asks for | Table |
+|---|---|---|
+| Civic address | the address as one block of text, plus the confirmation tick (section 3) | existing `discovery_sites` / `discovery_site_addresses` |
+| Places | a name per place ("Floor 2", "Warehouse") and which address it's in | `discovery_locations` (section 3, without `live_location_id`) |
+| Internal subnets | network and mask, description, place | existing `discovery_network` |
+| Wi-Fi access points | BSSID (a `*` wildcard allowed at the end), description, place | new `discovery_wireless_access_points` |
+| Switches | chassis ID (MAC address), description, place | new `discovery_switches` |
+| Switch ports | switch, port ID, description, place | new `discovery_switch_ports` |
+| Trusted IP addresses | the site's external IP addresses or ranges, as seen from the internet | new `discovery_trusted_ips` |
+| Network site | a name for the site's network and the subnets in it | new `discovery_network_sites` |
+
+**What each site is asked for**: a new setting per site, `discovery_sites.e911_requested jsonb`, one entry per item
+above: `required`, `optional` or `not_asked`. Site Data shows only the items that aren't `not_asked`, marks the
+required ones, and the site's progress counts a required item as missing until it has something in it. The address
+and its confirmation are always required when E911 is on for the site.
+
+**Where it's set**: proposed on **Tenancy > Sites**, next to the site's E911 switch. It has to be set before the
+customer starts on Site Data, and Design & Build usually starts later. Design & Build shows it read-only, with
+a link to change it. Defaults when E911 is switched on:
+
+| Site's numbers | Required | Optional | Not asked |
+|---|---|---|---|
+| Calling Plan or Operator Connect only | address, places | internal subnets, Wi-Fi access points, trusted IPs | switches, switch ports, network site |
+| Direct Routing (dynamic emergency calling) | address, places, internal subnets, trusted IPs | Wi-Fi access points, switches, switch ports | network site |
+
+Network sites are collected only when someone asks for them. Using them in Teams (per-site emergency policies)
+stays later work (section 7).
+
+**Possibly missing from the list**, put to the feature request as a check:
+
+- an **ELIN** per place, for Direct Routing sites that use an ELIN gateway;
+- **who is notified** of an emergency call (already in section 3, notification requirements);
+- for each user, **where they usually sit** (a place), when the site has more than one place.
+
+**Design & Build** reads the raw items and does the work:
+
+- splits each address into its structured fields (section 3, now on Design & Build rows, not Site Data);
+- matches addresses and places to Teams (section 4);
+- links subnets, access points, switches, ports and trusted IPs to the places that will be created;
+- flags raw values that won't deploy (a mask that isn't valid, a BSSID in the wrong format, a public IP in the
+  subnets list) as validation issues, with Site Data left as the customer typed it.
+
 ## 4. Matching with Teams (the hard part)
 
 The original plan called this "the trickiest reconciliation in the whole plan". The rules:
@@ -197,9 +260,10 @@ The original plan called this "the trickiest reconciliation in the whole plan". 
     "Don't notify"; the people to notify (picked from the site's users or typed, up to 50); an optional number to
     dial out to.
   - **Subnets**, as today, with the place column from C1.
-- **Site Data > Emergency locations** (new tab, next to Network (E911)): each address with its structured fields,
-  map pin and validation state, and its places under it. Customers and PMs can fill it in (it's site
-  information); the "In Teams" column shows for engineers and Super Admins only.
+- **Site Data > Emergency locations** (new tab, next to Network (E911)): each address as typed, with its places
+  under it, and the other items the site is asked for (section 3a), required ones marked. Raw information only
+  (1.3): the structured fields, validation state and "In Teams" are in Design & Build.
+- **Tenancy > Sites**: beside the E911 switch, "What to ask this site for" (section 3a), with the defaults.
 - **Site Data > Network (E911)**: a "Place" column on each subnet. A new **Wi-Fi access points** list.
 - **Design & Build > Emergency calling** (new tab, C2): the site's emergency calling policy, made from the site's
   notification requirements with one click and editable (mode, who is notified, dial-out number, remote
@@ -246,8 +310,9 @@ Revised in 1.2: C0 is new and comes first; C2 and C3 gain the emergency calling 
 
 | Chunk | What ships | Live check |
 |---|---|---|
-| **C0 - Site switch, confirmation, notifications** | Migration (`e911_enabled`, the confirmation columns, `e911_notification`). Tenancy > Sites E911 switch (automatic for US sites). Site Data E911 tab: address confirmation with who and when, cleared when the address changes; notification requirements. Nothing changes in Teams. | A US site shows E911 without anyone switching it on; a UK site doesn't until switched on; a site contact confirms the address, and editing the address clears it. |
-| **C1 - Addresses and places** | Migration (structured address fields, `discovery_locations`, place on subnets). Site Data Emergency locations tab, "Split this address". Discovery matching to live civic addresses/locations (section 4.1-4.2), shown read-only. | A US site: addresses split correctly, an address that exists in Teams shows "In Teams". |
+| **C0 - Site switch, what to ask, confirmation, notifications** | Migration (`e911_enabled`, `e911_requested`, the confirmation columns, `e911_notification`). Tenancy > Sites E911 switch (automatic for US sites) and "What to ask this site for" (section 3a). Site Data E911 tab: address confirmation with who and when, cleared when the address changes; notification requirements. Nothing changes in Teams. | A US site shows E911 without anyone switching it on; a UK site doesn't until switched on; a site contact confirms the address, and editing the address clears it. |
+| **C1 - Collect in Site Data** | Migration (`discovery_locations`, place on subnets, the new raw tables in section 3a). Site Data Emergency locations tab showing only what the site is asked for, required items counted in the site's progress. Raw information only. | A site asked for places and subnets shows those and nothing else; leaving a required one empty shows in the site's progress. |
+| **C1b - Process in Design & Build** | Structured address fields on Design & Build rows, "Split this address". Discovery matching to live civic addresses/locations (section 4.1-4.2), shown read-only. Validation issues for raw values that won't deploy. | A US site: addresses split correctly, an address that exists in Teams shows "In Teams". |
 | **C2 - Design & Build** | Emergency calling tab: `build_emergency_calling_policies`, made from the site's notification requirements, matched to Teams by name. Planned policies selectable for users and common area phones ("(planned)"), for emergency calling and Shared Calling policies. Emergency location column on users, CAPs and resource accounts; default place per site; migration of the old free-text `location_id`; the validation rules in section 5, including the validation gate (section 4.5). No deployment yet. | A site's policy made from its notifications; a user given it while it's planned; Calling Plan rows and Shared Calling resource accounts without a place show the error; other Direct Routing rows don't. |
 | **C3 - Deploy policy, addresses and number locations** | Planner and worker: steps 0, 1, 2 and 4 of section 6 (the policy created or changed before the grants that name it; a planned choice moved to the live policy once Discovery finds it), id capture, the location-only form, What-If, verify, rollback. Simulated executor sample data. | **Real test tenant** (needed from you): dry run; create one address and one place; see whether the address comes back validated (section 4.5) and validate it in Teams admin center if not; give a number the place; re-run shows no changes; rollback puts the old location back and removes them. For a Calling Plan or Operator Connect number in the US, a test call to 933 reads the address back; for Direct Routing, the ERS provider's test service. |
 | **C4 - Dynamic emergency calling** | Wi-Fi access points list; step 3 of section 6; Discovery reads `Get-CsOnlineLisSubnet`, `-WirelessAccessPoint`, `-Switch`, `-Port`, `Get-CsTenantTrustedIPAddress`; drift. | Test tenant: a subnet appears under Networks & locations in Teams admin center against the right place. |
@@ -305,15 +370,17 @@ Plans"; "Considerations for Direct Routing"; "Emergency addresses for remote loc
 
 ## 10. Questions to settle first
 
-1. **Where addresses, places and subnets are entered.** This plan: in Site Data, where the site contact fills
-   them in and confirms the address; Design & Build chooses the place for each user and deploys. The feature
-   request says Design & Build enters them. Proposed: Site Data, as above.
-2. **One emergency calling policy per site, or shared between sites?** Proposed: one per site by default
-   ("E911-<site code>"), since who is notified usually differs by site; a site can pick another site's policy
-   instead.
-3. **The emergency call routing policy** (Direct Routing's emergency numbers and their routing): in this phase, or
-   later? The feature request doesn't mention it.
-4. **A real test tenant** for C3: needed to find out how address validation behaves and to test a 933 call.
+Answered on 24 November (section 0): where things are entered (Site Data collects, Design & Build processes), one
+emergency calling policy per site, and several deployment steps for validation being acceptable. Still open:
+
+1. **Where "what to ask this site for" is set.** Proposed: Tenancy > Sites, next to the E911 switch, with the
+   defaults in section 3a. And is anything missing from the list (ELIN, where each user sits)?
+2. **Sending emergency calls on Direct Routing (asked again, in plainer words).** On a Direct Routing site, Teams
+   has to be told two things about emergency calls: which numbers count as emergency numbers (911, 933, 112 and so
+   on), and which SBC route those calls go out on. Teams keeps this in an "emergency call routing policy". Should
+   Voxshift design and deploy that policy as part of this work, or is it set up some other way (by hand, or on the
+   SBC) and Voxshift should leave it alone? Calling Plan and Operator Connect sites don't need it.
+3. **A real test tenant** for C3: needed to find out how address validation behaves and to test a 933 call.
 
 ## Build log
 
