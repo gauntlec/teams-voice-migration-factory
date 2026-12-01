@@ -31,6 +31,16 @@ const LABEL_COLUMN: Record<E911CollectKind, string> = {
   network_sites: 'name',
 };
 
+/** The columns each list may write (besides site_id and the place picker); anything else in a body is ignored. */
+const COLUMNS: Record<E911CollectKind, readonly string[]> = {
+  places: ['name', 'address_id', 'description'],
+  wifi_access_points: ['bssid', 'description'],
+  switches: ['chassis_id', 'description'],
+  switch_ports: ['switch_id', 'port_id', 'description'],
+  trusted_ips: ['ip_address', 'mask', 'description'],
+  network_sites: ['name', 'subnets', 'description'],
+};
+
 /**
  * Site Data's Emergency locations lists (docs/E911-LOCATIONS.md, C1): places, Wi-Fi access points, switches, switch ports,
  * trusted IP addresses and network sites. Raw information as the customer types it; nothing here touches Teams. A site contact
@@ -98,10 +108,13 @@ export class E911CollectService {
 
   /** The columns to write for a body: the place picker becomes address_id/place_id; links are checked against the site. */
   private async columns(t: TenantContext, kind: E911CollectKind, siteId: string, body: Record<string, unknown>) {
-    const { place, site_id: _site, ...rest } = body;
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(rest)) out[k] = v === '' ? null : v;
-    if (placed(kind) && 'place' in body) Object.assign(out, await e911PlaceColumnsFor(this.scoped(t), siteId, place as string | null));
+    for (const col of COLUMNS[kind]) {
+      if (!Object.prototype.hasOwnProperty.call(body, col)) continue;
+      const v = body[col];
+      out[col] = v === '' ? null : v;
+    }
+    if (placed(kind) && 'place' in body) Object.assign(out, await e911PlaceColumnsFor(this.scoped(t), siteId, body.place as string | null));
     if (kind === 'places' && out.address_id) await assertAddressOnSite(this.scoped(t), siteId, out.address_id as string);
     if (kind === 'switch_ports' && out.switch_id) {
       const sw = await this.scoped(t).selectFrom('discovery_switches').select('id').where('id', '=', out.switch_id as string).where('site_id', '=', siteId).executeTakeFirst();
