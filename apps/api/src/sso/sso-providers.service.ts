@@ -4,6 +4,7 @@ import {
   OIDC_CALLBACK_PATH,
   STAFF_ACCESS_LABELS,
   staffAccessRank,
+  trimCharEnd,
   type CreateSsoProviderInput,
   type LinkIdentityInput,
   type PublicSsoProviders,
@@ -138,7 +139,7 @@ export class SsoProvidersService implements OnModuleInit {
         issuer_mismatch: 'answered with a different issuer than the one you entered (use the exact "issuer" value from the provider)',
         insecure_endpoint: 'uses an address that is not https',
       };
-      throw new BadRequestException(`We could not read ${issuer.replace(/\/+$/, '')}/.well-known/openid-configuration: the provider ${text[why] ?? 'could not be reached'}.`);
+      throw new BadRequestException(`We could not read ${trimCharEnd(issuer, '/')}/.well-known/openid-configuration: the provider ${text[why] ?? 'could not be reached'}.`);
     }
   }
 
@@ -167,7 +168,7 @@ export class SsoProvidersService implements OnModuleInit {
           .values({
             kind: 'oidc',
             name: input.name,
-            issuer: input.issuer.replace(/\/+$/, ''),
+            issuer: trimCharEnd(input.issuer, '/'),
             client_id: input.clientId,
             client_secret_enc: encryptSecret(input.clientSecret),
             ...(input.scopes ? { scopes: input.scopes } : {}),
@@ -208,7 +209,7 @@ export class SsoProvidersService implements OnModuleInit {
     if (input.enabled === true && before.kind === 'hub' && !(await this.hubConnected())) {
       throw new ConflictException('Connect this installation to the Voxshift Hub first (Platform settings > Voxshift hub).');
     }
-    if (input.issuer !== undefined && input.issuer.replace(/\/+$/, '') !== before.issuer) await this.discoverOrExplain(input.issuer);
+    if (input.issuer !== undefined && trimCharEnd(input.issuer, '/') !== before.issuer) await this.discoverOrExplain(input.issuer);
 
     // Only when this change is what takes the password form away (switching the provider on, or switching passwords off on a provider
     // that is on): lowering a ceiling or switching a provider off must never be blocked by it.
@@ -243,8 +244,8 @@ export class SsoProvidersService implements OnModuleInit {
       set[column] = value;
       changes[field] = { from: old, to: value };
     }
-    if (input.issuer !== undefined && input.issuer.replace(/\/+$/, '') !== before.issuer) {
-      set.issuer = input.issuer.replace(/\/+$/, '');
+    if (input.issuer !== undefined && trimCharEnd(input.issuer, '/') !== before.issuer) {
+      set.issuer = trimCharEnd(input.issuer, '/');
       changes.issuer = { from: before.issuer, to: set.issuer };
     }
     if (input.roleMap !== undefined && JSON.stringify(input.roleMap) !== JSON.stringify(before.role_map)) {

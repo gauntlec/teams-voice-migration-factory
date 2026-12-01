@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { trimCharEnd } from '@tvmf/shared';
 import { JwksCache } from './jwks-cache';
 import { verifyIdToken, type IdTokenExpectation, type VerifiedIdToken } from './id-token';
 import { OidcError } from './oidc-error';
@@ -84,7 +85,7 @@ export class OidcClient {
     if (!isAllowedEndpoint(issuer)) throw new OidcError('insecure_endpoint', 'issuer');
     let body: Record<string, unknown>;
     try {
-      const res = await this.fetchFn(`${issuer.replace(/\/+$/, '')}/.well-known/openid-configuration`, {
+      const res = await this.fetchFn(`${trimCharEnd(issuer, '/')}/.well-known/openid-configuration`, {
         headers: { accept: 'application/json' },
         redirect: 'error',
         signal: AbortSignal.timeout(this.timeoutMs),
@@ -95,7 +96,7 @@ export class OidcClient {
       throw new OidcError('discovery_failed', (err as Error).message.slice(0, 80));
     }
     // Compare ignoring only a trailing slash, as providers differ on it; anything else must match exactly.
-    if (typeof body.issuer !== 'string' || body.issuer.replace(/\/+$/, '') !== issuer.replace(/\/+$/, '')) throw new OidcError('issuer_mismatch');
+    if (typeof body.issuer !== 'string' || trimCharEnd(body.issuer, '/') !== trimCharEnd(issuer, '/')) throw new OidcError('issuer_mismatch');
     for (const key of ['authorization_endpoint', 'token_endpoint', 'jwks_uri'] as const) {
       const v = body[key];
       if (typeof v !== 'string') throw new OidcError('discovery_failed', `missing ${key}`);

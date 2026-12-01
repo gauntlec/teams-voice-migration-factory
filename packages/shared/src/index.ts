@@ -43,6 +43,7 @@ export * from './tenant-deletion';
 export * from './coordinates';
 export * from './country';
 export * from './site-contacts';
+export * from './trim-char';
 export * from './validation-issues';
 export * from './voicemail-groups';
 export * from './common-area-phone';

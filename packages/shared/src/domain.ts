@@ -163,6 +163,12 @@ export const POLICY_KINDS = [
 ] as const satisfies readonly { key: string; label: string; cmdlet: string; group: PolicyKindGroup }[];
 export type PolicyKey = (typeof POLICY_KINDS)[number]['key'];
 
+const POLICY_KEY_SET: ReadonlySet<string> = new Set(POLICY_KINDS.map((k) => k.key));
+/** True for one of the POLICY_KINDS keys - for maps whose keys come from a request (a policy_ids patch can name any key). */
+export function isPolicyKey(key: string): key is PolicyKey {
+  return POLICY_KEY_SET.has(key);
+}
+
 /**
  * Maps a build-side PolicyKey to the TenantPolicyType Discovery projects onto
  * `tenant_users.policies` (see run.ts `projectUser`, keyed by TENANT_POLICY_TYPES),

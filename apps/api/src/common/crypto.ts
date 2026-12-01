@@ -45,11 +45,10 @@ const SENSITIVE = /pass(word)?|secret|token|credential|pwd|authorization/i;
 export function redact<T>(value: T): T {
   if (Array.isArray(value)) return value.map((v) => redact(v)) as unknown as T;
   if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = SENSITIVE.test(k) ? '***' : redact(v);
-    }
-    return out as T;
+    // Object.fromEntries keeps every key as plain data: a key such as '__proto__' from a request body can't change the copy's prototype.
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, SENSITIVE.test(k) ? '***' : redact(v)]),
+    ) as T;
   }
   return value;
 }

@@ -1,6 +1,6 @@
 import type { Kysely } from 'kysely';
 import { platformDb, type DB } from '@tvmf/db';
-import { HUB_PROVIDER_NAME, instanceIdFromHubToken } from '@tvmf/shared';
+import { HUB_PROVIDER_NAME, instanceIdFromHubToken, trimCharEnd } from '@tvmf/shared';
 import { AuditService } from '../common/audit.service';
 import { decryptSecret, encryptSecret } from '../common/crypto';
 
@@ -36,7 +36,7 @@ export async function syncHubProvider(db: Kysely<DB>, hubUrl: string, token: str
     return;
   }
 
-  const differentHub = existing.issuer.replace(/\/+$/, '') !== hubUrl.replace(/\/+$/, '');
+  const differentHub = trimCharEnd(existing.issuer, '/') !== trimCharEnd(hubUrl, '/');
   await p
     .updateTable('sso_providers')
     .set({ issuer: hubUrl, client_id: clientId, client_secret_enc: secret, ...(differentHub ? { enabled: false } : {}), updated_at: new Date().toISOString() })

@@ -23,6 +23,7 @@ import {
   liveIdList,
   POLICY_KIND_TO_TENANT_TYPE,
   POLICY_KINDS,
+  isPolicyKey,
   renderCommand,
   RESOURCE_ACCOUNT_APPLICATION_IDS,
   type AutoAttendantCallableEntity,
@@ -2854,7 +2855,10 @@ export class BuildService {
     t: TenantContext,
     ids: Partial<Record<string, string | null>>,
   ): Promise<{ policy_ids: Record<string, string | null>; policies: Record<string, string | null> }> {
-    const wantedIds = [...new Set(Object.values(ids).filter((v): v is string => !!v))];
+    // Only real policy kinds: the request schema allows any key, and a key such as '__proto__' or 'constructor' must not be
+    // written onto the maps below. Unknown keys are dropped, the way the request schemas drop unknown fields.
+    const entries = Object.entries(ids).filter((e): e is [PolicyKey, string | null | undefined] => isPolicyKey(e[0]));
+    const wantedIds = [...new Set(entries.map(([, v]) => v).filter((v): v is string => !!v))];
     const rows = wantedIds.length
       ? await this.s(t)
           .selectFrom('tenant_policies')
@@ -2864,23 +2868,23 @@ export class BuildService {
           .execute()
       : [];
     const byId = new Map(rows.map((r) => [r.id, r]));
-    const policy_ids: Record<string, string | null> = {};
-    const policies: Record<string, string | null> = {};
-    for (const [key, value] of Object.entries(ids)) {
+    const idPairs: [PolicyKey, string | null][] = [];
+    const namePairs: [PolicyKey, string | null][] = [];
+    for (const [key, value] of entries) {
       if (!value) {
-        policy_ids[key] = null;
-        policies[key] = null;
+        idPairs.push([key, null]);
+        namePairs.push([key, null]);
         continue;
       }
       const found = byId.get(value);
-      const expectedType = POLICY_KIND_TO_TENANT_TYPE[key as PolicyKey];
+      const expectedType = POLICY_KIND_TO_TENANT_TYPE[key];
       if (!found || (expectedType && found.policy_type !== expectedType)) {
         throw new ConflictException('That policy no longer exists in the tenant - refresh and pick again.');
       }
-      policy_ids[key] = value;
-      policies[key] = found.name;
+      idPairs.push([key, value]);
+      namePairs.push([key, found.name]);
     }
-    return { policy_ids, policies };
+    return { policy_ids: Object.fromEntries(idPairs), policies: Object.fromEntries(namePairs) };
   }
 
   /**

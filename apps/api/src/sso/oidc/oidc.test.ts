@@ -198,6 +198,11 @@ describe('discovery and the code exchange', () => {
     const mk = (doc: unknown) => new OidcClient({ fetchFn: (async () => json(doc)) as unknown as typeof fetch });
     expect((await mk(discoveryDoc()).discover(ISSUER)).token_endpoint).toBe(`${ISSUER}/token`);
     expect(await reason(mk(discoveryDoc({ issuer: 'https://evil.example.com' })).discover(ISSUER))).toBe('issuer_mismatch');
+    // Trailing slashes are ignored on either side, and a huge issuer from the provider is checked quickly.
+    expect((await mk(discoveryDoc({ issuer: `${ISSUER}//` })).discover(`${ISSUER}/`)).token_endpoint).toBe(`${ISSUER}/token`);
+    const started = Date.now();
+    expect(await reason(mk(discoveryDoc({ issuer: `${'/'.repeat(100_000)}x` })).discover(ISSUER))).toBe('issuer_mismatch');
+    expect(Date.now() - started).toBeLessThan(1000);
     expect(await reason(mk(discoveryDoc({ token_endpoint: 'http://idp.example.com/token' })).discover(ISSUER))).toBe('insecure_endpoint');
     expect(await reason(mk(discoveryDoc({ jwks_uri: undefined })).discover(ISSUER))).toBe('discovery_failed');
     expect(await reason(new OidcClient({ fetchFn: (async () => json({}, 500)) as unknown as typeof fetch }).discover(ISSUER))).toBe('discovery_failed');

@@ -23,6 +23,7 @@
 import { z } from 'zod';
 import { CALL_QUEUE_ROUTING_METHODS } from './domain';
 import { upnSchema } from './dto';
+import { trimChar } from './trim-char';
 import type {
   BuildAutoAttendantCreateInput,
   BuildCallQueueCreateInput,
@@ -324,13 +325,15 @@ export function srToBuildDraft(type: SrType, details: Record<string, unknown>, c
 /** A suggested common area phone UPN, e.g. "Reception desk" + contoso.com -> reception.desk@contoso.com. */
 export function suggestCapUpn(displayName: string, domain: string | null): string | null {
   if (!domain) return null;
-  const local = displayName
-    .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '.')
-    .replace(/^\.+|\.+$/g, '')
-    .slice(0, 60);
+  // Dots trimmed without a regex: `/\.+$/` is slow on long input (see trim-char.ts).
+  const local = trimChar(
+    displayName
+      .normalize('NFKD')
+      .replace(/[̀-ͯ]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '.'),
+    '.',
+  ).slice(0, 60);
   return local ? `${local}@${domain}` : null;
 }
 

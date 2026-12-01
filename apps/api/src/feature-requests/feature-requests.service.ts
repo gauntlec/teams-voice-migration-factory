@@ -176,11 +176,15 @@ export class FeatureRequestsService {
       if (other.length) throw new ForbiddenException(`Only an administrator can change ${other.join(', ')}.`);
     }
 
-    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
-    for (const [k, v] of Object.entries(input)) {
-      if (v === undefined) continue;
-      patch[k] = (TEXT_COLS as readonly string[]).includes(k) ? nullifyBlank(v as string) : v;
-    }
+    // input's keys are the schema's fields only (it is .strict()); Object.fromEntries keeps them as plain data all the same.
+    const patch: Record<string, unknown> = {
+      ...Object.fromEntries(
+        Object.entries(input)
+          .filter(([, v]) => v !== undefined)
+          .map(([k, v]) => [k, (TEXT_COLS as readonly string[]).includes(k) ? nullifyBlank(v as string) : v]),
+      ),
+      updated_at: new Date().toISOString(),
+    };
     const statusChanged = input.status != null && input.status !== existing.status;
     if (statusChanged) {
       patch.status_changed_at = new Date().toISOString();
