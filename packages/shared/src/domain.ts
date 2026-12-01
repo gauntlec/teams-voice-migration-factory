@@ -565,7 +565,8 @@ export const HANDOVER_NOTE_SECTIONS = ['introduction', 'service_support_model', 
 export type HandoverNoteSection = (typeof HANDOVER_NOTE_SECTIONS)[number];
 
 /** Every deployable Design & Build sheet, in the worker's run order - the single list the UI, API and change document use for "everything". */
-export const DEPLOYMENT_SHEETS = ['users', 'caps', 'resource_accounts', 'shared_calling_policies', 'call_queues', 'auto_attendants'] as const;
+/** 'emergency' (E911 C3): the site's emergency policies, civic addresses and places; it runs first, before anything that uses them. */
+export const DEPLOYMENT_SHEETS = ['emergency', 'users', 'caps', 'resource_accounts', 'shared_calling_policies', 'call_queues', 'auto_attendants'] as const;
 export type DeploymentSheet = (typeof DEPLOYMENT_SHEETS)[number];
 
 export const DEPLOYMENT_MODES = ['dry_run', 'execute'] as const;

@@ -14,6 +14,8 @@ export interface RollbackChangeInput {
   cmdlet: string;
   parameters: Record<string, unknown> | null;
   before: Record<string, unknown> | null;
+  /** what the change returned; E911 C3 keeps the ids Teams gave a new civic address or place here */
+  after?: Record<string, unknown> | null;
   result: 'applied' | 'skipped' | 'failed' | 'whatif';
 }
 
@@ -84,6 +86,21 @@ export function planRollback(changes: RollbackChangeInput[]): RollbackPlan {
     const cant = (reason: string) => plan.notReversible.push({ seq: c.seq, cmdlet: c.cmdlet, identity, reason });
     const notCaptured = () => cant('the previous value was not recorded (Discovery had no snapshot of this account when the run planned it)');
 
+    // E911 (C3): a civic address or place this run created is removed by the id Teams gave it. Teams refuses while a number or
+    // user still uses it; that's the safe answer, and the error says what's left. Newest first, so places go before their address.
+    if (c.object_type === 'lis_location' && c.cmdlet === 'New-CsOnlineLisLocation') {
+      const id = String(c.after?.LocationId ?? '');
+      if (id) step(`remove the place ${String(p.Location ?? '')} this run created (Teams refuses while a number uses it)`, 'Remove-CsOnlineLisLocation', { LocationId: id });
+      else cant('the id Teams gave the new place was not read back - remove it in Teams admin center if it is not wanted');
+      continue;
+    }
+    if (c.object_type === 'civic_address' && c.cmdlet === 'New-CsOnlineLisCivicAddress') {
+      const id = String(c.after?.CivicAddressId ?? '');
+      if (id) step('remove the civic address this run created (Teams refuses while a number or place uses it)', 'Remove-CsOnlineLisCivicAddress', { CivicAddressId: id });
+      else cant('the id Teams gave the new address was not read back - remove it in Teams admin center if it is not wanted');
+      continue;
+    }
+
     if (!['user', 'cap', 'resource_account'].includes(c.object_type)) {
       cant(objectReason(c.cmdlet));
       continue;
@@ -105,6 +122,21 @@ export function planRollback(changes: RollbackChangeInput[]): RollbackPlan {
         PhoneNumberType: b.phoneNumberType,
       });
     };
+
+    if (c.cmdlet === 'Set-CsPhoneNumberAssignment' && p.TelephoneNumber && p.LocationId && !p.Identity) {
+      // E911 (C3): only the number's emergency location changed. Put the previous one back; 'null' removes one it didn't have
+      // (Teams allows that for Direct Routing and Operator Connect numbers only).
+      if (!captured || !('locationId' in b)) {
+        notCaptured();
+        continue;
+      }
+      step(
+        b.locationId ? `emergency location of ${String(p.TelephoneNumber)} back to ${b.locationId}` : `remove the emergency location from ${String(p.TelephoneNumber)} (it had none; Direct Routing and Operator Connect only)`,
+        'Set-CsPhoneNumberAssignment',
+        { TelephoneNumber: p.TelephoneNumber, LocationId: b.locationId || 'null' },
+      );
+      continue;
+    }
 
     if (c.cmdlet === 'Set-CsPhoneNumberAssignment') {
       if (!captured) {
@@ -132,7 +164,7 @@ export function planRollback(changes: RollbackChangeInput[]): RollbackPlan {
           PhoneNumberType: p.PhoneNumberType,
         });
       }
-      if (p.LocationId) cant('the emergency location set with the number is not restored - check it in Teams admin center');
+      if (p.LocationId) cant(`the emergency location given to ${String(p.PhoneNumber)} stays on that number - change it in Teams admin center if the number is reused`);
       continue;
     }
 

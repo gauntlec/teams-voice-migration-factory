@@ -34,7 +34,13 @@ export type IdentityBeforeState = {
   policyName?: string | null;
   voicemailEnabled?: boolean;
   voicemailPromptLanguage?: string | null;
+  /** E911 (C3): the number's emergency LocationId before a call that sets one; null = it had none */
+  locationId?: string | null;
 };
+
+/** A location-only Set-CsPhoneNumberAssignment (-TelephoneNumber -LocationId, no -Identity): E911 C3, section 6 step 4. */
+export const isLocationOnlyCall = (c: Pick<CmdletInvocation, 'cmdlet' | 'parameters'>) =>
+  c.cmdlet === 'Set-CsPhoneNumberAssignment' && !!c.parameters.TelephoneNumber && !!c.parameters.LocationId && !c.parameters.Identity;
 
 /**
  * The before-state to record for one identity cmdlet. Returns `{}` when there
@@ -161,7 +167,8 @@ export function describeRemainingCall(call: CmdletInvocation, live: LiveIdentity
  */
 export function verificationRowDifferences(calls: CmdletInvocation[], live: LiveIdentityState | undefined): string[] {
   if (!live) return ['Not found in Teams when re-checked'];
-  return calls.filter((c) => !UNVERIFIABLE_CMDLETS.has(c.cmdlet)).map((c) => describeRemainingCall(c, live));
+  // A number's emergency location isn't re-read by the targeted check (C4 adds it to drift), so it's left out of the verdict.
+  return calls.filter((c) => !UNVERIFIABLE_CMDLETS.has(c.cmdlet) && !isLocationOnlyCall(c)).map((c) => describeRemainingCall(c, live));
 }
 
 /** "Verified: 48/50 match - 2 still differ" - the one-line summary the Run history shows. */

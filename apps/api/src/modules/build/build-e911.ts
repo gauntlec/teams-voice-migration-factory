@@ -1,6 +1,7 @@
 import type { tenantDb } from '@tvmf/db';
 import {
   bssidProblems,
+  civicAddressLink,
   countryToIso,
   type EmergencyNumber,
   chassisIdProblems,
@@ -17,7 +18,6 @@ import {
   liveCivicAddressFrom,
   liveLisLocationFrom,
   networkSiteSubnetProblems,
-  sameCivicAddress,
   sameE911Address,
   samePlaceName,
   splitE911Address,
@@ -50,10 +50,11 @@ export const E911_MAIN_REF = 'main';
 async function load(s: TenantDb, siteId: string) {
   const site = await s.selectFrom('discovery_sites').selectAll().where('id', '=', siteId).executeTakeFirst();
   if (!site) return null;
-  const [extra, rows, places, live, counts] = await Promise.all([
+  const [extra, rows, places, createdPlaces, live, counts] = await Promise.all([
     s.selectFrom('discovery_site_addresses').select(['id', 'label', 'address', 'latitude', 'longitude']).where('site_id', '=', siteId).orderBy('sort_order').execute(),
     s.selectFrom('build_e911_addresses').selectAll().where('site_id', '=', siteId).execute(),
     s.selectFrom('discovery_locations').select(['id', 'name', 'address_id']).where('site_id', '=', siteId).orderBy('sort_order').orderBy('name').execute(),
+    s.selectFrom('build_e911_places').select(['place_id', 'live_location_id']).where('site_id', '=', siteId).execute(),
     s
       .selectFrom('tenant_objects')
       .select(['object_type', 'data'])
@@ -67,7 +68,7 @@ async function load(s: TenantDb, siteId: string) {
   const e911 = { ...base, counts: c, missing: e911Missing({ ...base, confirmed: !!base.confirmation }, c) };
   const liveAddresses: LiveCivicAddress[] = live.filter((o) => o.object_type === 'civic_address').map((o) => liveCivicAddressFrom(o.data as Record<string, unknown>));
   const liveLocations: LiveLisLocation[] = live.filter((o) => o.object_type === 'emergency_location').map((o) => liveLisLocationFrom(o.data as Record<string, unknown>));
-  return { site, extra, rows, places, liveAddresses, liveLocations, e911 };
+  return { site, extra, rows, places, createdPlaces: new Map(createdPlaces.map((c) => [c.place_id, c.live_location_id])), liveAddresses, liveLocations, e911 };
 }
 
 type Loaded = NonNullable<Awaited<ReturnType<typeof load>>>;
@@ -85,15 +86,11 @@ function addressesOf(d: Loaded, companyName: string): E911BuildAddress[] {
     const row = d.rows.find((r) => (r.address_id ?? null) === src.addressId);
     const fields = row ? fieldsOf(row as unknown as Record<string, unknown>) : splitE911Address(src.text, d.site.country, companyName);
     const liveLink = row?.live_link ?? 'auto';
-    const candidates = row ? d.liveAddresses.filter((l) => sameCivicAddress(fields, l.fields)) : [];
-    const picked = liveLink !== 'auto' && liveLink !== 'new' ? d.liveAddresses.find((l) => l.id === liveLink) : undefined;
-    let state: E911BuildAddress['match']['state'];
-    let live: LiveCivicAddress | undefined;
-    if (!row) state = 'not_split';
-    else if (picked) [state, live] = ['in_teams', picked];
-    else if (liveLink === 'new' || candidates.length === 0) state = 'will_be_created';
-    else if (candidates.length === 1) [state, live] = ['in_teams', candidates[0]];
-    else state = 'choose';
+    // Which civic address in Teams it is: one a deployment created (C3), one an engineer picked, or the one that matches.
+    const link = civicAddressLink({ split: !!row, fields, liveLink, createdId: row?.live_civic_address_id ?? null }, d.liveAddresses);
+    const state: E911BuildAddress['match']['state'] = link.state;
+    const live: LiveCivicAddress | undefined = link.live ?? undefined;
+    const candidates = link.candidates;
     const latitude = src.latitude == null ? null : Number(src.latitude);
     const longitude = src.longitude == null ? null : Number(src.longitude);
     const liveHere = live ? d.liveLocations.filter((l) => l.civicAddressId === live!.id && l.name) : [];
@@ -116,7 +113,8 @@ function addressesOf(d: Loaded, companyName: string): E911BuildAddress[] {
       places: d.places
         .filter((p) => (p.address_id ?? null) === src.addressId)
         .map((p) => {
-          const m = liveHere.find((l) => samePlaceName(l.name, p.name));
+          const made = d.createdPlaces.get(p.id);
+          const m = made ? { id: made } : liveHere.find((l) => samePlaceName(l.name, p.name));
           return { id: p.id, name: p.name, state: m ? ('in_teams' as const) : ('will_be_created' as const), liveLocationId: m?.id ?? null };
         }),
     };
@@ -173,6 +171,8 @@ function addressIssues(a: E911BuildAddress): ValidationIssue[] {
   const out: ValidationIssue[] = [];
   if (!a.split) return [issue('warning', 'Address not split yet', `${where} hasn't been split into the fields Teams needs. Split it on Design & Build > Emergency locations and check the result.`)];
   if (a.changedInSiteData) out.push(issue('warning', 'Address changed in Site Data', `${where} changed in Site Data after it was split here. Split it again, or check the fields still match.`));
+  if (a.match.state === 'created')
+    out.push(issue('warning', 'Waiting for validation', `${where} was created in Teams by a deployment. Validate it in Teams admin center (Locations > Emergency addresses); numbers and network items are given it once the next Discovery sync reads it as validated.`));
   if (a.match.state === 'choose') out.push(issue('warning', 'Several matches in Teams', `${where} matches ${a.match.candidates.length} civic addresses in Teams. Choose which one it is on Design & Build > Emergency locations.`));
   if (a.match.state === 'will_be_created' && a.missing.length)
     out.push(issue('blocking', 'Address incomplete', `${where} is missing ${a.missing.join(', ')}. Teams won't take the address without ${a.missing.length === 1 ? 'it' : 'them'}.`));

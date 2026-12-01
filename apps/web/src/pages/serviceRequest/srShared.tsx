@@ -26,9 +26,13 @@ export const OBJECT_TYPE_LABEL: Record<DeploymentPreviewRow['objectType'], strin
   call_queue: 'Call queue',
   auto_attendant: 'Auto attendant',
   shared_calling_policy: 'Shared calling policy',
+  emergency_calling_policy: 'Emergency calling policy',
+  emergency_call_routing_policy: 'Emergency call routing policy',
+  civic_address: 'Emergency address',
+  lis_location: 'Emergency place',
 };
 
-export const GROUP_ORDER: DeploymentPreviewRow['objectType'][] = ['user', 'cap', 'resource_account', 'shared_calling_policy', 'call_queue', 'auto_attendant'];
+export const GROUP_ORDER: DeploymentPreviewRow['objectType'][] = ['emergency_calling_policy', 'emergency_call_routing_policy', 'civic_address', 'lis_location', 'shared_calling_policy', 'user', 'cap', 'resource_account', 'call_queue', 'auto_attendant'];
 
 export const RESULT_BADGE_COLOR: Record<string, 'success' | 'danger' | 'informative' | 'subtle'> = {
   applied: 'success',

@@ -1,5 +1,5 @@
 import { sql } from 'kysely';
-import { planIdentityRows, planResourceAccountRows, previewSiteChanges, resolveLiveNumberTypes, type PlannedIdentityRow } from '@tvmf/db';
+import { liveNumberLocations, planIdentityRows, planResourceAccountRows, previewSiteChanges, resolveLiveNumberTypes, type PlannedIdentityRow } from '@tvmf/db';
 import { NOTHING_CHANGED_REASON } from '@tvmf/shared';
 import {
   identityBeforeState,
@@ -30,8 +30,18 @@ export { planIdentityRows, planResourceAccountRows, type PlannedIdentityRow } fr
  */
 export async function beforeStateResolver(s: Scoped, rows: PlannedIdentityRow[]) {
   const numberTypes = await resolveLiveNumberTypes(s, rows.map((r) => lineUriToNumber(r.live?.lineUri)));
-  return (row: PlannedIdentityRow, call: CmdletInvocation): Record<string, unknown> =>
-    identityBeforeState(call, row.live, numberTypes.get(lineUriToNumber(row.live?.lineUri) ?? '') ?? null);
+  // E911 (C3): a call that sets a number's emergency location records the one it had, so rollback can put it back.
+  const numberOf = (c: CmdletInvocation) => String(c.parameters.TelephoneNumber ?? c.parameters.PhoneNumber ?? '');
+  const locating = rows.flatMap((r) => r.calls).filter((c) => c.cmdlet === 'Set-CsPhoneNumberAssignment' && c.parameters.LocationId);
+  const locations = await liveNumberLocations(s, locating.map(numberOf));
+  const digits = (v: string) => v.replace(/\D/g, '');
+  return (row: PlannedIdentityRow, call: CmdletInvocation): Record<string, unknown> => {
+    const before: Record<string, unknown> = identityBeforeState(call, row.live, numberTypes.get(lineUriToNumber(row.live?.lineUri) ?? '') ?? null);
+    if (call.cmdlet === 'Set-CsPhoneNumberAssignment' && call.parameters.LocationId) {
+      return { ...before, source: 'discovery_snapshot', locationId: locations.get(digits(numberOf(call))) ?? null };
+    }
+    return before;
+  };
 }
 
 /** Bounds the re-check's runtime - one pwsh session, ~2 calls per account. */

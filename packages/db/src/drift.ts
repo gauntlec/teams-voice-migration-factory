@@ -122,14 +122,15 @@ function rowDifferences(row: DeploymentPreviewRow, evidence: string[]): SettingD
 
 /** Works out a site's drift from the stored live state and saves it (deployment_drift), replacing the last check. */
 export async function computeSiteDrift(s: Scoped, siteId: string, runId: string | null = null): Promise<SiteDriftSummary> {
-  const preview = await previewSiteChanges(s, { siteId, sheets: [...DEPLOYMENT_SHEETS] });
+  // Drift for emergency locations comes with C4 (Discovery reading LIS subnets and the rest); until then the emergency step is left out.
+  const preview = await previewSiteChanges(s, { siteId, sheets: DEPLOYMENT_SHEETS.filter((x) => x !== 'emergency') });
   const evidence = await annotateDrift(s, preview);
   const [history, lastSyncAt] = await Promise.all([rowDeploymentHistory(s, preview.filter((r) => r.drift).map((r) => r.rowId)), lastCompletedSyncAt(s)]);
   const rows: DriftRow[] = preview
     .filter((r) => r.drift)
     .map((r) => ({
       rowId: r.rowId,
-      objectType: r.objectType,
+      objectType: r.objectType as DriftRow['objectType'],
       name: r.upn,
       state: r.drift!,
       cmdlets: evidence.get(r.rowId) ?? [],

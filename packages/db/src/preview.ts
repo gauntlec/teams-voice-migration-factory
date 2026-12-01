@@ -28,6 +28,7 @@ import {
   type DeploymentPreviewQuery,
   type DeploymentPreviewRow,
   type PickupGroupSettings,
+  type CmdletInvocation,
 } from '@tvmf/shared';
 import {
   buildAutoAttendantCrossRef,
@@ -44,8 +45,9 @@ import {
 } from './live-state';
 import { identitySkipReasons, rejectedNumberChanges } from './validate-rows';
 import { audioImportMap } from './voice-audio';
+import { e911RowLocations, planE911SiteCalls } from './e911-deploy';
 
-export type DeploymentSheetName = 'users' | 'caps' | 'resource_accounts' | 'shared_calling_policies' | 'call_queues' | 'auto_attendants';
+export type DeploymentSheetName = 'emergency' | 'users' | 'caps' | 'resource_accounts' | 'shared_calling_policies' | 'call_queues' | 'auto_attendants';
 type SheetName = DeploymentSheetName;
 
 /**
@@ -123,6 +125,27 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
   const autoIncluded = new Set(autoIncludedRowIds);
   const out: DeploymentPreviewRow[] = [];
 
+  // E911 (docs/E911-LOCATIONS.md, C3): the emergency policies, addresses and places, before anything that uses them.
+  if (sheets.includes('emergency')) {
+    const { calls, notDeployed } = await planE911SiteCalls(s, query.siteId);
+    for (const call of calls) {
+      out.push({
+        rowId: call.objectId ?? query.siteId,
+        objectType: call.objectType as DeploymentPreviewRow['objectType'],
+        upn: e911CallName(call),
+        calls: [call],
+        renderedCommands: [renderCommand(call)],
+        warnings: [],
+        skipReasons: [],
+        wave: null,
+        autoIncluded: false,
+      });
+    }
+    for (const n of notDeployed) {
+      out.push({ rowId: n.id, objectType: n.objectType as DeploymentPreviewRow['objectType'], upn: n.name, calls: [], renderedCommands: [], warnings: [], skipReasons: [n.reason], wave: null, autoIncluded: false });
+    }
+  }
+
   if (sheets.includes('users') || sheets.includes('caps')) {
     for (const [sheet, table, objectType] of [
       ['users', 'build_users', 'user'],
@@ -135,12 +158,13 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
       // Errors are triaged in Design & Build: a row with a blocking problem is shown as not deployed, not refused.
       const skipReasons = await identitySkipReasons(s, rows);
       const keepNumber = await rejectedNumberChanges(s, rows);
-      const [liveNames, liveState] = await Promise.all([
+      const [liveNames, liveState, locations] = await Promise.all([
         resolveLivePolicyNames(
           s,
           rows.flatMap((row) => Object.values((row.policy_ids as Record<string, string | null>) ?? {})),
         ),
         resolveLiveIdentityState(s, rows.map((row) => row.upn)),
+        e911RowLocations(s, query.siteId, rows.map((row) => ({ id: row.id, emergency_place: row.emergency_place, number: keepNumber.has(row.id) ? null : row.e164 }))),
       ]);
       for (const row of rows) {
         const policyIds = (row.policy_ids as Record<string, string | null>) ?? {};
@@ -162,6 +186,7 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
             call_forwarding: (row.call_forwarding as CallForwardingSettings) ?? null,
             pickup_group: (row.pickup_group as PickupGroupSettings) ?? null,
             delegates: (row.delegates as CallDelegate[]) ?? null,
+            ...locations.get(row.id),
           },
           objectType,
           liveState.get(row.upn.toLowerCase()),
@@ -190,9 +215,10 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
     let q = s.selectFrom('build_resource_accounts').selectAll().where('site_id', '=', query.siteId);
     if (rowIds?.length) q = q.where('id', 'in', rowIds);
     const rows = await q.execute();
-    const [liveNames, liveState] = await Promise.all([
+    const [liveNames, liveState, locations] = await Promise.all([
       resolveLivePolicyNames(s, rows.map((r) => r.voice_routing_policy_id)),
       resolveLiveIdentityState(s, rows.map((row) => row.upn)),
+      e911RowLocations(s, query.siteId, rows.map((row) => ({ id: row.id, emergency_place: row.emergency_place, number: row.phone_number }))),
     ]);
     for (const row of rows) {
       const linkedId = row.voice_routing_policy_id;
@@ -207,6 +233,7 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
           number_type: row.number_type,
           voice_routing_policy: (linkedId && liveNames.get(linkedId)) || row.voice_routing_policy,
           application_id: row.application_id,
+          ...locations.get(row.id),
         },
         liveState.get(row.upn.toLowerCase()),
       );
@@ -419,4 +446,12 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
   }
 
   return out;
+}
+
+/** What an emergency step is called in the preview and the change document: the policy's name, the address, the place. */
+export function e911CallName(call: CmdletInvocation): string {
+  const p = call.parameters;
+  if (call.objectType === 'civic_address') return [p.HouseNumber, p.StreetName, p.StreetSuffix, p.City].filter(Boolean).join(' ') || 'Civic address';
+  if (call.objectType === 'lis_location') return String(p.Location ?? 'Place');
+  return String(p.Identity ?? call.objectType);
 }

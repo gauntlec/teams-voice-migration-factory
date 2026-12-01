@@ -45,6 +45,7 @@ export * from './country';
 export * from './e911';
 export * from './e911-process';
 export * from './e911-policies';
+export * from './e911-deploy';
 export * from './site-contacts';
 export * from './trim-char';
 export * from './validation-issues';
@@ -562,7 +563,8 @@ export type DeploymentRowActivity = 'deploying' | 'checking' | 'unconfirmed';
 
 export interface DeploymentPreviewRow {
   rowId: string;
-  objectType: 'user' | 'cap' | 'resource_account' | 'call_queue' | 'auto_attendant' | 'shared_calling_policy';
+  /** E911 C3 adds the emergency step's objects (E911_DEPLOY_OBJECT_TYPES). */
+  objectType: 'user' | 'cap' | 'resource_account' | 'call_queue' | 'auto_attendant' | 'shared_calling_policy' | 'emergency_calling_policy' | 'emergency_call_routing_policy' | 'civic_address' | 'lis_location';
   upn: string;
   calls: CmdletInvocation[];
   renderedCommands: string[];
