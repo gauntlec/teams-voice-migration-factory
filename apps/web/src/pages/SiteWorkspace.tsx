@@ -465,11 +465,13 @@ export function SiteWorkspace() {
                             ? 'The number requested is not within the ranges defined for the site.'
                             : r.requested_number_state === 'taken'
                               ? 'The number requested is in this site’s ranges, but it’s already assigned, parked or reserved.'
-                              : 'The number requested isn’t the one assigned here. Reconcile it in Design & Build.'
+                              : r.requested_number_state === 'free'
+                                ? 'The number requested is free in this site’s ranges but not given to this user. Edit the user and pick it as their phone number.'
+                                : 'The number requested isn’t the one assigned here. Reconcile it in Design & Build.'
                         }
                       >
                         Requested {requested}
-                        {r.requested_number_state === 'outside_site_ranges' ? ': not in the site’s ranges' : r.requested_number_state === 'taken' ? ': already in use' : ''}
+                        {r.requested_number_state === 'outside_site_ranges' ? ': not in the site’s ranges' : r.requested_number_state === 'taken' ? ': already in use' : r.requested_number_state === 'free' ? ': free, not given yet' : ''}
                       </Badge>
                     )}
                   </span>
