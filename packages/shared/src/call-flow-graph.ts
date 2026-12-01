@@ -436,7 +436,15 @@ function designCqActionEdges(b: GraphBuilder, cq: DesignCallQueueInput): void {
             : b.ensureNode({ id: `user:${settings.target.toLowerCase()}`, kind: 'person', label: settings.target });
       addActionEdge(b, sourceId, targetId, label, branch, designActionExtras(settings));
     } else if (settings.action === 'SharedVoicemail') {
-      b.addEdge(sourceId, b.ensureNode({ id: 'shared_voicemail', kind: 'shared_voicemail', label: 'Shared voicemail' }), label, branch);
+      const toMake = settings.groupName?.trim();
+      b.addEdge(
+        sourceId,
+        toMake
+          ? b.ensureNode({ id: `group-to-make:${toMake.toLowerCase()}`, kind: 'shared_voicemail', label: 'Shared voicemail', sublabel: `Group to be made: ${toMake}` })
+          : b.ensureNode({ id: 'shared_voicemail', kind: 'shared_voicemail', label: 'Shared voicemail' }),
+        label,
+        branch,
+      );
     } else if (settings.action === 'Voicemail') {
       // "Voicemail (personal)" - the target is whose mailbox receives it.
       const targetId = settings.target
@@ -541,7 +549,9 @@ export function buildAutoAttendantFlowGraphFromDesign(
       case 'shared_voicemail':
         return entity.groupId
           ? b.ensureNode({ id: `group:${entity.groupId}`, kind: 'shared_voicemail', label: 'Shared voicemail (group)', sublabel: entity.groupId })
-          : b.ensureNode({ id: 'shared_voicemail', kind: 'shared_voicemail', label: 'Shared voicemail' });
+          : entity.groupName?.trim()
+            ? b.ensureNode({ id: `group-to-make:${entity.groupName.trim().toLowerCase()}`, kind: 'shared_voicemail', label: 'Shared voicemail', sublabel: `Group to be made: ${entity.groupName.trim()}` })
+            : b.ensureNode({ id: 'shared_voicemail', kind: 'shared_voicemail', label: 'Shared voicemail' });
     }
   };
 

@@ -171,3 +171,39 @@ describe('a requested number the design answers', () => {
     expect(rows[0].issue.detail).toBe('The customer asked for +15550000000; the design gives +12125559101 instead.');
   });
 });
+
+// Feature request "Track Microsoft 365 voicemail groups that still need to be made".
+describe('shared voicemail with no group chosen', () => {
+  const GROUP = '11111111-2222-4333-8444-555555555555';
+  const straightTo = (target: unknown) => ({ greetings: [], menu: { options: [{ dtmf: 'Automatic', action: 'TransferCallToTarget', target }] } });
+
+  it('lists each one under the auto attendant or call queue, counts it on the site, and clears once a group is chosen', async () => {
+    const vmSite = (await seedSite(c.s, { sitecode: 'VMG01' })).id;
+    const aa = await c.s
+      .insertInto('build_auto_attendants')
+      .values({ site_id: vmSite, name: 'Main number', default_call_flow: straightTo({ kind: 'user', upn: 'fine@contoso.test' }), after_hours_call_flow: straightTo({ kind: 'shared_voicemail', groupName: 'Reception voicemail' }) } as never)
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const cq = await c.s
+      .insertInto('build_call_queues')
+      .values({ site_id: vmSite, name: 'Sales', overflow: { action: 'SharedVoicemail' }, timeout: { action: 'SharedVoicemail', target: GROUP } } as never)
+      .returning('id')
+      .executeTakeFirstOrThrow();
+
+    const rows = await build.siteIssues(c.t, vmSite);
+    expect(rows.map((r) => [r.sheet, r.rowId, r.displayName, r.upn, r.issue.code, r.issue.severity])).toEqual([
+      ['auto-attendants', aa.id, 'Main number', '', 'voicemail_group_missing', 'warning'],
+      ['call-queues', cq.id, 'Sales', '', 'voicemail_group_missing', 'warning'],
+    ]);
+    expect(rows[0].issue.detail).toContain('After hours sends calls to shared voicemail');
+    expect(rows[0].issue.detail).toContain('"Reception voicemail"');
+    expect(rows[1].issue.detail).toContain('When too many calls are waiting');
+    expect((await build.siteRollup(c.t)).find((r) => r.id === vmSite)?.validationIssues).toBe(2);
+
+    // the engineer chooses the groups: the issues and the count clear
+    await c.s.updateTable('build_auto_attendants').set({ after_hours_call_flow: straightTo({ kind: 'shared_voicemail', groupId: GROUP }) } as never).where('id', '=', aa.id).execute();
+    await c.s.updateTable('build_call_queues').set({ overflow: { action: 'SharedVoicemail', target: GROUP } } as never).where('id', '=', cq.id).execute();
+    expect(await build.siteIssues(c.t, vmSite)).toEqual([]);
+    expect((await build.siteRollup(c.t)).find((r) => r.id === vmSite)?.validationIssues).toBe(0);
+  });
+});

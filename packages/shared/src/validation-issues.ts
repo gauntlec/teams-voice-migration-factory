@@ -25,7 +25,9 @@ export type ValidationIssueCode =
   | 'account_disabled'
   | 'no_phone_licence'
   | 'usage_location'
-  | 'number_type_missing';
+  | 'number_type_missing'
+  /** an auto attendant or call queue sends calls to shared voicemail with no Microsoft 365 group chosen (voicemail-groups.ts) */
+  | 'voicemail_group_missing';
 
 export interface ValidationIssue {
   code: ValidationIssueCode;
@@ -153,9 +155,13 @@ export function hasValidationIssue(v: BuildRowValidation | null | undefined): bo
 }
 
 /** One line of the Validation issues tab: an issue and the row it is on. */
+/** The Design & Build tabs an issue can be on - each is also the tab's own name, so "Open" goes straight to it. */
+export const BUILD_ISSUE_SHEETS = ['users', 'caps', 'resource-accounts', 'auto-attendants', 'call-queues'] as const;
+
 export interface BuildIssueRow {
-  sheet: 'users' | 'caps' | 'resource-accounts';
+  sheet: (typeof BUILD_ISSUE_SHEETS)[number];
   rowId: string;
+  /** blank for an auto attendant or call queue, which have a name but no account of their own */
   upn: string;
   displayName: string | null;
   issue: ValidationIssue;
@@ -167,7 +173,13 @@ export const DESIGN_ONLY_ISSUE_CODES: readonly ValidationIssueCode[] = ['number_
 /* ------------------------------- exports ------------------------------- */
 
 const SEVERITY_EXPORT_LABEL: Record<ValidationSeverity, string> = { blocking: 'Blocks deployment', warning: 'Warning', info: 'Decided' };
-const SHEET_EXPORT_LABEL: Record<BuildIssueRow['sheet'], string> = { users: 'Users', caps: 'Common area phones', 'resource-accounts': 'Resource accounts' };
+const SHEET_EXPORT_LABEL: Record<BuildIssueRow['sheet'], string> = {
+  users: 'Users',
+  caps: 'Common area phones',
+  'resource-accounts': 'Resource accounts',
+  'auto-attendants': 'Auto attendants',
+  'call-queues': 'Call queues',
+};
 
 /** The one column the Microsoft 365 / Entra bulk member upload reads: UPNs under this exact title. */
 export const LICENCE_REQUEST_HEADER = 'Member object ID or user principal name [memberObjectIdOrUpn] Required';

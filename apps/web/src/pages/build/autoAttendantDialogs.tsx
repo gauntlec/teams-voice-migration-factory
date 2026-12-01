@@ -8,6 +8,8 @@ import { api, ApiError } from '../../api';
 import { GroupAutocomplete } from '../../components/GroupAutocomplete';
 import { UpnAutocomplete } from '../../components/UpnAutocomplete';
 import { type Row } from '../../components/records';
+
+const isGroupId = (v: string | undefined) => !!v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 import { DangerText, MutedText } from '../../components/ui';
 
 const useLocalStyles = makeStyles({
@@ -126,11 +128,16 @@ function CallableEntityEditor({
         </Field>
       )}
       {kind === 'shared_voicemail' && (
-        <Field label="M365 group">
+        <Field
+          label="M365 group"
+          validationState={value?.groupName && !isGroupId(value.groupId) ? 'warning' : undefined}
+          validationMessage={value?.groupName && !isGroupId(value.groupId) ? `Group to be made: "${value.groupName}". Make it in Microsoft 365, then choose it here.` : undefined}
+        >
           <GroupAutocomplete
             tenantId={tenantId}
             value={value?.groupId ?? ''}
-            onChange={(v) => onChange({ kind: 'shared_voicemail', groupId: v })}
+            // The name from Site Data stays until a real group is chosen.
+            onChange={(v) => onChange({ kind: 'shared_voicemail', groupId: v, ...(value?.groupName && !isGroupId(v) ? { groupName: value.groupName } : {}) })}
             className={ls.minW260}
           />
         </Field>

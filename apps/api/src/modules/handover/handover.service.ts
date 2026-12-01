@@ -1313,7 +1313,7 @@ export class HandoverService {
           );
         }
         if (issues.length) {
-          const sheet = { users: 'User', caps: 'Common area phone', 'resource-accounts': 'Resource account' } as Record<string, string>;
+          const sheet = { users: 'User', caps: 'Common area phone', 'resource-accounts': 'Resource account', 'auto-attendants': 'Auto attendant', 'call-queues': 'Call queue' } as Record<string, string>;
           out.push(
             { kind: 'heading', title: 'Validation Issues' },
             { kind: 'text', text: 'These validation issues were still open when the pack was produced:' },

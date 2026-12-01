@@ -57,6 +57,8 @@ import {
   type CallQueueWizardAnswers,
   type DiscoverySiteOverview,
   type LiveCallableEntityRef,
+  type BuildAutoAttendantRow,
+  type BuildCallQueueRow,
   type NumberHolderType,
   type NumberType,
   type Paginated,
@@ -67,6 +69,9 @@ import {
   srDesignLocksRows,
   srReference,
   hasValidationIssue,
+  autoAttendantVoicemailGaps,
+  callQueueVoicemailGaps,
+  voicemailGroupIssue,
   lineUriToNumber,
   upnSchema,
   validationIssues,
@@ -180,7 +185,7 @@ export class BuildService {
     if (sites.length === 0) return [];
     const siteIds = sites.map((si) => si.id);
 
-    const [users, caps, ras, deployments] = await Promise.all([
+    const [users, caps, ras, deployments, aas, cqs] = await Promise.all([
       s.selectFrom('build_users').select(['id', 'site_id', 'upn', 'e164', 'number_type', 'policies', 'policy_ids', 'discovery_user_id', 'number_decision']).where('site_id', 'in', siteIds).execute(),
       s.selectFrom('build_caps').select(['id', 'site_id', 'upn', 'e164', 'number_type', 'policies', 'policy_ids', 'discovery_cap_id', 'number_decision']).where('site_id', 'in', siteIds).execute(),
       s.selectFrom('build_resource_accounts').select(['id', 'site_id']).where('site_id', 'in', siteIds).execute(),
@@ -195,14 +200,20 @@ export class BuildService {
         .orderBy(sql`scope->>'siteId'`)
         .orderBy('created_at', 'desc')
         .execute(),
+      s.selectFrom('build_auto_attendants').select(['site_id', 'operator', 'default_call_flow', 'after_hours_call_flow', 'holiday_call_flows']).where('site_id', 'in', siteIds).execute(),
+      s.selectFrom('build_call_queues').select(['site_id', 'overflow', 'timeout', 'no_agent_action']).where('site_id', 'in', siteIds).execute(),
     ]);
 
     const validated = await this.validation.validateRows(t, [...users, ...caps]);
     const issuesBySite = new Map<string, number>();
+    const addIssue = (siteId: string) => issuesBySite.set(siteId, (issuesBySite.get(siteId) ?? 0) + 1);
     for (const row of [...users, ...caps]) {
       const v = validated.get(row.id);
-      if (v && hasIssue(v)) issuesBySite.set(row.site_id, (issuesBySite.get(row.site_id) ?? 0) + 1);
+      if (v && hasIssue(v)) addIssue(row.site_id);
     }
+    // An auto attendant or call queue with a shared voicemail and no group chosen counts as one row with an issue, like siteIssues lists.
+    for (const r of aas) if (r.site_id && autoAttendantVoicemailGaps(r as unknown as BuildAutoAttendantRow).length) addIssue(r.site_id);
+    for (const r of cqs) if (r.site_id && callQueueVoicemailGaps(r as unknown as BuildCallQueueRow).length) addIssue(r.site_id);
     const lastDeploymentBySite = new Map<string, (typeof deployments)[number]>();
     for (const d of deployments) {
       if (d.site_id && !lastDeploymentBySite.has(d.site_id)) lastDeploymentBySite.set(d.site_id, d);
@@ -3069,17 +3080,19 @@ export class BuildService {
   /* ============================== validate ============================== */
 
   /**
-   * Every validation issue on a site's users, common area phones and resource accounts, flattened to one
+   * Every validation issue on a site's users, common area phones and resource accounts, plus auto attendants and call queues that send calls to shared voicemail with no Microsoft 365 group chosen, flattened to one
    * list for the Validation issues tab. Computed fresh from the synced tenant data (nothing is stored),
    * so it always matches the per-row badges.
    */
   async siteIssues(t: TenantContext, siteId: string): Promise<BuildIssueRow[]> {
     if (!/^[0-9a-f-]{36}$/i.test(siteId)) throw new BadRequestException('siteId must be a site id');
     const s = this.s(t);
-    const [users, caps, ras] = await Promise.all([
+    const [users, caps, ras, aas, cqs] = await Promise.all([
       s.selectFrom('build_users').select(['id', 'site_id', 'upn', 'e164', 'number_type', 'policies', 'policy_ids', 'discovery_user_id', 'number_decision']).where('site_id', '=', siteId).where('hidden', '=', false).execute(),
       s.selectFrom('build_caps').select(['id', 'site_id', 'upn', 'e164', 'number_type', 'policies', 'policy_ids', 'discovery_cap_id', 'number_decision', 'display_name']).where('site_id', '=', siteId).where('hidden', '=', false).execute(),
       s.selectFrom('build_resource_accounts').select(['id', 'upn', 'display_name', 'phone_number', 'number_type', 'voice_routing_policy', 'voice_routing_policy_id', 'application_id']).where('site_id', '=', siteId).execute(),
+      s.selectFrom('build_auto_attendants').select(['id', 'name', 'operator', 'default_call_flow', 'after_hours_call_flow', 'holiday_call_flows']).where('site_id', '=', siteId).execute(),
+      s.selectFrom('build_call_queues').select(['id', 'name', 'overflow', 'timeout', 'no_agent_action']).where('site_id', '=', siteId).execute(),
     ]);
     const raRows = ras.map((r) => ({
       id: r.id,
@@ -3109,8 +3122,11 @@ export class BuildService {
         out.push({ sheet: 'resource-accounts', rowId: r.id, upn: r.upn, displayName: r.display_name, issue });
       }
     }
+    // Shared voicemail with no Microsoft 365 group chosen: one line per destination (voicemail-groups.ts).
+    for (const r of aas) for (const gap of autoAttendantVoicemailGaps(r as unknown as BuildAutoAttendantRow)) out.push({ sheet: 'auto-attendants', rowId: r.id, upn: '', displayName: r.name, issue: voicemailGroupIssue(gap, 'auto-attendant') });
+    for (const r of cqs) for (const gap of callQueueVoicemailGaps(r as unknown as BuildCallQueueRow)) out.push({ sheet: 'call-queues', rowId: r.id, upn: '', displayName: r.name, issue: voicemailGroupIssue(gap, 'call-queue') });
     const rank = { blocking: 0, warning: 1, info: 2 } as const;
-    return out.sort((a, b) => rank[a.issue.severity] - rank[b.issue.severity] || a.upn.localeCompare(b.upn));
+    return out.sort((a, b) => rank[a.issue.severity] - rank[b.issue.severity] || (a.upn || a.displayName || '').localeCompare(b.upn || b.displayName || ''));
   }
 
 

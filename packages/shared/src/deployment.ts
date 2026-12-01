@@ -847,6 +847,8 @@ export interface CallQueueActionSettings {
   redirectPrompt?: string;
   /** An uploaded audio prompt (voice_audio_files) played instead - -<X>Redirect<Person|Voicemail>AudioFilePrompt or -<X>DisconnectAudioFilePrompt. */
   redirectAudio?: { fileId: string; filename: string };
+  /** SharedVoicemail only: the name of a Microsoft 365 group still to be made, kept until `target` is a real group. Never sent to Teams. */
+  groupName?: string;
 }
 
 /**
@@ -1113,7 +1115,10 @@ export function callQueueRowWarnings(
         }
         break;
       case 'SharedVoicemail':
-        if (!target || !GUID_RE.test(target)) warnings.push(`${where} sends calls to shared voicemail but no Microsoft 365 group is selected, so it won't deploy correctly.`);
+        if (!target || !GUID_RE.test(target)) {
+          const toMake = settings.groupName?.trim();
+          warnings.push(`${where} sends calls to shared voicemail but no Microsoft 365 group is selected, so it won't deploy correctly.${toMake ? ` Make the group "${toMake}" in Microsoft 365, then choose it.` : ''}`);
+        }
         break;
     }
   };
@@ -1341,6 +1346,8 @@ export interface AutoAttendantCallableEntity {
   number?: string;
   /** M365 group Object ID - only for kind 'shared_voicemail'. */
   groupId?: string;
+  /** kind 'shared_voicemail' only: the name of a Microsoft 365 group still to be made, kept until a real group is chosen. Never sent to Teams. */
+  groupName?: string;
 }
 
 /** New-CsAutoAttendantPrompt - a greeting or menu prompt. Mirrors dto.ts's autoAttendantPromptSchema. */
@@ -1699,7 +1706,10 @@ function callableEntityProblem(entity: AutoAttendantCallableEntity, crossRef: Au
       // Microsoft's -Type enum has no "Voicemail" entry and -Identity is mandatory, so this can't be sent at all. Use Shared Voicemail.
       return 'targets plain Voicemail, which Teams has no command for: choose Shared Voicemail instead';
     case 'shared_voicemail':
-      return entity.groupId ? null : "targets Shared Voicemail, but its M365 group ID isn't set yet";
+      if (entity.groupId) return null;
+      return entity.groupName?.trim()
+        ? `targets Shared Voicemail, but its M365 group isn't chosen yet (the group "${entity.groupName.trim()}" is still to be made in Microsoft 365)`
+        : "targets Shared Voicemail, but its M365 group ID isn't set yet";
   }
 }
 
