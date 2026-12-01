@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { decryptSecret, encryptSecret } from './crypto';
+import { decryptSecret, encryptSecret, redact } from './crypto';
 
 // A value written before decryptSecret checked lengths, with Node's defaults (12-byte IV, 16-byte tag), under the key below.
 const KEY = Buffer.alloc(32, 7).toString('base64');
@@ -40,5 +40,19 @@ describe('decryptSecret', () => {
     const bytes = Buffer.from(data, 'base64');
     bytes[0] ^= 1;
     expect(() => decryptSecret([iv, tag, bytes.toString('base64')].join('.'))).toThrow();
+  });
+});
+
+describe('redact', () => {
+  it('masks sensitive keys at any depth', () => {
+    expect(redact({ name: 'a', password: 'x', nested: [{ clientSecret: 'y', ok: 1 }] })).toEqual({ name: 'a', password: '***', nested: [{ clientSecret: '***', ok: 1 }] });
+  });
+
+  it("keeps a '__proto__' key from a request body as plain data, not as the copy's prototype", () => {
+    const out = redact(JSON.parse('{"__proto__":{"polluted":true},"token":"t"}')) as Record<string, unknown>;
+    expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
+    expect((out as { polluted?: unknown }).polluted).toBeUndefined();
+    expect(Object.prototype.hasOwnProperty.call(out, '__proto__')).toBe(true);
+    expect(out.token).toBe('***');
   });
 });

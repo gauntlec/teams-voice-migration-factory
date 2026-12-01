@@ -19,6 +19,7 @@ import type {
 import { AuditService } from '../../common/audit.service';
 import type { AuthedUser, TenantContext } from '../../common/request';
 import { InjectDb, type Db } from '../../db/db.module';
+import { cleanPatch } from './clean-patch';
 import { assertCustomerWide, assertSiteInScope } from './site-scope';
 
 type Actor = Pick<AuthedUser, 'id' | 'email'>;
@@ -345,19 +346,21 @@ export class DataCollectionService {
 
     let contacts: SiteContacts | undefined;
     if (sentContacts) {
-      contacts = {};
-      for (const [role, list] of Object.entries(sentContacts) as [keyof SiteContacts, SiteContact[] | undefined][]) {
-        const seen = new Set<string>();
-        const clean: SiteContact[] = [];
-        for (const c of list ?? []) {
-          const entry: SiteContact = c.userId ? { userId: c.userId } : { name: c.name?.trim() || undefined, email: c.email?.trim() || undefined };
-          const key = c.userId ?? `${(entry.name ?? '').toLowerCase()}|${(entry.email ?? '').toLowerCase()}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          clean.push(entry);
-        }
-        contacts[role] = clean;
-      }
+      // The roles are the schema's fixed list (it is .strict()); Object.fromEntries keeps them as plain data all the same.
+      contacts = Object.fromEntries(
+        (Object.entries(sentContacts) as [keyof SiteContacts, SiteContact[] | undefined][]).map(([role, list]) => {
+          const seen = new Set<string>();
+          const clean: SiteContact[] = [];
+          for (const c of list ?? []) {
+            const entry: SiteContact = c.userId ? { userId: c.userId } : { name: c.name?.trim() || undefined, email: c.email?.trim() || undefined };
+            const key = c.userId ?? `${(entry.name ?? '').toLowerCase()}|${(entry.email ?? '').toLowerCase()}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            clean.push(entry);
+          }
+          return [role, clean];
+        }),
+      ) as SiteContacts;
       const picked = contactUserIds(contacts);
       if (picked.length) {
         const ok = new Set((await this.listContactCandidates(t)).map((u) => u.id));
@@ -910,14 +913,4 @@ export class DataCollectionService {
     await this.trackChange(t, user, { siteId: prev?.site_id, entity: 'Call flow', action: 'removed', label: prev?.name });
     return { ok: true };
   }
-}
-
-/** Drop undefined keys and normalise '' to null for a partial update. */
-function cleanPatch<T extends Record<string, unknown>>(patch: T): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(patch)) {
-    if (v === undefined) continue;
-    out[k] = v === '' ? null : v;
-  }
-  return out;
 }
