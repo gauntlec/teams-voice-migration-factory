@@ -5,7 +5,7 @@
 **What:** a point-in-time snapshot of the customer's live Microsoft Teams tenant —
 every user with their Teams voice state and licence-derived features, resource
 accounts, phone numbers, **every voice policy definition**, PSTN routing,
-emergency locations, auto attendants, call queues and schedules — stored in
+emergency locations and the network items emergency calling uses, auto attendants, call queues and schedules — stored in
 Voxshift so Site Data, Design & Build and Deployment can reference reality.
 
 ## How a run works
@@ -110,7 +110,7 @@ numbers, …) showing that item's timeline.
 | numbers | `Get-CsPhoneNumberAssignment` (paged) | `phone_number` |
 | policies | `Get-Cs<Type>` for each of `TENANT_POLICY_TYPES` (calling, voice routing, dial plan, emergency calling / routing, voicemail, caller ID, call park, call hold, IP phone, shared calling, voice apps, meeting, messaging, app setup) | `policy` → also `tenant_policies` |
 | voice_routing | `Get-CsOnlinePSTNGateway`, `Get-CsOnlinePstnUsage` (one object per usage), `Get-CsOnlineVoiceRoute` | `pstn_gateway`, `pstn_usage`, `voice_route` |
-| emergency | `Get-CsOnlineLisLocation`, `Get-CsOnlineLisCivicAddress` | `emergency_location`, `civic_address` |
+| emergency | `Get-CsOnlineLisLocation`, `Get-CsOnlineLisCivicAddress`, and (E911 C4) `Get-CsOnlineLisSubnet`, `Get-CsOnlineLisWirelessAccessPoint`, `Get-CsOnlineLisSwitch`, `Get-CsOnlineLisPort`, `Get-CsTenantTrustedIPAddress` | `emergency_location`, `civic_address`, `lis_subnet`, `lis_wireless_access_point`, `lis_switch`, `lis_port` (keyed `<chassis>\|<port>`), `trusted_ip`. Design & Build matches addresses and places to them (docs/E911-LOCATIONS.md section 4); the deployment's emergency step diffs against them, and drift uses them |
 | voice_apps | `Get-CsAutoAttendant`, `Get-CsCallQueue` (paged 100), `Get-CsOnlineSchedule` | `auto_attendant`, `call_queue`, `schedule` |
 
 The step → cmdlet → key/name mapping is data in

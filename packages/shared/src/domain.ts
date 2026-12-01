@@ -554,6 +554,8 @@ export const HANDOVER_SECTIONS = [
   { key: 'voicemail_groups', title: 'Voicemail Groups' },
   { key: 'teams_configuration', title: 'MS Teams Configuration Information' },
   { key: 'network_data', title: 'Network Data' },
+  // E911 (docs/E911-LOCATIONS.md, C5): addresses, policies, number locations, dynamic emergency calling and the SBC/ERS checklist.
+  { key: 'emergency_calling', title: 'Emergency Calling (E911)' },
   // As-built check: what Design & Build has that Teams doesn't (yet). See HandoverService.asBuilt.
   { key: 'not_yet_live', title: 'Deployment Issues' },
   { key: 'outstanding_actions', title: 'Outstanding Actions' },

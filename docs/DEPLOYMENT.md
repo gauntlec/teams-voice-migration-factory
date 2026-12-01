@@ -116,12 +116,12 @@ identically - only the `object_type` tag differs):
    and Populate copies onto the row as the real deploy target, not just a
    reference.
 
-Call forwarding, delegates and pickup groups are captured in Design & Build
-(`build_users.call_forwarding`/`delegates`/`pickup_group` jsonb, matching the
-workbook's CF/DEL/CPG columns) but are **not yet planned into cmdlets** - a
-deliberate scope cut for this delivery. The reference cmdlets are known
-(`Set-CsUserCallingSettings`, `New-CsUserCallingDelegate`) and this is the
-natural next increment.
+Call forwarding, delegates and pickup groups (`build_users.call_forwarding`/
+`delegates`/`pickup_group` jsonb, the workbook's CF/DEL/CPG columns) are planned
+by `planIdentityRow` (Phase A: `Set-CsUserCallingSettings`,
+`New-CsUserCallingDelegate`). Discovery doesn't
+read calling settings back, so verify leaves them out of its verdict
+(`UNVERIFIABLE_CMDLETS`).
 
 Caller ID works differently: Site Data's `caller_id` field ('user' /
 'anonymous' / 'main_number') is a customer preference, not a Teams policy
@@ -176,9 +176,12 @@ preserves that exactly:
    - the same error-driven signal the reference script relies on, rather than
    a separate pre-check call.
 
-Auto Attendant / Call Queue *menu* authoring (greetings, DTMF menus, holiday
-call flows) is out of scope for this delivery - resource accounts here cover
-identity + number only, matching what the reference script itself automates.
+Auto attendants and call queues, with their greetings, menus, schedules and
+holiday call flows, are designed in Design & Build and deployed (Phase B:
+`planAutoAttendantRow`, `planCallQueueRow`; see the call queue and auto
+attendant sections below). Resource accounts cover the account, its number,
+its voice routing policy and (E911 C2/C3) its number's emergency location;
+creating the account itself stays a deferred, manual step.
 
 ## Verifying a deployment
 

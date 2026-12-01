@@ -48,6 +48,7 @@ import { assertCustomerWide } from '../data-collection/site-scope';
 import { FilesService } from '../files/files.service';
 import { HandoverDocumentService, type HandoverSectionContent, type HandoverSectionData } from './handover-document.service';
 import { checkUploadedDocx, markUploadedIssued, relabelUploadedDraft, UploadedPackError } from './uploaded-pack';
+import { e911HandoverBlocks } from './handover-e911';
 
 /** What a pack covers: the sites chosen (empty = every site) and the section keys chosen (empty = every section). */
 export interface HandoverGenerateInput {
@@ -1329,6 +1330,8 @@ export class HandoverService {
       })(),
 
       outstanding_actions: outstandingActionsContent(openActions),
+
+      emergency_calling: blocks(await e911HandoverBlocks(scoped, sites)),
     };
 
     // Service support model and paging are written by hand as notes (bullets and sub-headings drawn from the note's lines).
