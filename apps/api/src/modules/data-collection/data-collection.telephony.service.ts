@@ -302,13 +302,18 @@ export class TelephonyService {
           .selectFrom('phone_numbers as n')
           .innerJoin('discovery_number_ranges as r', 'r.id', 'n.range_id')
           .innerJoin('discovery_sites as ds', 'ds.sitecode', 'r.sitecode')
-          .select(['ds.id as site_id', sql<string>`right(regexp_replace(n.e164, '\\D', '', 'g'), 10)`.as('k')])
+          .select(['ds.id as site_id', 'n.status as status', 'n.holder_id as holder_id', sql<string>`right(regexp_replace(n.e164, '\\D', '', 'g'), 10)`.as('k')])
           .where(sql<boolean>`right(regexp_replace(n.e164, '\\D', '', 'g'), 10) in (${sql.join(keys)})`)
           .execute()
       : [];
-    const inSiteRange = new Set(onSites.map((r) => `${r.site_id}|${r.k}`));
-    const requestedState = (u: (typeof items)[number]): 'outside_site_ranges' | 'taken' | null =>
-      unmet.includes(u) ? (inSiteRange.has(`${u.site_id}|${numKey(u.requested_number)}`) ? 'taken' : 'outside_site_ranges') : null;
+    const inSiteRange = new Map(onSites.map((r) => [`${r.site_id}|${r.k}`, r]));
+    // "taken" only when something really has it; a free number in the site's ranges is just not assigned to the user yet (cooling off, say)
+    const requestedState = (u: (typeof items)[number]): 'outside_site_ranges' | 'taken' | 'not_assigned' | null => {
+      if (!unmet.includes(u)) return null;
+      const n = inSiteRange.get(`${u.site_id}|${numKey(u.requested_number)}`);
+      if (!n) return 'outside_site_ranges';
+      return n.status === 'available' && !n.holder_id ? 'not_assigned' : 'taken';
+    };
     return {
       items: items.map((u) => ({
         ...u,
@@ -663,6 +668,7 @@ export class TelephonyService {
     await this.siteByCode(t, i.sitecode);
     const { range, generated } = await this.insertRange(t, u, i, e164s);
     await this.syncNumbersWithTeams(t);
+    await this.assignRequestedNumbers(t, i.sitecode);
     await this.base.trackChange(t, u, { sitecode: i.sitecode, entity: 'Number range', action: 'added', label: `${i.range_start} – ${i.range_end}` });
     return { range, generated, skipped: e164s.length - generated };
   }
@@ -697,9 +703,22 @@ export class TelephonyService {
       .returningAll()
       .executeTakeFirstOrThrow();
 
+    const generated = await this.addRangeNumbers(t, range.id, e164s);
+
+    await this.audit.tenant(t.schema, 'discovery.range_added', {
+      actor: actorOf(u),
+      targetType: 'discovery_number_range',
+      targetId: range.id,
+      detail: { requested: e164s.length, generated },
+    });
+    return { range, generated };
+  }
+
+  /** Put numbers into a range's inventory (numbers another range already has are left alone). Returns how many it now owns that it didn't. */
+  private async addRangeNumbers(t: TenantContext, rangeId: string, e164s: string[]) {
     let generated = 0;
     for (let k = 0; k < e164s.length; k += 500) {
-      const chunk = e164s.slice(k, k + 500).map((e164) => ({ range_id: range.id, e164 }));
+      const chunk = e164s.slice(k, k + 500).map((e164) => ({ range_id: rangeId, e164 }));
       const inserted = await this.s(t)
         .insertInto('phone_numbers')
         .values(chunk)
@@ -710,10 +729,10 @@ export class TelephonyService {
       // A number Discovery found in Teams before anyone owned it sits in a range with no site; the new range now owns it.
       const moved = await this.s(t)
         .updateTable('phone_numbers')
-        .set({ range_id: range.id })
+        .set({ range_id: rangeId })
         .where('e164', 'in', chunk.map((c) => c.e164))
         .where('live_status', 'is not', null)
-        .where('range_id', 'in', (eb) => eb.selectFrom('discovery_number_ranges').select('id').where('sitecode', 'is', null).where('id', '<>', range.id))
+        .where('range_id', 'in', (eb) => eb.selectFrom('discovery_number_ranges').select('id').where('sitecode', 'is', null).where('id', '<>', rangeId))
         .returning('id')
         .execute();
       generated += moved.length;
@@ -725,14 +744,54 @@ export class TelephonyService {
       .where('comments', 'like', 'Found in Teams by Discovery%')
       .where((eb) => eb.not(eb.exists(eb.selectFrom('phone_numbers').select('id').whereRef('phone_numbers.range_id', '=', 'discovery_number_ranges.id'))))
       .execute();
+    return generated;
+  }
 
-    await this.audit.tenant(t.schema, 'discovery.range_added', {
-      actor: actorOf(u),
-      targetType: 'discovery_number_range',
-      targetId: range.id,
-      detail: { requested: e164s.length, generated },
-    });
-    return { range, generated };
+  /**
+   * Bug report "Users Entered before number ranges caused error": a number typed in for a user before the site had a range covering it
+   * is kept only as the user's requested number. Once a range brings that number into the site's inventory, the user gets it, if they
+   * hold no number and it is free. One that can't have it (the number is cooling off, say) keeps the "Requested" note.
+   */
+  private async sitecodeOf(t: TenantContext, siteId: string | null) {
+    if (!siteId) return null;
+    return (await this.s(t).selectFrom('discovery_sites').select('sitecode').where('id', '=', siteId).executeTakeFirst())?.sitecode ?? null;
+  }
+
+  private async assignRequestedNumbers(t: TenantContext, sitecode: string | null) {
+    if (!sitecode) return 0;
+    const s = this.s(t);
+    const waiting = await s
+      .selectFrom('discovery_users as u')
+      .innerJoin('discovery_sites as ds', 'ds.id', 'u.site_id')
+      .select(['u.id as id', 'u.requested_number as requested_number'])
+      .where('ds.sitecode', '=', sitecode)
+      .where('u.requested_number', 'is not', null)
+      .where((eb) => eb.not(eb.exists(eb.selectFrom('phone_numbers as p').select('p.id').where('p.holder_type', '=', 'user').whereRef('p.holder_id', '=', 'u.id'))))
+      .orderBy('u.created_at')
+      .execute();
+    if (!waiting.length) return 0;
+    const free = await s
+      .selectFrom('phone_numbers as n')
+      .innerJoin('discovery_number_ranges as r', 'r.id', 'n.range_id')
+      .select(['n.id as id', 'n.e164 as e164'])
+      .where('r.sitecode', '=', sitecode)
+      .where('n.status', '=', 'available')
+      .where('n.holder_id', 'is', null)
+      .execute();
+    const byKey = new Map(free.map((n) => [numKey(n.e164), n.id]));
+    let assigned = 0;
+    for (const w of waiting) {
+      const id = byKey.get(numKey(w.requested_number));
+      if (!id || numKey(w.requested_number) === '') continue;
+      byKey.delete(numKey(w.requested_number)); // never the same number to two users
+      try {
+        await this.claimNumber(t, id, 'user', w.id);
+        assigned += 1;
+      } catch {
+        // cooling off or taken meanwhile: the user keeps the "Requested" note
+      }
+    }
+    return assigned;
   }
 
   /**
@@ -803,7 +862,10 @@ export class TelephonyService {
       targetId: site.id,
       detail: { created, numbers, skipped, failed: errors.length },
     });
-    if (created > 0) await this.syncNumbersWithTeams(t);
+    if (created > 0) {
+      await this.syncNumbersWithTeams(t);
+      await this.assignRequestedNumbers(t, site.sitecode);
+    }
     if (created > 0) await this.base.trackChange(t, u, { siteId: site.id, entity: 'Number range', action: 'added', label: `${created} range${created === 1 ? '' : 's'} imported`, detail: `${numbers} numbers` });
     return { created, numbers, skipped, errors };
   }
@@ -816,7 +878,6 @@ export class TelephonyService {
     canReview: boolean,
   ) {
     await this.assertRangeInScope(t, id);
-    // Bounds are fixed once numbers are generated - recreate the range to change them.
     const set: Record<string, unknown> = {};
     for (const k of ['kind', 'carrier', 'new_carrier', 'loa_sent', 'loa_completed', 'comments', 'sitecode'] as const) {
       if (k in patch) set[k] = k === 'carrier' || k === 'new_carrier' || k === 'comments' ? nz(patch[k]) : patch[k];
@@ -829,6 +890,32 @@ export class TelephonyService {
       const newCarrier = 'new_carrier' in set ? (set.new_carrier as string | null) : cur?.new_carrier;
       if (kind === 'port' && !newCarrier && !cur?.port_completed_at) throw new BadRequestException('Say which carrier these numbers are moving to (the new carrier).');
     }
+    // A new start or end (bug report "Unable to Edit Number Range": it used to be dropped without a word). Numbers the range now covers
+    // are added; free numbers it no longer covers are removed. A number in use can't be dropped this way: it must be released first.
+    const bounds = await this.s(t).selectFrom('discovery_number_ranges').select(['range_start', 'range_end']).where('id', '=', id).executeTakeFirst();
+    if (!bounds) throw new NotFoundException('range not found');
+    const digits = (v: string | null | undefined) => String(v ?? '').replace(/\D/g, '');
+    const start = 'range_start' in patch && patch.range_start ? patch.range_start : bounds.range_start;
+    const end = 'range_end' in patch && patch.range_end ? patch.range_end : bounds.range_end;
+    let added: string[] = [];
+    let dropped: { id: string }[] = [];
+    if (digits(start) !== digits(bounds.range_start) || digits(end) !== digits(bounds.range_end)) {
+      const wanted = new Set(expandRange(start, end).map(digits));
+      const have = await this.s(t).selectFrom('phone_numbers').select(['id', 'e164', 'status']).where('range_id', '=', id).execute();
+      const leaving = have.filter((n) => !wanted.has(digits(n.e164)));
+      const inUse = leaving.filter((n) => n.status !== 'available');
+      if (inUse.length) {
+        const shown = inUse.slice(0, 3).map((n) => n.e164).join(', ');
+        throw new ConflictException(
+          `${inUse.length} number(s) that would leave this range are assigned, reserved or parked (${shown}${inUse.length > 3 ? ', …' : ''}). Release them first, or keep them inside the range.`,
+        );
+      }
+      const haveDigits = new Set(have.map((n) => digits(n.e164)));
+      added = [...wanted].filter((d) => !haveDigits.has(d)).map((d) => `+${d}`);
+      dropped = leaving;
+      set.range_start = start;
+      set.range_end = end;
+    }
     const row = await this.s(t)
       .updateTable('discovery_number_ranges')
       .set(set)
@@ -836,10 +923,19 @@ export class TelephonyService {
       .returningAll()
       .executeTakeFirst();
     if (!row) throw new NotFoundException('range not found');
+    if (dropped.length || added.length) {
+      for (let k = 0; k < dropped.length; k += 500) {
+        await this.s(t).deleteFrom('phone_numbers').where('id', 'in', dropped.slice(k, k + 500).map((n) => n.id)).execute();
+      }
+      if (added.length) await this.addRangeNumbers(t, id, added);
+      await this.syncNumbersWithTeams(t);
+    }
+    if (dropped.length || added.length || 'sitecode' in set) await this.assignRequestedNumbers(t, row.sitecode);
     await this.audit.tenant(t.schema, 'discovery.range_updated', {
       actor: actorOf(u),
       targetType: 'discovery_number_range',
       targetId: id,
+      ...(dropped.length || added.length ? { detail: { from: `${bounds.range_start} – ${bounds.range_end}`, numbersAdded: added.length, numbersRemoved: dropped.length } } : {}),
     });
     await this.base.trackChange(t, u, { sitecode: row.sitecode, entity: 'Number range', action: 'changed', label: `${row.range_start} – ${row.range_end}`, detail: Object.keys(set).join(', ') });
     return row;
@@ -1106,6 +1202,8 @@ export class TelephonyService {
     if (i.phone_number_id !== undefined) {
       await this.setSingleNumber(t, 'user', row.id, nz(i.phone_number_id));
     }
+    // no number chosen, but one asked for that is free in the site's ranges: as an import does, give it to them
+    if (!nz(i.phone_number_id) && row.requested_number) await this.assignRequestedNumbers(t, await this.sitecodeOf(t, row.site_id));
     await this.audit.tenant(t.schema, 'discovery.user_added', {
       actor: actorOf(u),
       targetType: 'discovery_user',
