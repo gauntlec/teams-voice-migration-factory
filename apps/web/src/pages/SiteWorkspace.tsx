@@ -108,7 +108,10 @@ export function SiteWorkspace() {
   const canPreview = !!me && me.role !== 'CUSTOMER';
   /** A saved Call flow reopened: one made in Call Flows (preview) opens there (step 4), anything else in its classic wizard. */
   const [previewEdit, setPreviewEdit] = useState<{ flowId: string; flow: VisualCallFlow; straightToQueue: boolean; number: string | null } | null>(null);
-  const openFlow = async (flow: Row) => {
+  /** why the open call flow editor opened, shown as a warning in it: a number already in use opened its flow (the requester, 24 Nov 2026) */
+  const [flowNotice, setFlowNotice] = useState<string | null>(null);
+  const openFlow = async (flow: Row, notice?: string) => {
+    setFlowNotice(notice ?? null);
     if (flow.editor !== 'call-flows' || !canPreview || !tid) {
       setEditingFlow(flow);
       return;
@@ -130,11 +133,12 @@ export function SiteWorkspace() {
     }
   };
   /** A number already answering a call flow: open that flow instead. */
-  const openVoiceAppFlow = (voiceAppId: string) => {
+  const openVoiceAppFlow = (voiceAppId: string, notice?: string) => {
     const app = siteVoiceApps.data?.items.find((a) => a.id === voiceAppId);
     if (!app) return;
-    if (app.call_flow?.wizard_answers) void openFlow(app.call_flow);
-    else setDesignFor({ id: app.id, name: app.name, kind: app.kind as 'auto_attendant' | 'call_queue', resourceAccountId: null });
+    if (app.call_flow?.wizard_answers) return void openFlow(app.call_flow, notice);
+    setFlowNotice(notice ?? null);
+    setDesignFor({ id: app.id, name: app.name, kind: app.kind as 'auto_attendant' | 'call_queue', resourceAccountId: null });
   };
   const [designFor, setDesignFor] = useState<{ id: string; name: string; kind: 'auto_attendant' | 'call_queue'; resourceAccountId: string | null } | null>(null);
 
@@ -683,7 +687,7 @@ export function SiteWorkspace() {
               );
             }
             return (
-              <Button size="small" appearance="subtle" onClick={() => setDesignFor({ id: r.id as string, name: r.name as string, kind: r.kind as 'auto_attendant' | 'call_queue', resourceAccountId: ras[0]?.id ?? null })}>
+              <Button size="small" appearance="subtle" onClick={() => { setFlowNotice(null); setDesignFor({ id: r.id as string, name: r.name as string, kind: r.kind as 'auto_attendant' | 'call_queue', resourceAccountId: ras[0]?.id ?? null }); }}>
                 Design call flow
               </Button>
             );
@@ -874,6 +878,7 @@ export function SiteWorkspace() {
           key={editingFlow.id}
           open
           onOpenChange={(o) => !o && setEditingFlow(null)}
+          notice={flowNotice}
           base={base}
           tenantId={tid}
           siteId={siteId}
@@ -896,6 +901,7 @@ export function SiteWorkspace() {
           key={editingFlow.id}
           open
           onOpenChange={(o) => !o && setEditingFlow(null)}
+          notice={flowNotice}
           base={base}
           tenantId={tid}
           siteId={siteId}
@@ -939,6 +945,7 @@ export function SiteWorkspace() {
           open
           onOpenChange={(o) => !o && setPreviewEdit(null)}
           editing={previewEdit}
+          notice={flowNotice}
           base={base}
           tenantId={tid}
           siteId={siteId}
@@ -961,6 +968,7 @@ export function SiteWorkspace() {
           key={designFor.id}
           open
           onOpenChange={(o) => !o && setDesignFor(null)}
+          notice={flowNotice}
           base={base}
           tenantId={tid}
           siteId={siteId}
@@ -978,6 +986,7 @@ export function SiteWorkspace() {
           key={designFor.id}
           open
           onOpenChange={(o) => !o && setDesignFor(null)}
+          notice={flowNotice}
           base={base}
           tenantId={tid}
           siteId={siteId}

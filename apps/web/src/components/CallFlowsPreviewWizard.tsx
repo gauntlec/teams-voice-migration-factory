@@ -16,7 +16,7 @@ import {
   VoicemailRegular,
   WeatherSunnyRegular,
 } from '@fluentui/react-icons';
-import { Badge, Button, Dropdown, Field, Input, Option, Switch, Text, Textarea, makeStyles, mergeClasses, shorthands, tokens } from '@fluentui/react-components';
+import { Badge, Button, Dropdown, Field, Input, MessageBar, MessageBarActions, MessageBarBody, Option, Switch, Text, Textarea, makeStyles, mergeClasses, shorthands, tokens } from '@fluentui/react-components';
 import {
   AA_SUPPORTED_LANGUAGES,
   AA_TIME_ZONES,
@@ -668,6 +668,10 @@ export interface CallFlowsPreviewVoiceApp {
 
 const digits = (v: string) => v.replace(/\D/g, '');
 
+/** The requester, 24 Nov 2026: going straight to a call queue is allowed, with a clear warning that adding hours or holidays later means starting again. */
+export const STRAIGHT_TO_GROUP_WARNING =
+  'With no phone menu in front, this call flow can’t have business hours, after-hours or holidays. If it needs them later, it has to be made again with a phone menu (auto attendant) in front: it can’t just be switched on.';
+
 export function CallFlowsPreviewWizard({
   open,
   onOpenChange,
@@ -681,6 +685,7 @@ export function CallFlowsPreviewWizard({
   onOpenExisting,
   onCreated,
   editing,
+  notice,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -691,11 +696,16 @@ export function CallFlowsPreviewWizard({
   spareNumbers: CallFlowsPreviewNumber[];
   voiceApps: CallFlowsPreviewVoiceApp[];
   teamChoices: TeamChoice[];
-  /** opens a voice app's call flow (decided 10 Nov 2026: a number already in use offers that instead of a new flow) */
-  onOpenExisting: (voiceAppId: string) => void;
+  /**
+   * opens a voice app's call flow, with a warning saying why (decided 10 Nov 2026, and on 24 Nov: a whole number already in use jumps
+   * straight into that flow, with an obvious warning)
+   */
+  onOpenExisting: (voiceAppId: string, notice?: string) => void;
   onCreated: (name: string) => void;
   /** a flow made in the preview, opened again (docs/CALL-FLOWS-WIZARD.md step 4): it opens on its canvas and saves in place. Render with a `key` per flow. */
   editing?: { flowId: string; flow: VisualCallFlow; straightToQueue: boolean; number: string | null };
+  /** a warning above every step (WizardShell): why this flow opened */
+  notice?: string | null;
 }) {
   const s = useStyles();
   const defaults = useMemo(() => callFlowDefaultsForSite(site), [site]);
@@ -896,6 +906,25 @@ export function CallFlowsPreviewWizard({
   const q = digits(search).replace(/^0+/, '');
   const matches = q ? spareNumbers.filter((n) => digits(n.e164).includes(q)) : spareNumbers;
   const inUse = q.length >= 6 ? voiceApps.find((a) => a.numbers.some((n) => digits(n).includes(q))) : undefined;
+  // the whole number typed (with or without its country code): a number answers one call flow, so open that one, saying so
+  const wholeInUse = useMemo(() => {
+    if (q.length < 10) return undefined;
+    for (const a of voiceApps) {
+      const n = a.numbers.find((x) => digits(x).endsWith(q));
+      if (n) return { id: a.id, name: a.name, number: n };
+    }
+    return undefined;
+  }, [q, voiceApps]);
+  useEffect(() => {
+    if (!open || editing || !wholeInUse) return;
+    onOpenChange(false);
+    reset();
+    onOpenExisting(
+      wholeInUse.id,
+      `${wholeInUse.number} already answers "${wholeInUse.name}". A number can only answer one call flow, so this is that call flow: what you change here changes it. Nothing new is made.`,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wholeInUse?.id, open]);
   const shown = matches.slice(0, 60);
 
   const steps: WizardStep[] = [
@@ -920,23 +949,23 @@ export function CallFlowsPreviewWizard({
           </Text>
           <Input contentBefore={<SearchRegular />} value={search} placeholder="Search this site's spare numbers" aria-label="Search this site's spare numbers" onChange={(_, d) => setSearch(d.value)} />
           {inUse && (
-            <div className={s.panel}>
-              <Text>
-                A number like that already answers <strong>{inUse.name}</strong>.
-              </Text>
-              <div>
+            <MessageBar intent="warning">
+              <MessageBarBody>
+                A number like that already answers <strong>{inUse.name}</strong>. Type the whole number to open that call flow.
+              </MessageBarBody>
+              <MessageBarActions>
                 <Button
                   size="small"
                   onClick={() => {
                     onOpenChange(false);
                     reset();
-                    onOpenExisting(inUse.id);
+                    onOpenExisting(inUse.id, `You opened "${inUse.name}" from New call flow: what you change here changes it. Nothing new is made.`);
                   }}
                 >
                   Open that call flow
                 </Button>
-              </div>
-            </div>
+              </MessageBarActions>
+            </MessageBar>
           )}
           {spareNumbers.length === 0 ? (
             <Text className={s.warn}>This site has no spare numbers. Add a number range on the Numbers tab first.</Text>
@@ -1025,6 +1054,7 @@ export function CallFlowsPreviewWizard({
           {always && business?.then.kind === 'group' && !editing && (
             <Switch checked={straight} onChange={(_, d) => setStraight(d.checked)} label="Send calls straight to the group, with no phone menu in front" />
           )}
+          {goStraight && <MessageBar intent="warning"><MessageBarBody>{STRAIGHT_TO_GROUP_WARNING}</MessageBarBody></MessageBar>}
           {editing && (
             <Text className={s.muted}>
               {editing.straightToQueue ? 'Calls go straight to the group, with no phone menu in front. That stays as it is.' : 'A phone menu (auto attendant) answers the number. That stays as it is.'}
@@ -1168,6 +1198,7 @@ export function CallFlowsPreviewWizard({
 
   return (
     <WizardShell
+      notice={notice}
       open={open}
       onOpenChange={(o) => {
         onOpenChange(o);

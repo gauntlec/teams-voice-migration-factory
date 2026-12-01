@@ -1,6 +1,6 @@
 # Call Flows (preview): plan
 
-Version 0.5, 11 November 2026. From the feature request "Visual Auto Attendant and Call Queue Wizard". 0.2: the four decisions answered, and step 2 built. 0.3: step 3, the canvas. 0.4: step 4, reopening, messages, keyboard and screen readers. 0.5: step 5's holidays.
+Version 0.6, 1 December 2026. From the feature request "Visual Auto Attendant and Call Queue Wizard". 0.2: the four decisions answered, and step 2 built. 0.3: step 3, the canvas. 0.4: step 4, reopening, messages, keyboard and screen readers. 0.5: step 5's holidays. 0.6: the requester's answers of 24 November (warnings on going straight to the group and on reusing a number).
 
 ## What was asked for
 
@@ -105,3 +105,13 @@ Steps 1 and 2 are a first version to try. Each step after that is its own PR.
 - A flow with holidays always has its auto attendant in front: a call queue can't handle holidays.
 - Flows the classic wizard made with holidays are no longer sent to the classic wizard for that reason (an operator still is).
 - **Still to do for step 5:** the session with the requester on real sites. The "Preview" label stays until they're happy.
+
+## The requester's answers of 24 November 2026
+
+The requester confirmed the four decisions, and asked for two things more:
+
+1. **Straight to the group:** allowed, with a clear warning on screen. Built: when the switch is on, a warning says the call flow can't have business hours, after-hours or holidays, and that adding them later means making it again with a phone menu (auto attendant) in front.
+2. **Where it lives:** as built, a **New call flow (Preview)** tile beside the two classic ones in Site Data, engineers only. No change.
+3. **Number reuse:** jump into the existing call flow, with an obvious warning. Built: typing the **whole** number that already answers a call flow (with or without the country code) closes New call flow and opens that one. A warning at the top of every step says the number already answers it, and that changes made there change that flow; nothing new is made. Part of a number still shows a warning with **Open that call flow**, so typing doesn't jump away mid-number. This works whichever editor the flow opens in (the preview, or a classic wizard).
+4. **Holidays:** as built in step 5.
+

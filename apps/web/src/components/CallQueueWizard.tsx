@@ -186,6 +186,7 @@ export function CallQueueWizard({
   onCreated,
   editing,
   forVoiceApp,
+  notice,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -199,6 +200,8 @@ export function CallQueueWizard({
   editing?: CallQueueWizardEditing;
   /** Designing the call flow of an auto attendant or call queue already in Site Data (Design call flow): the flow is saved as its capture, named as it, with its resource account. */
   forVoiceApp?: { id: string; name: string; resourceAccountId: string | null };
+  /** a warning above every step (WizardShell) */
+  notice?: string | null;
 }) {
   const ls = useLocalStyles();
   const [name, setName] = useState(editing?.name ?? forVoiceApp?.name ?? '');
@@ -460,6 +463,7 @@ export function CallQueueWizard({
 
   return (
     <WizardShell
+      notice={notice}
       open={open}
       onOpenChange={(o) => {
         onOpenChange(o);

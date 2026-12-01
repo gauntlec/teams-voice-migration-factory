@@ -7,6 +7,8 @@ import {
   DialogSurface,
   DialogTitle,
   DialogTrigger,
+  MessageBar,
+  MessageBarBody,
   Text,
   tokens,
   makeStyles,
@@ -18,6 +20,7 @@ const useLocalStyles = makeStyles({
   maxW640: { maxWidth: '640px' },
   wide: { maxWidth: '1120px', width: '96vw' },
   flexGap4Mb8: { display: "flex", ...shorthands.gap('4px'), marginBottom: '8px' },
+  mb12: { marginBottom: '12px' },
   mb12Muted: { color: tokens.colorNeutralForeground3, marginBottom: '12px' },
   gridGap12MinH240: { display: "grid", ...shorthands.gap('12px'), minHeight: '240px' },
   mt12Danger: { color: tokens.colorPaletteRedForeground1, marginTop: '12px' },
@@ -51,6 +54,7 @@ export function WizardShell({
   error,
   wide,
   initialStep,
+  notice,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -64,6 +68,8 @@ export function WizardShell({
   wide?: boolean;
   /** the step it opens on: a saved Call Flows (preview) flow opens on its canvas */
   initialStep?: number;
+  /** a warning shown above every step: why this dialog opened (a number already in use opens its call flow) */
+  notice?: string | null;
 }) {
   const ls = useLocalStyles();
   const [index, setIndex] = useState(initialStep ?? 0);
@@ -100,6 +106,11 @@ export function WizardShell({
         <DialogBody>
           <DialogTitle>{title}</DialogTitle>
           <DialogContent>
+            {notice && (
+              <MessageBar intent="warning" className={ls.mb12}>
+                <MessageBarBody>{notice}</MessageBarBody>
+              </MessageBar>
+            )}
             {/* A step count alone ("Step 3 of 7") answers "where am I" but
                 not "how much further" at a glance - this segmented bar is
                 the same information as a quick visual read. */}
