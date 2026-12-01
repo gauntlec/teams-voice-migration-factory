@@ -57,6 +57,13 @@ describe('splitE911Address', () => {
     expect(splitE911Address('Hauptstrasse 5, 10115 Berlin', 'Germany')).toMatchObject({ house_number: '5', street_name: 'Hauptstrasse', postal_code: '10115', city: 'Berlin', country_or_region: 'DE' });
   });
 
+  it('stays quick on long runs of spaces', () => {
+    const start = Date.now();
+    splitE911Address(`a${' '.repeat(20000)}1 ${'  '.repeat(20000)}x`, 'United States');
+    splitE911Address(`0 ${'  '.repeat(20000)}`, 'Germany');
+    expect(Date.now() - start).toBeLessThan(200);
+  });
+
   it('leaves what it cannot place empty', () => {
     expect(splitE911Address('Head office', 'United States')).toMatchObject({ house_number: '', street_name: 'Head office', city: '', postal_code: '' });
   });

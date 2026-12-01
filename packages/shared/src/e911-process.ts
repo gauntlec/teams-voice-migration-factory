@@ -95,26 +95,28 @@ const US_STATE_ZIP = /^([A-Za-z]{2})\s+(\d{5}(?:-\d{4})?)$/;
 const CA_PROV_POSTAL = /^([A-Za-z]{2})\s+([A-Za-z]\d[A-Za-z]\s?\d[A-Za-z]\d)$/;
 const US_ZIP = /^\d{5}(?:-\d{4})?$/;
 const CA_POSTAL = /^[A-Za-z]\d[A-Za-z]\s?\d[A-Za-z]\d$/;
-const UK_POSTCODE = /([A-Za-z]{1,2}\d[A-Za-z\d]?\s*\d[A-Za-z]{2})$/;
-const GENERIC_POSTAL_FIRST = /^(\d{4,6})\s+(.+)$/; // "75008 Paris", "10115 Berlin"
-const GENERIC_POSTAL_LAST = /^(.+?)\s+(\d{4,6})$/; // "Dublin 2" is not one; "Madrid 28001" is
+const UK_POSTCODE = /([A-Za-z]{1,2}\d[A-Za-z\d]? ?\d[A-Za-z]{2})$/;
+/** A postal code of 4 to 6 digits, as a word of its own ("75008 Paris", "Madrid 28001"). */
+const DIGIT_POSTAL = /^\d{4,6}$/;
+
+/** A part of an address as words, without empty ones. Matching on words, not on patterns over the whole text, keeps it fast. */
+const wordsOf = (part: string) => part.split(' ').filter(Boolean);
 
 /** The street line: house number (and suffix), the directions, the street name and its suffix. */
 function splitStreet(line: string, out: E911AddressFields) {
-  let rest = line.trim().replace(/,$/, '');
-  // "1600A Main St", "12-14 High St", "221B Baker Street"
-  const lead = rest.match(/^(\d+(?:-\d+)?)([A-Za-z])?\s+(.+)$/);
-  const trail = rest.match(/^(.+?)\s+(\d+)([A-Za-z])?$/); // "Hauptstrasse 5"
+  const words = wordsOf(line.replace(/,$/, ''));
+  // "1600A Main St", "12-14 High St", "221B Baker Street"; or "Hauptstrasse 5"
+  const lead = words.length > 1 ? words[0]!.match(/^(\d+(?:-\d+)?)([A-Za-z])?$/) : null;
+  const trail = !lead && words.length > 1 ? words[words.length - 1]!.match(/^(\d+)([A-Za-z])?$/) : null;
   if (lead) {
     out.house_number = lead[1]!;
     out.house_number_suffix = (lead[2] ?? '').toUpperCase();
-    rest = lead[3]!;
+    words.shift();
   } else if (trail) {
-    out.house_number = trail[2]!;
-    out.house_number_suffix = (trail[3] ?? '').toUpperCase();
-    rest = trail[1]!;
+    out.house_number = trail[1]!;
+    out.house_number_suffix = (trail[2] ?? '').toUpperCase();
+    words.pop();
   }
-  const words = rest.split(/\s+/).filter(Boolean);
   const plain = (w: string) => w.toLowerCase().replace(/\.$/, '');
   if (words.length > 1 && DIRECTIONS[plain(words[0]!)]) out.pre_directional = DIRECTIONS[plain(words.shift()!)]!;
   if (words.length > 1 && DIRECTIONS[plain(words[words.length - 1]!)]) out.post_directional = DIRECTIONS[plain(words.pop()!)]!;
@@ -131,9 +133,11 @@ export function splitE911Address(text: string, siteCountry: string | null | unde
   const out = emptyE911Address();
   out.company_name = companyName.trim();
   out.country_or_region = countryToIso(siteCountry) ?? '';
+  // One space between words, and no more text than an address needs: the rest of the parsing then works word by word.
   let parts = text
-    .split(/[\n,;]+/)
-    .map((p) => p.trim().replace(/\.$/, ''))
+    .slice(0, 500)
+    .split(/[\n,;]/)
+    .map((p) => p.replace(/\s+/g, ' ').trim().replace(/\.$/, ''))
     .filter(Boolean);
   // A country at the end ("..., USA", "..., United Kingdom").
   if (parts.length > 1) {
@@ -165,12 +169,12 @@ export function splitE911Address(text: string, siteCountry: string | null | unde
     }
     // "Springfield IL 62701" written without commas
     if (!out.postal_code && parts.length) {
-      const inline = last().match(/^(.+?)\s+([A-Za-z]{2})\s+(\d{5}(?:-\d{4})?)$/);
-      if (inline) {
+      const w = wordsOf(last());
+      if (w.length >= 3 && US_ZIP.test(w[w.length - 1]!) && /^[A-Za-z]{2}$/.test(w[w.length - 2]!)) {
         takeLast();
-        parts.push(inline[1]!);
-        out.state_or_province = inline[2]!.toUpperCase();
-        out.postal_code = inline[3]!;
+        out.postal_code = w[w.length - 1]!;
+        out.state_or_province = w[w.length - 2]!.toUpperCase();
+        parts.push(w.slice(0, -2).join(' '));
       }
     }
     if (parts.length > 1) out.city = takeLast();
@@ -184,16 +188,15 @@ export function splitE911Address(text: string, siteCountry: string | null | unde
       takeLast();
       if (before) parts.push(before);
     } else {
-      const first = last().match(GENERIC_POSTAL_FIRST);
-      const after = last().match(GENERIC_POSTAL_LAST);
-      if (first) {
+      const w = wordsOf(last());
+      if (w.length > 1 && DIGIT_POSTAL.test(w[0]!)) {
         takeLast();
-        out.postal_code = first[1]!;
-        parts.push(first[2]!);
-      } else if (after && parts.length > 1) {
+        out.postal_code = w[0]!;
+        parts.push(w.slice(1).join(' '));
+      } else if (w.length > 1 && parts.length > 1 && DIGIT_POSTAL.test(w[w.length - 1]!)) {
         takeLast();
-        out.postal_code = after[2]!;
-        parts.push(after[1]!);
+        out.postal_code = w[w.length - 1]!;
+        parts.push(w.slice(0, -1).join(' '));
       }
     }
     if (parts.length > 1) out.city = takeLast();
