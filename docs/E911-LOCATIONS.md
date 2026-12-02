@@ -1,6 +1,6 @@
 # Emergency locations (E911) - design and build plan (Phase C)
 
-Status: **approved, being built** (C0 to C4 built; C3 and C4 not yet tried against a real tenant, see the [build log](#build-log)). Version 1.10, 1 December 2026.
+Status: **built** (C0 to C5; C3 and C4 not yet tried against a real tenant, which needs a test tenant, see the [build log](#build-log)). Version 1.11, 1 December 2026.
 1.1 (2 November): approach checked against Microsoft Learn, see [section 9](#9-checked-against-microsoft-learn).
 1.2 (11 November): the feature request "E911 for Site Data, Design & Build, and Deployment" folded in (section 0): a
 per-site switch, the site contact confirming the address, the emergency calling policy and its notifications
@@ -50,6 +50,7 @@ Voxshift only adds them (rollback removes what a run added). Internal subnets ar
 them. A switch's chassis ID must be a MAC address (Teams also takes an interface name; that's left for later). Drift now
 covers the emergency step too: something deployed that Teams no longer has as designed shows on the Drift view, to put
 back by deploying again (it's never taken into the design).
+1.11 (1 December): C5 built. The handover pack's new section is "Emergency Calling (E911)", after Network Data.
 
 Phase C of the build and deployment automation plan (Phase A: call forwarding, delegates and pickup groups;
 Phase B: call queues and auto attendants - both shipped). The first version of this plan (7 September 2026)
@@ -565,3 +566,16 @@ doesn't have. Only for a place whose address Discovery reads as validated; nothi
 that place; a value that won't deploy is left out with its reason. What each identifier pointed at before is recorded, and
 rollback puts it back (or removes it, and removes a trusted IP the run added). Drift includes the emergency step (each
 step's row gives its last edit). Tests: `packages/shared/src/e911-deploy.test.ts`, `tests/db/src/deployment/e911-network.db.test.ts`.
+
+**C5 - handover and docs** (1 December 2026). The handover pack gains an **Emergency Calling (E911)** section
+(`apps/api/src/modules/handover/handover-e911.ts`), for each site with E911 on: its addresses as sent to Teams with their
+state and places; its emergency calling policy (and, for Direct Routing, its country's routing policy, numbers and PSTN
+usage); each number's emergency location, where it came from (the site's default, chosen in Design & Build, kept from
+Teams, or none) and whether Teams has it; the dynamic emergency calling items (collected, in Teams as designed, still to
+deploy, left out and why); and the checklist of what Voxshift doesn't set up (the SBC's PIDF-LO setting, the ERS provider
+or ELIN gateway, validating addresses, a test call, the four-hour delay). `docs/DEPLOYMENT.md` gives the new run order
+and rollback, and no longer says call settings and auto attendant menus aren't deployed; `docs/DISCOVERY.md` lists the new
+object types; `docs/DATA-MODEL.md` has every new table and column. Test: `tests/db/src/handover/handover-e911.db.test.ts`.
+
+**Still to do:** the live checks for C3 and C4 need a real test tenant (section 10). Later, outside Phase C: network sites
+with their own emergency policies, switches identified by interface name, bulk import of access points.
