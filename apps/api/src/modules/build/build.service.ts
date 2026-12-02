@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { BadRequestException, ConflictException, Injectable, Optional, NotFoundException } from '@nestjs/common';
 import { sql, type Kysely, type Selectable } from 'kysely';
-import { computeSiteDrift, coolingUntil, makeAutoAttendantTargetResolver, refreshNumberConflict, releasedNumber, resolveLiveNumberTypes, resolvePlannedPolicyNames, tenantDb, type DB } from '@tvmf/db';
+import { computeSiteDrift, coolingUntil, knownCallQueueGroupIds, makeAutoAttendantTargetResolver, refreshNumberConflict, releasedNumber, resolveLiveNumberTypes, resolvePlannedPolicyNames, tenantDb, type DB } from '@tvmf/db';
 import {
   isPlannedPolicyId,
   parsePlannedPolicyId,
@@ -23,6 +23,9 @@ import {
   decodeCallQueueEnum,
   liveAutoAttendantToStructured,
   liveCallQueueActionExtras,
+  liveCallQueueDirectAgentIds,
+  liveCallQueueGroupIds,
+  designedGroupIds,
   liveIdList,
   POLICY_KIND_TO_TENANT_TYPE,
   POLICY_KINDS,
@@ -76,6 +79,7 @@ import {
   autoAttendantVoicemailGaps,
   callQueueVoicemailGaps,
   voicemailGroupIssue,
+  callQueueGroupIssue,
   callQueueLanguageIssue,
   lineUriToNumber,
   upnSchema,
@@ -207,8 +211,9 @@ export class BuildService {
         .orderBy('created_at', 'desc')
         .execute(),
       s.selectFrom('build_auto_attendants').select(['site_id', 'operator', 'default_call_flow', 'after_hours_call_flow', 'holiday_call_flows']).where('site_id', 'in', siteIds).execute(),
-      s.selectFrom('build_call_queues').select(['site_id', 'overflow', 'timeout', 'no_agent_action', 'language_id']).where('site_id', 'in', siteIds).execute(),
+      s.selectFrom('build_call_queues').select(['site_id', 'overflow', 'timeout', 'no_agent_action', 'language_id', 'distribution_lists']).where('site_id', 'in', siteIds).execute(),
     ]);
+    const knownGroups = await knownCallQueueGroupIds(s, cqs.flatMap((r) => (Array.isArray(r.distribution_lists) ? (r.distribution_lists as string[]) : [])));
 
     const validated = await this.validation.validateRows(t, [...users, ...caps]);
     const issuesBySite = new Map<string, number>();
@@ -219,7 +224,7 @@ export class BuildService {
     }
     // An auto attendant or call queue with a shared voicemail and no group chosen (or a queue with no language) counts as one row with an issue, like siteIssues lists.
     for (const r of aas) if (r.site_id && autoAttendantVoicemailGaps(r as unknown as BuildAutoAttendantRow).length) addIssue(r.site_id);
-    for (const r of cqs) if (r.site_id && (callQueueVoicemailGaps(r as unknown as BuildCallQueueRow).length || callQueueLanguageIssue(r))) addIssue(r.site_id);
+    for (const r of cqs) if (r.site_id && (callQueueVoicemailGaps(r as unknown as BuildCallQueueRow).length || callQueueLanguageIssue(r) || callQueueGroupIssue(r, knownGroups))) addIssue(r.site_id);
     const lastDeploymentBySite = new Map<string, (typeof deployments)[number]>();
     for (const d of deployments) {
       if (d.site_id && !lastDeploymentBySite.has(d.site_id)) lastDeploymentBySite.set(d.site_id, d);
@@ -1804,6 +1809,7 @@ export class BuildService {
       .where('discovery_voice_app_id', '=', voiceAppId)
       .where('language_id', 'is', null)
       .where(sql<boolean>`jsonb_array_length(agents) = 0`)
+      .where(sql<boolean>`coalesce(jsonb_array_length(distribution_lists), 0) = 0`)
       .where(sql<boolean>`updated_at <= created_at + interval '5 seconds'`)
       .executeTakeFirst();
     return r?.id;
@@ -2064,11 +2070,10 @@ export class BuildService {
     for (const row of createdCq) {
       const live = liveFor(row);
       if (!live) continue;
-      const agentUpns = Array.isArray(live.Agents)
-        ? (live.Agents as Record<string, unknown>[])
-            .map((a) => (typeof a?.ObjectId === 'string' ? upnByObjectId.get(a.ObjectId.toLowerCase()) : undefined))
-            .filter((v): v is string => !!v)
-        : [];
+      // The people added directly; a group's members come with the group (liveCallQueueDirectAgentIds), not as people of their own.
+      const agentUpns = liveCallQueueDirectAgentIds(live)
+        .map((id) => upnByObjectId.get(id.toLowerCase()))
+        .filter((v): v is string => !!v);
       // A SharedVoicemail/Forward target that isn't a resolvable user (e.g. an
       // M365 group's object id - Get-CsCallQueue never returns a display name
       // for one, and Discovery doesn't capture groups at all yet, see the bug
@@ -2093,6 +2098,8 @@ export class BuildService {
         agent_alert_time: typeof live.AgentAlertTime === 'number' ? live.AgentAlertTime : 30,
         presence_based_routing: typeof live.PresenceBasedRouting === 'boolean' ? live.PresenceBasedRouting : true,
         agents: JSON.stringify(agentUpns),
+        // Group agents as Teams has them, so the design keeps them (and a deployment doesn't remove them).
+        distribution_lists: JSON.stringify(liveCallQueueGroupIds(live)),
         overflow: {
           action: decodeCallQueueEnum(live.OverflowAction, CALL_QUEUE_OVERFLOW_ACTIONS),
           threshold: typeof live.OverflowThreshold === 'number' ? live.OverflowThreshold : undefined,
@@ -2151,6 +2158,7 @@ export class BuildService {
         agent_alert_time: body.agent_alert_time ?? 30,
         presence_based_routing: body.presence_based_routing ?? true,
         agents: JSON.stringify(body.agents ?? []),
+        distribution_lists: body.distribution_lists ? JSON.stringify(designedGroupIds(body.distribution_lists)) : null,
         overflow: body.overflow ?? {},
         timeout: body.timeout ?? {},
         no_agent_action: body.no_agent_action ?? {},
@@ -2188,6 +2196,7 @@ export class BuildService {
     if (agents !== undefined) patch.agents = JSON.stringify(agents);
     if (resource_accounts !== undefined) patch.resource_accounts = JSON.stringify(resource_accounts);
     for (const k of ['authorized_users', 'hide_authorized_users'] as const) if (body[k] !== undefined) patch[k] = body[k] === null ? null : JSON.stringify(body[k]);
+    if (body.distribution_lists !== undefined) patch.distribution_lists = body.distribution_lists === null ? null : JSON.stringify(designedGroupIds(body.distribution_lists));
     const row = await this.s(t)
       .updateTable('build_call_queues')
       .set(patch as never)
@@ -2438,6 +2447,7 @@ export class BuildService {
           }
         : {
             agents: 'agents',
+            distribution_lists: 'agent groups',
             routing_method: 'routing method',
             agent_alert_time: 'how long agents are rung',
             presence_based_routing: 'presence-based routing',
@@ -3113,8 +3123,9 @@ export class BuildService {
       s.selectFrom('build_caps').select(['id', 'site_id', 'upn', 'e164', 'number_type', 'policies', 'policy_ids', 'discovery_cap_id', 'number_decision', 'display_name']).where('site_id', '=', siteId).where('hidden', '=', false).execute(),
       s.selectFrom('build_resource_accounts').select(['id', 'upn', 'display_name', 'phone_number', 'number_type', 'voice_routing_policy', 'voice_routing_policy_id', 'application_id']).where('site_id', '=', siteId).execute(),
       s.selectFrom('build_auto_attendants').select(['id', 'name', 'operator', 'default_call_flow', 'after_hours_call_flow', 'holiday_call_flows']).where('site_id', '=', siteId).execute(),
-      s.selectFrom('build_call_queues').select(['id', 'name', 'overflow', 'timeout', 'no_agent_action', 'language_id']).where('site_id', '=', siteId).execute(),
+      s.selectFrom('build_call_queues').select(['id', 'name', 'overflow', 'timeout', 'no_agent_action', 'language_id', 'distribution_lists']).where('site_id', '=', siteId).execute(),
     ]);
+    const knownGroups = await knownCallQueueGroupIds(s, cqs.flatMap((r) => (Array.isArray(r.distribution_lists) ? (r.distribution_lists as string[]) : [])));
     const raRows = ras.map((r) => ({
       id: r.id,
       upn: r.upn,
@@ -3150,6 +3161,9 @@ export class BuildService {
     for (const r of cqs) {
       const issue = callQueueLanguageIssue(r);
       if (issue) out.push({ sheet: 'call-queues', rowId: r.id, upn: '', displayName: r.name, issue });
+      // An agent group the customer's Discovery group list doesn't have (validation-issues.ts).
+      const group = callQueueGroupIssue(r, knownGroups);
+      if (group) out.push({ sheet: 'call-queues', rowId: r.id, upn: '', displayName: r.name, issue: group });
     }
     // E911 (docs/E911-LOCATIONS.md, C1b): addresses not ready for Teams, and collected values that won't deploy. None while E911 is off.
     out.push(...(await e911SiteIssues(s, siteId, t.name)));

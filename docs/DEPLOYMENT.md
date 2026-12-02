@@ -329,6 +329,15 @@ A null column means not managed: the deployment leaves whatever Teams has, so ro
 Only a set value is compared; an empty list clears it. Populate imports the live lists as UPNs, or leaves them null if anyone in
 them cannot be named. Auto attendants set them on the `Get-CsAutoAttendant` instance before `Set-CsAutoAttendant`.
 
+**Group agents** (tenant migration `0109`, `build_call_queues.distribution_lists`; Design & Build > call queue > Configure… >
+Agent groups, and the Call Queue wizard): the Entra object ids of distribution lists, mail-enabled security groups or Microsoft 365
+groups whose members answer, picked from Discovery's group list (`tenant_groups`, filled when Microsoft Graph is connected) and sent as
+`-DistributionLists`. Null = not managed (Teams keeps its own groups); an empty list removes the live ones with an explicit `@()`. Compared
+with live in any order. Populate / Refresh from Teams imports `DistributionLists`, and takes the queue's people from `Users` rather than
+`Agents` when it has groups (`Agents` also lists every group member). A group not in the group list is a warning on the plan and a
+`call_queue_group_unknown` validation issue. The diagrams list each group in the queue's agents box as "Group: name" (or its id).
+Teams channels (`-ChannelId`) are not modelled.
+
 **On the call flow diagrams** (Design & Build and Discovery, `call-flow-graph.ts`): the settings that change what a caller meets are drawn,
 both as designed and as read live from Teams. The **call priority** is written on the line to the target ("Overflow (priority 2)"; the live
 diagram leaves out Teams' default of 3, which it reports on every forward to another voice app whether or not anyone chose it); the

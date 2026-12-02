@@ -108,6 +108,19 @@ export async function expandScopeWithDependencies(
 }
 
 /**
+ * Which of a queue's agent groups the customer's Discovery group list (tenant_groups, filled once Microsoft Graph is connected) knows.
+ * Undefined when there is no group list at all, so groups are not questioned on a customer that never connected Graph.
+ */
+export async function knownCallQueueGroupIds(s: Scoped, ids: string[]): Promise<Set<string> | undefined> {
+  const wanted = [...new Set(ids.filter((i) => typeof i === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(i.trim())).map((i) => i.trim().toLowerCase()))];
+  if (!wanted.length) return undefined;
+  const any = await s.selectFrom('tenant_groups').select('id').limit(1).executeTakeFirst();
+  if (!any) return undefined;
+  const found = await s.selectFrom('tenant_groups').select('object_id').where('object_id', 'in', wanted).execute();
+  return new Set(found.map((g) => g.object_id.toLowerCase()));
+}
+
+/**
  * Read-only "what would this deploy right now" preview: reuses
  * planIdentityRow/planResourceAccountRow directly against the DB, with no
  * connection and no worker/queue involvement - see apps/worker/src/main.ts's
@@ -326,6 +339,7 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
       const oid = liveIdentity.get(ra.upn.toLowerCase())?.objectId;
       if (oid) raObjectIds.set(ra.id, oid);
     }
+    const knownGroupIds = await knownCallQueueGroupIds(s, rows.flatMap((r) => (r.distribution_lists as string[] | null) ?? []));
 
     for (const row of rows) {
       const agents = (row.agents as string[] | null) ?? [];
@@ -337,6 +351,7 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
         agent_alert_time: row.agent_alert_time,
         presence_based_routing: row.presence_based_routing,
         agents,
+        distribution_lists: (row.distribution_lists as string[] | null) ?? null,
         overflow: (row.overflow as CallQueueActionSettings) ?? null,
         timeout: (row.timeout as CallQueueActionSettings) ?? null,
         no_agent_action: (row.no_agent_action as CallQueueActionSettings) ?? null,
@@ -353,7 +368,7 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
         continue;
       }
       const calls = planCallQueueRow(planRow, agentObjectIds, raObjectIds, live, audio);
-      const warnings = callQueueRowWarnings(planRow, agentObjectIds, raObjectIds);
+      const warnings = callQueueRowWarnings(planRow, agentObjectIds, raObjectIds, knownGroupIds);
       // say why a live queue is being changed, as an auto attendant does
       const named = calls.flatMap((c) => c.differences ?? []);
       if (named.length > 0) warnings.push(`Differs from the live call queue: ${named.map(formatDifference).join('; ')}.`);

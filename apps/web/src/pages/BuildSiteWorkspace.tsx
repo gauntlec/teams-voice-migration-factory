@@ -618,7 +618,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
       {aaFlowFor && tid && (
         <AutoAttendantFlowDialog tid={tid} base={base} siteId={siteId} row={aaFlowFor} onClose={() => setAaFlowFor(null)} />
       )}
-      {cqFlowFor && <CallQueueFlowDialog row={cqFlowFor} onClose={() => setCqFlowFor(null)} />}
+      {cqFlowFor && <CallQueueFlowDialog tid={tid} row={cqFlowFor} onClose={() => setCqFlowFor(null)} />}
 
       {quickAdd && (
         <QuickAddDialog
@@ -1059,7 +1059,12 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
             {
               key: 'agents',
               label: 'Agents',
-              render: (r) => (Array.isArray(r.agents) ? (r.agents as string[]).length : 0),
+              // people, plus any groups whose members answer
+              render: (r) => {
+                const people = Array.isArray(r.agents) ? (r.agents as string[]).length : 0;
+                const groups = Array.isArray(r.distribution_lists) ? (r.distribution_lists as string[]).length : 0;
+                return groups ? `${people} + ${groups} group${groups === 1 ? '' : 's'}` : people;
+              },
             },
             {
               key: 'overflow',

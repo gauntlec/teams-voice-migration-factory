@@ -72,6 +72,11 @@ export function CallQueueSettingsDialog({
   const noAgentInit = (row.no_agent_action as CallQueueActionSettings | null) ?? null;
 
   const [agents, setAgents] = useState<string[]>(Array.isArray(row.agents) ? (row.agents as string[]).slice() : []);
+  // Group agents (-DistributionLists), by object id. null on the row = not managed here (Teams keeps its own groups), so an untouched
+  // empty list is not saved and a queue imported before groups were managed never loses its live groups.
+  const groupsInit = Array.isArray(row.distribution_lists) ? (row.distribution_lists as string[]) : null;
+  const [groups, setGroups] = useState<string[]>(groupsInit?.slice() ?? []);
+  const [groupsTouched, setGroupsTouched] = useState(false);
   const [overflowAction, setOverflowAction] = useState(overflowInit?.action ?? '');
   const [overflowThreshold, setOverflowThreshold] = useState(
     overflowInit?.threshold != null ? String(overflowInit.threshold) : '',
@@ -150,6 +155,7 @@ export function CallQueueSettingsDialog({
         method: 'PATCH',
         body: JSON.stringify({
           agents,
+          ...(groupsInit !== null || groupsTouched ? { distribution_lists: chosenGroups } : {}),
           overflow,
           timeout,
           no_agent_action,
@@ -162,6 +168,15 @@ export function CallQueueSettingsDialog({
     onError: (e) => setErr(e instanceof ApiError ? e.message : 'Failed'),
   });
 
+  const chosenGroups = [...new Set(groups.map((g) => g.trim()).filter(Boolean))];
+  const badGroup = chosenGroups.find((g) => !GROUP_ID_RE.test(g));
+  const editGroups = (f: (g: string[]) => string[]) => {
+    setGroupsTouched(true);
+    setGroups(f);
+  };
+  const addGroup = () => editGroups((g) => [...g, '']);
+  const updateGroup = (i: number, v: string) => editGroups((g) => g.map((x, idx) => (idx === i ? v : x)));
+  const removeGroup = (i: number) => editGroups((g) => g.filter((_, idx) => idx !== i));
   const addAgent = () => setAgents((a) => [...a, '']);
   const updateAgent = (i: number, v: string) => setAgents((a) => a.map((x, idx) => (idx === i ? v : x)));
   const removeAgent = (i: number) => setAgents((a) => a.filter((_, idx) => idx !== i));
@@ -266,9 +281,29 @@ export function CallQueueSettingsDialog({
                 ))}
                 {agents.length === 0 && (
                   <Text size={200} className={ls.blockMt6Muted}>
-                    No agents yet.
+                    {chosenGroups.length ? 'No people added one by one - the groups below answer.' : 'No agents yet.'}
                   </Text>
                 )}
+              </div>
+
+              <div>
+                <div className={ls.flexItemsCenterJustifySpacebetween}>
+                  <Text weight="semibold">Agent groups</Text>
+                  <Button size="small" appearance="subtle" disabled={groups.length >= 50} onClick={addGroup}>
+                    Add group
+                  </Button>
+                </div>
+                {groups.map((g, i) => (
+                  <div key={i} className={ls.flexItemsCenterGap8Mt6}>
+                    <GroupAutocomplete tenantId={tenantId} value={g} onChange={(v) => updateGroup(i, v)} placeholder="Search groups by name or email" className={ls.minW220} />
+                    <Button size="small" appearance="subtle" icon={<DeleteRegular />} aria-label="Remove group" onClick={() => removeGroup(i)} />
+                  </div>
+                ))}
+                <Text size={200} className={ls.blockMt6Muted}>
+                  {groups.length === 0 && groupsInit === null && !groupsTouched
+                    ? 'Not managed here: any groups the queue has in Teams are left as they are. Add a group to manage them.'
+                    : 'Everyone in these groups answers: distribution lists, mail-enabled security groups or Microsoft 365 groups. Groups come from Discovery (Microsoft Graph).'}
+                </Text>
               </div>
 
               <div>
@@ -406,7 +441,17 @@ export function CallQueueSettingsDialog({
                 Cancel
               </Button>
             </DialogTrigger>
-            <Button appearance="primary" disabled={save.isPending} onClick={() => save.mutate()}>
+            <Button
+              appearance="primary"
+              disabled={save.isPending}
+              onClick={() => {
+                if (badGroup) {
+                  setErr(`"${badGroup}" is not a group from the list. Search for the group by name and choose it.`);
+                  return;
+                }
+                save.mutate();
+              }}
+            >
               {save.isPending ? 'Saving…' : 'Save'}
             </Button>
           </DialogActions>

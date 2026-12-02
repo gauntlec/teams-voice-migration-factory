@@ -14,6 +14,7 @@ import {
 import { api, ApiError } from '../api';
 import { type Choice } from './records';
 import { ResourceAccountCreateDialog } from './ResourceAccountCreateDialog';
+import { GroupAutocomplete } from './GroupAutocomplete';
 import { UpnAutocomplete } from './UpnAutocomplete';
 import { WizardShell, type WizardStep } from './WizardShell';
 
@@ -212,7 +213,7 @@ export function CallQueueWizard({
       const body = JSON.stringify({
         ...(editing ? {} : { site_id: siteId, kind: 'call_queue', ...(forVoiceApp ? { voice_app_id: forVoiceApp.id } : {}) }),
         name,
-        description: `Captured via the Call Queue wizard - ${answers.agents.length} agent(s), ${ROUTING_LABELS[answers.routingMethod]}`,
+        description: `Captured via the Call Queue wizard - ${answers.agents.length} agent(s)${groupCount ? `, ${groupCount} group(s)` : ''}, ${ROUTING_LABELS[answers.routingMethod]}`,
         wizard_answers: answers,
         wizard_version: 1,
         resource_account_id: resourceAccountId || null,
@@ -234,6 +235,16 @@ export function CallQueueWizard({
   });
 
   const setAgent = (i: number, v: string) => setAnswers((a) => ({ ...a, agents: a.agents.map((x, idx) => (idx === i ? v : x)) }));
+  // Group agents (-DistributionLists), by the group's object id - picked from Discovery's group list.
+  const agentGroups = answers.agentGroups ?? [];
+  const setGroups = (f: (g: string[]) => string[]) =>
+    setAnswers((a) => {
+      const next = f(a.agentGroups ?? []);
+      const rest = { ...a };
+      delete rest.agentGroups;
+      return next.length ? { ...rest, agentGroups: next } : rest;
+    });
+  const groupCount = agentGroups.filter((g) => g.trim()).length;
 
   const steps: WizardStep[] = [
     {
@@ -293,6 +304,24 @@ export function CallQueueWizard({
               onClick={() => setAnswers((a) => ({ ...a, agents: [...a.agents, ''] }))}
             >
               Add person
+            </Button>
+          </div>
+          <Text block>Or a group whose members answer: a distribution list, mail-enabled security group or Microsoft 365 group.</Text>
+          <div className={ls.gridGap6}>
+            {agentGroups.map((g, i) => (
+              <div key={i} className={ls.flexGap6}>
+                <GroupAutocomplete
+                  tenantId={tenantId}
+                  value={g}
+                  onChange={(v) => setGroups((gs) => gs.map((x, idx) => (idx === i ? v : x)))}
+                  placeholder="Search groups by name or email"
+                  className={ls.flex1}
+                />
+                <Button icon={<DeleteRegular />} appearance="subtle" aria-label="Remove group" onClick={() => setGroups((gs) => gs.filter((_, idx) => idx !== i))} />
+              </div>
+            ))}
+            <Button size="small" icon={<AddRegular />} disabled={agentGroups.length >= 50} onClick={() => setGroups((gs) => [...gs, ''])}>
+              Add group
             </Button>
           </div>
           <Field label="How should incoming calls be shared among them?">
@@ -407,7 +436,7 @@ export function CallQueueWizard({
       content: (
         <>
           <Text size={200} block>
-            {answers.agents.filter(Boolean).length} agent(s) · {ROUTING_LABELS[answers.routingMethod]}
+            {answers.agents.filter(Boolean).length} agent(s){groupCount ? ` and ${groupCount} group(s)` : ''} · {ROUTING_LABELS[answers.routingMethod]}
           </Text>
           <Text size={200} block>
             Too many calls waiting ({answers.overflowThreshold}+): {OVERFLOW_LABELS[answers.overflow.action]}{said(answers.overflow)}

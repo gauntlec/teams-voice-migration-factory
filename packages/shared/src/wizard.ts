@@ -198,6 +198,8 @@ export const callQueueWizardAnswersSchema = z
     languageId: str(20).min(1),
     /** Free-text names/emails - matched against this site's synced users by wizard-convert.ts; anything unmatched is surfaced as a warning at import time. */
     agents: z.array(str(200)).max(50),
+    /** Groups whose members answer (Set-CsCallQueue -DistributionLists): each group's Entra object id, picked from Discovery's group list. Left out = none. */
+    agentGroups: z.array(str(200)).max(50).optional(),
     routingMethod: z.enum(CALL_QUEUE_ROUTING_METHODS),
     presenceBasedRouting: z.boolean(),
     agentAlertTime: z.number().int().min(15).max(180),

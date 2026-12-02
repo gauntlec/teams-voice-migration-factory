@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { useQueries } from '@tanstack/react-query';
 import type { Paginated, TenantGroupSummary } from '@tvmf/shared';
 import { api } from '../api';
@@ -28,5 +29,8 @@ export function useGroupNames(tenantId: string | null | undefined, ids: string[]
     const name = results[i]?.data;
     if (name) names[id] = name;
   });
-  return names;
+  // The same object while the names are the same, so a caller can memoise on it (a call-flow diagram is laid out again when it changes).
+  const key = JSON.stringify(names);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => names, [key]);
 }

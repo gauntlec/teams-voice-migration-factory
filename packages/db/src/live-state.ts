@@ -11,6 +11,8 @@ import {
   CALL_QUEUE_TIMEOUT_ACTIONS,
   decodeCallQueueEnum,
   extractLiveCallTargetId,
+  liveCallQueueDirectAgentIds,
+  liveCallQueueGroupIds,
   liveCallQueueActionExtras,
   liveIdList,
   liveAutoAttendantToStructured,
@@ -300,17 +302,15 @@ export async function resolveLiveCallQueueState(scoped: Scoped, refs: LiveRowRef
   const found = await liveObjectsForRows(scoped, 'call_queue', refs);
   for (const [rowId, r] of found) {
     const d = r.data;
-    const agents = Array.isArray(d.Agents)
-      ? (d.Agents as Record<string, unknown>[])
-          .map((a) => (typeof a?.ObjectId === 'string' ? a.ObjectId : null))
-          .filter((v): v is string => !!v)
-      : [];
+    // the people added directly, not the members of its groups (liveCallQueueDirectAgentIds)
+    const agents = liveCallQueueDirectAgentIds(d);
     out.set(rowId, {
       identity: String(d.Identity ?? ''),
       routingMethod: decodeCallQueueEnum(d.RoutingMethod, CALL_QUEUE_ROUTING_METHODS),
       agentAlertTime: typeof d.AgentAlertTime === 'number' ? d.AgentAlertTime : undefined,
       presenceBasedRouting: typeof d.PresenceBasedRouting === 'boolean' ? d.PresenceBasedRouting : undefined,
       agentObjectIds: agents,
+      distributionListIds: liveCallQueueGroupIds(d),
       overflowAction: decodeCallQueueEnum(d.OverflowAction, CALL_QUEUE_OVERFLOW_ACTIONS),
       overflowThreshold: typeof d.OverflowThreshold === 'number' ? d.OverflowThreshold : undefined,
       overflowActionTarget: extractLiveCallTargetId(d.OverflowActionTarget),

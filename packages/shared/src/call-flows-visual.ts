@@ -33,6 +33,8 @@ export interface VisualGroup {
   id: string;
   name: string;
   people: string[];
+  /** Groups whose members answer too (a call queue's -DistributionLists), by object id. Not edited here, only carried through so a save keeps them. */
+  agentGroups?: string[];
   ringing: VisualRinging;
   /** seconds each person's phone rings before the next try (15-180) */
   ringSeconds: number;
@@ -135,6 +137,7 @@ export function groupToQueueAnswers(g: VisualGroup): CallQueueWizardAnswers {
   return {
     languageId: g.languageId,
     agents: [...g.people],
+    ...(g.agentGroups?.length ? { agentGroups: [...g.agentGroups] } : {}),
     routingMethod: RINGING_TO_ROUTING[g.ringing],
     presenceBasedRouting: g.presenceBased,
     agentAlertTime: g.ringSeconds,
@@ -253,6 +256,7 @@ export function queueAnswersToGroup(c: FlowCapture<CallQueueWizardAnswers>, reas
     id: c.flowId,
     name: c.name,
     people: [...a.agents],
+    ...(a.agentGroups?.length ? { agentGroups: [...a.agentGroups] } : {}),
     ringing: ringing ?? 'all',
     ringSeconds: a.agentAlertTime,
     maxWaitSeconds: a.timeoutThreshold,
@@ -435,6 +439,7 @@ export const visualGroupSchema = z
     id: need(64),
     name: need(200),
     people: z.array(need(200)).max(50),
+    agentGroups: z.array(need(200)).max(50).optional(),
     ringing: z.enum(['all', 'in_order', 'longest_idle', 'take_turns']),
     ringSeconds: z.number().int().min(15).max(180),
     maxWaitSeconds: z.number().int().min(0).max(2700),
@@ -527,7 +532,7 @@ function stepProblem(s: VisualOptionStep | VisualStep, where: string): string | 
     case 'group': {
       const name = s.name.trim();
       if (!name) return `${where}: give the group a name, for example "Sales".`;
-      if (!s.people.some((p) => p.trim())) return `${where}: add at least one person to the group "${name}".`;
+      if (!s.people.some((p) => p.trim()) && !s.agentGroups?.some((g) => g.trim())) return `${where}: add at least one person to the group "${name}".`;
       return endProblem(s.ifNoAnswer, `${name}, if nobody answers`) ?? endProblem(s.ifTooBusy, `${name}, if too many are waiting`) ?? endProblem(s.ifNobodyAvailable, `${name}, if nobody is available`);
     }
     case 'person':

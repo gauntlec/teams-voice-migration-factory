@@ -37,6 +37,8 @@ import {
   type AutoAttendantMenuOption,
   type AutoAttendantSchedule,
   liveCallQueueActionExtras,
+  liveCallQueueDirectAgentIds,
+  liveCallQueueGroupIds,
   type CallQueueActionSettings,
 } from './deployment';
 import { CALL_QUEUE_NO_AGENT_ACTIONS, CALL_QUEUE_OVERFLOW_ACTIONS, CALL_QUEUE_TIMEOUT_ACTIONS } from './domain';
@@ -62,7 +64,7 @@ export interface CallFlowNode {
   badge?: string;
   /** Extra lines under the label: a front door's resource account and number, a business-hours box's opening times. */
   details?: string[];
-  /** A call queue's agents (name or sign-in address), listed in one box drawn directly under the queue. */
+  /** A call queue's agents (name or sign-in address, and "Group: <name>" for a group agent), listed in one box drawn directly under the queue. */
   agents?: string[];
   /** Things the design should look at again (a long menu, a loop, a queue with its own number): drawn in the box, and listed on the PDF's cover. */
   warnings?: string[];
@@ -424,6 +426,8 @@ export interface DesignCallQueueInput {
   agentCount?: number;
   /** Agent UPNs - listed in one box under the queue (the queue offers its calls to them), not just counted in the sublabel. */
   agents?: string[];
+  /** Group agents (-DistributionLists), each as its name, or its object id when the name isn't known - listed with the agents as "Group: …". */
+  agentGroups?: string[];
   /** The queue's own resource accounts, with any number that rings it directly. */
   resourceAccounts?: CallFlowResourceAccount[];
 }
@@ -501,8 +505,11 @@ function designCqActionEdges(b: GraphBuilder, cq: DesignCallQueueInput): void {
  * What the queue's own box carries: its agents (drawn as one box under it - "28 agents" as a count isn't the same as seeing who they are), its
  * resource accounts and numbers, and a warning when a number rings the queue directly.
  */
+/** How a group agent is listed in a queue's agents box. */
+export const groupAgentLabel = (name: string) => `Group: ${name}`;
+
 function designCqAgents(b: GraphBuilder, cq: DesignCallQueueInput): void {
-  const agents = (cq.agents ?? []).filter((upn): upn is string => !!upn);
+  const agents = [...(cq.agents ?? []).filter((upn): upn is string => !!upn), ...(cq.agentGroups ?? []).filter((g): g is string => !!g?.trim()).map(groupAgentLabel)];
   const accounts = cq.resourceAccounts ?? [];
   const details = resourceAccountDetails(accounts);
   const numbered = accounts.some((ra) => !!ra.number);
@@ -715,6 +722,7 @@ export interface LiveVoiceApps {
   autoAttendants: LiveAutoAttendantInput[];
   callQueues: LiveCallQueueInput[];
   schedules: LiveScheduleInput[];
+  /** Names by lower-case object id: people (tenant_users.entra_id -> UPN), and any group agents a caller wants named. */
   usersByEntraId?: Map<string, string>;
   resourceAccountsByObjectId?: Map<string, CallFlowResourceAccount>;
 }
@@ -750,14 +758,17 @@ const CQ_PREFIX = { overflow: 'Overflow', timeout: 'Timeout', no_agent: 'NoAgent
 /** The call priority Teams uses when none is set (1 highest to 5 lowest). */
 const DEFAULT_CALL_PRIORITY = 3;
 
-/** The queue's agents, listed on the queue itself (drawn as one box under it). Get-CsCallQueue's Agents entries carry `.ObjectId`, the same tenant_users.entra_id key as every other live person reference. */
+/**
+ * The queue's agents, listed on the queue itself (drawn as one box under it). Get-CsCallQueue's Agents entries carry `.ObjectId`, the same
+ * tenant_users.entra_id key as every other live person reference. A queue with group agents lists each group ("Group: <name>", named
+ * through the same map when the caller put group names in it, else its object id) and the people added directly, not every member.
+ */
 function liveCqAgents(b: GraphBuilder, cq: LiveCallQueueInput, usersByEntraId?: Map<string, string>): void {
   const identity = typeof cq.data.Identity === 'string' ? cq.data.Identity : cq.name;
-  const raw = Array.isArray(cq.data.Agents) ? (cq.data.Agents as Record<string, unknown>[]) : [];
-  const agents = raw
-    .map((agent) => (typeof agent.ObjectId === 'string' ? agent.ObjectId : undefined))
-    .filter((id): id is string => !!id)
-    .map((objectId) => usersByEntraId?.get(objectId.toLowerCase()) ?? `User (${objectId.slice(0, 8)}…)`);
+  const agents = [
+    ...liveCallQueueDirectAgentIds(cq.data).map((objectId) => usersByEntraId?.get(objectId.toLowerCase()) ?? `User (${objectId.slice(0, 8)}…)`),
+    ...liveCallQueueGroupIds(cq.data).map((id) => groupAgentLabel(usersByEntraId?.get(id.toLowerCase()) ?? id)),
+  ];
   const numbered = liveHasPhoneNumber(cq.data);
   if (agents.length || numbered) b.ensureNode({ id: `cq:${identity}`, kind: 'call_queue', label: '(unresolved)', agents: agents.length ? agents : undefined, warnings: numbered ? [QUEUE_NUMBER_WARNING] : undefined });
 }
