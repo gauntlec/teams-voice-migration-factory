@@ -16,10 +16,11 @@ const useLocalStyles = makeStyles({
   flexColItemsFlexendGap4: { display: "flex", flexDirection: "column", alignItems: "flex-end", ...shorthands.gap('4px') },
   flexGap6: { display: "flex", ...shorthands.gap('6px') },
   flexGap4: { display: "flex", ...shorthands.gap('4px') },
-  mt2: { fontSize: '10px', opacity: 0.7, marginTop: '2px' },
+  // contain: a greeting (or a warning, below) wraps to the box's width rather than widening a box that has detail lines
+  mt2: { fontSize: '10px', opacity: 0.7, marginTop: '2px', contain: 'inline-size' },
   inlineblockMt4ColoredFilledPad1px7: { display: "inline-block", marginTop: '4px', fontSize: '9px', fontWeight: 600, letterSpacing: '0.3px', textTransform: "uppercase", color: "#166534", backgroundColor: "#DCFCE7", ...shorthands.border("1px", "solid", "#86EFAC"), ...shorthands.borderRadius("999px"), ...shorthands.padding("1px", "7px") },
   agentsTitle: { fontSize: '11px', fontWeight: 700, color: '#047857', marginBottom: '2px' },
-  warning: { marginTop: '6px', fontSize: '10px', lineHeight: '13px', textAlign: 'left', color: '#7C2D12', backgroundColor: '#FEF3C7', ...shorthands.border('1px', 'solid', '#F59E0B'), ...shorthands.borderRadius('4px'), ...shorthands.padding('3px', '6px') },
+  warning: { contain: 'inline-size', marginTop: '6px', fontSize: '10px', lineHeight: '13px', textAlign: 'left', color: '#7C2D12', backgroundColor: '#FEF3C7', ...shorthands.border('1px', 'solid', '#F59E0B'), ...shorthands.borderRadius('4px'), ...shorthands.padding('3px', '6px') },
   gridGap8: { display: "grid", ...shorthands.gap('8px') },
   w120H80: { width: '120px', height: '80px' },
   flexWrapItemsCenterGap14: { display: "flex", ...shorthands.gap('14px'), flexWrap: "wrap", alignItems: "center" },
@@ -45,6 +46,11 @@ const useLocalStyles = makeStyles({
 type Direction = 'LR' | 'TB';
 
 const NODE_WIDTH = 200;
+/**
+ * A box with detail lines (a resource account and its number, opening hours, holiday dates) grows to fit its longest line, up to this width,
+ * so "Resource account: …" and "Number: …" each stay on one line. Only past this does a line wrap. The layout and the PDF use measured sizes.
+ */
+const NODE_MAX_WIDTH = 420;
 /** Only until a box has been drawn and measured: the layout uses each box's real size (see FlowCanvas). */
 const NODE_HEIGHT = 52;
 /** The space between a call queue and the box of its agents under it. */
@@ -186,6 +192,8 @@ interface BoxData extends Record<string, unknown> {
   down?: boolean;
   /** The agents' box: the arrow from its queue arrives at the top. */
   top?: boolean;
+  /** The box has detail lines: as wide as its longest line (NODE_WIDTH to NODE_MAX_WIDTH) rather than fixed at NODE_WIDTH. */
+  wide?: boolean;
   /** Call Flows (preview) canvas: the box being edited, and whether a click opens its panel. */
   selected?: boolean;
   clickable?: boolean;
@@ -200,7 +208,7 @@ function FlowBox({ data }: NodeProps) {
   return (
     <div
       style={{
-        width: NODE_WIDTH,
+        ...(d.wide ? { width: 'max-content', minWidth: NODE_WIDTH, maxWidth: NODE_MAX_WIDTH } : { width: NODE_WIDTH }),
         boxSizing: 'border-box',
         background: d.bg,
         border: `2px solid ${d.border}`,
@@ -649,6 +657,7 @@ function buildElements(
       data: {
         bg: style.bg,
         border: style.border,
+        wide: !!n.details?.length,
         inPos,
         // In portrait the agents sit where a queue's other lines would leave from, so those leave from its side instead.
         outPos: hasAgents && direction === 'TB' ? Position.Right : outPos,
