@@ -228,6 +228,7 @@ describe('Call Queue exception targets (Set-CsCallQueue)', () => {
       agentObjectIds: [],
       timeoutAction: 'Disconnect',
       timeoutThreshold: 45,
+      languageId: 'en-GB',
       applicationInstanceIds: [],
     };
     expect(planCallQueueRow(row, people, new Map(), live)).toEqual([]);
@@ -427,9 +428,27 @@ describe('a call queue with a spoken message', () => {
     const [call] = planCallQueueRow(cq({ language_id: 'en-GB', overflow: { action: 'DisconnectWithBusy', threshold: 2, redirectPrompt: 'We are unable to take your call.' } }), new Map(), new Map());
     expect(call!.parameters).toMatchObject({ LanguageId: 'en-GB', OverflowDisconnectTextToSpeechPrompt: 'We are unable to take your call.' });
   });
-  it('leaves it out with no spoken message or shared voicemail', () => {
+  // A queue made without its language had none in Teams at all (2 Dec 2026): it is sent whenever the design has one.
+  it('sends its language with no spoken message or shared voicemail too', () => {
     const [call] = planCallQueueRow(cq({ language_id: 'en-GB', overflow: { action: 'DisconnectWithBusy', threshold: 2 } }), new Map(), new Map());
-    expect(call!.parameters.LanguageId).toBeUndefined();
+    expect(call!.parameters.LanguageId).toBe('en-GB');
+  });
+  it('leaves it out, and warns, when the design has none', () => {
+    const row = cq({ language_id: null, overflow: { action: 'DisconnectWithBusy', threshold: 2 } });
+    expect(planCallQueueRow(row, new Map(), new Map())[0]!.parameters.LanguageId).toBeUndefined();
+    const warnings = callQueueRowWarnings(row, new Map(), new Map());
+    expect(warnings.join(' ')).toMatch(/No language is set/);
+    expect(warnings.join(' ')).not.toMatch(/fail to deploy/);
+  });
+  it('sees a live queue with no language as a change, ignoring case', () => {
+    const base = { identity: 'cq-live', routingMethod: 'RoundRobin', agentAlertTime: 20, presenceBasedRouting: true, agentObjectIds: [], overflowAction: 'DisconnectWithBusy', overflowThreshold: 2, applicationInstanceIds: [] };
+    const row = cq({ language_id: 'en-GB', overflow: { action: 'DisconnectWithBusy', threshold: 2 } });
+    const [call] = planCallQueueRow(row, new Map(), new Map(), base);
+    expect(call!.differences).toEqual([{ setting: 'Language', design: 'en-GB', teams: 'Not set' }]);
+    expect(call!.parameters.LanguageId).toBe('en-GB');
+    expect(planCallQueueRow(row, new Map(), new Map(), { ...base, languageId: 'EN-gb' })).toEqual([]);
+    // a design with no language leaves the live one alone
+    expect(planCallQueueRow(cq({ language_id: null, overflow: { action: 'DisconnectWithBusy', threshold: 2 } }), new Map(), new Map(), { ...base, languageId: 'en-GB' })).toEqual([]);
   });
   it('warns when there is a spoken message but no language', () => {
     const warnings = callQueueRowWarnings(cq({ language_id: null, timeout: { action: 'Disconnect', threshold: 60, redirectPrompt: 'Goodbye.' } }), new Map(), new Map());
@@ -686,5 +705,32 @@ describe('voice commands on menu options (New-CsAutoAttendantMenuOption -VoiceRe
     };
     expect(labels(true)).toContain('Press 1 or say "SALES"');
     expect(labels(false)).toContain('Press 1');
+  });
+});
+
+// 2 Dec 2026: an outside number typed without its '+' deployed as tel:<digits>, which Teams may not reach.
+describe("an outside number without its '+'", () => {
+  it('is warned about on the operator and on a menu target', () => {
+    const row = aaRow({
+      operator: { kind: 'external', number: '15555550100' },
+      default_call_flow: flow([{ dtmf: 'Tone1', action: 'TransferCallToTarget', target: { kind: 'external', number: '1 555 555 0101' } }]),
+    });
+    const warnings = autoAttendantRowWarnings(row, new Map(), new Map(), users).join(' ');
+    expect(warnings).toMatch(/Operator forwards to an outside number, but "15555550100" is not in international format/);
+    expect(warnings).toMatch(/Business hours DTMF Tone1 forwards to an outside number/);
+    expect(autoAttendantRowWarnings(aaRow({ operator: { kind: 'external', number: '+1 555 555 0100' } }), new Map(), new Map(), users).join(' ')).not.toMatch(/international format/);
+  });
+
+  it('does not keep the auto attendant out of a live deployment', () => {
+    expect(autoAttendantDeployBlockers(aaRow({ operator: { kind: 'external', number: '15555550100' } }), new Map(), users)).toEqual([]);
+  });
+
+  it('is sent without its punctuation, and warned about on a call queue forward', () => {
+    const row = { id: 'q1', name: 'Sales', routing_method: 'RoundRobin', agent_alert_time: 20, presence_based_routing: true, agents: [], overflow: { action: 'Forward', threshold: 10, target: '1 (555) 555-0100' }, timeout: null, no_agent_action: null, no_agent_apply_to: null, language_id: 'en-GB', resource_accounts: [], authorized_users: null, hide_authorized_users: null, voicemail_triage_template_id: null } as unknown as BuildCallQueueRow;
+    expect(planCallQueueRow(row, new Map(), new Map())[0]!.parameters.OverflowActionTarget).toBe('tel:15555550100');
+    expect(callQueueRowWarnings(row, new Map(), new Map()).join(' ')).toMatch(/Overflow forwards to an outside number, but "1 \(555\) 555-0100" is not in international format/);
+    const good = { ...row, overflow: { action: 'Forward', threshold: 10, target: '+1 (555) 555-0100' } } as BuildCallQueueRow;
+    expect(planCallQueueRow(good, new Map(), new Map())[0]!.parameters.OverflowActionTarget).toBe('tel:+15555550100');
+    expect(callQueueRowWarnings(good, new Map(), new Map()).join(' ')).not.toMatch(/international format/);
   });
 });

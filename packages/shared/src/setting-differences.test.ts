@@ -173,6 +173,21 @@ describe('what differs on an auto attendant', () => {
     expect(diffs(row(), same)).toEqual([]);
   });
 
+  // 2 Dec 2026: "operator (design 15555550100, live tel:15555550100)" and "voice (design none, live Female)" on an unchanged AA.
+  it('compares an outside number as the TEL URI Teams keeps', () => {
+    const operator = { kind: 'external' as const, number: '+1 (555) 555-0100' };
+    expect(diffs(row({ operator }), same, { operator: { kind: 'external', number: 'tel:+15555550100' } })).toEqual([]);
+    const menu = flowWith({ options: [{ dtmf: 'Tone1', action: 'TransferCallToTarget', target: { kind: 'external', number: '+15555550100' } }] });
+    const liveMenu = flowWith({ options: [{ dtmf: 'Tone1', action: 'TransferCallToTarget', target: { kind: 'external', number: 'tel:+15555550100' } }] });
+    expect(diffs(row({ default_call_flow: menu }), liveMenu)).toEqual([]);
+    expect(diffs(row({ operator }), same, { operator: { kind: 'external', number: 'tel:+15555550199' } }).map((d) => d.setting)).toEqual(['Operator']);
+  });
+
+  it('leaves the voice alone when the design has none', () => {
+    expect(diffs(row(), same, { voiceId: 'Female' })).toEqual([]);
+    expect(diffs(row({ voice_id: 'Male' }), same, { voiceId: 'Female' })).toEqual([{ setting: 'Voice', design: 'Male', teams: 'Female' }]);
+  });
+
   it('names only the part of the call flow that differs, not the whole flow', () => {
     expect(diffs(row(), { ...same, greetings: [{ type: 'Text', text: 'Hello.' }] })).toEqual([{ setting: 'Business hours: greeting', design: 'Welcome.', teams: 'Hello.' }]);
     expect(diffs(row(), { ...same, menu: { ...same.menu, prompts: [{ type: 'Text', text: 'Press 2.' }] } })).toEqual([{ setting: 'Business hours: menu prompt', design: 'Press 1.', teams: 'Press 2.' }]);

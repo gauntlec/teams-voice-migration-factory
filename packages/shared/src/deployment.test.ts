@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   decodeCallQueueEnum,
+  externalNumberProblem,
   normalizePstnTarget,
   planCallQueueRow,
   planIdentityRow,
@@ -34,6 +35,34 @@ describe('normalizePstnTarget', () => {
 
   it('trims whitespace before deciding', () => {
     expect(normalizePstnTarget('  +441234567890  ')).toBe('tel:+441234567890');
+  });
+
+  it('removes spaces, brackets, dots and dashes a typed number carries', () => {
+    expect(normalizePstnTarget('+1 (555) 555-0100')).toBe('tel:+15555550100');
+    expect(normalizePstnTarget('tel:+1.555.555.0100')).toBe('tel:+15555550100');
+  });
+
+  it('never guesses a missing +', () => {
+    expect(normalizePstnTarget('15555550100')).toBe('tel:15555550100');
+  });
+});
+
+describe('externalNumberProblem', () => {
+  it('accepts an international number, typed with or without punctuation or tel:', () => {
+    expect(externalNumberProblem('+15555550100')).toBeNull();
+    expect(externalNumberProblem('+1 (555) 555-0100')).toBeNull();
+    expect(externalNumberProblem('tel:+15555550100')).toBeNull();
+  });
+
+  it("flags a number with no '+'", () => {
+    expect(externalNumberProblem('15555550100')).toMatch(/not in international format/);
+    expect(externalNumberProblem('tel:15555550100')).toMatch(/not in international format/);
+  });
+
+  it('says nothing for an empty value or a GUID', () => {
+    expect(externalNumberProblem('')).toBeNull();
+    expect(externalNumberProblem(undefined)).toBeNull();
+    expect(externalNumberProblem('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')).toBeNull();
   });
 });
 
