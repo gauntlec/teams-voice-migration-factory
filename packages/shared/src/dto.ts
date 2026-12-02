@@ -1117,6 +1117,14 @@ export const tenantResourceAccountsImportSchema = z
 export type TenantResourceAccountsImportInput = z.infer<typeof tenantResourceAccountsImportSchema>;
 
 /**
+ * Query for the resource accounts that can be brought in. With `siteId` (Design & Build's "Link discovered resource account"),
+ * an account already in Site Data on that site is still offered while no Design & Build row there is made from it, so one
+ * deleted in Design & Build can be linked again. Without it, every account already in Site Data is left out.
+ */
+export const tenantResourceAccountsPreviewQuerySchema = z.object({ siteId: z.guid().optional() });
+export type TenantResourceAccountsPreviewQuery = z.infer<typeof tenantResourceAccountsPreviewQuerySchema>;
+
+/**
  * Add selected discovered objects to a site, in Site Data and (optionally) Design & Build. Each item names the exact
  * object - a tenant_users id for a user or common area phone account, a tenant_objects id for resource accounts, auto attendants
  * and call queues - never a display name, which can repeat.

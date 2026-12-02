@@ -677,3 +677,37 @@ describe('Link discovered resource account, after the UPN was changed in Design 
     expect(await c.s.selectFrom('discovery_resource_accounts').select('id').where('site_id', '=', site).execute()).toHaveLength(1);
   });
 });
+
+describe('Link discovered resource account, after its Design & Build row was deleted', () => {
+  // Bug report "Deleted Resource Account": deleting it in Design & Build leaves its Site Data row, which used to hide it from the
+  // link dialog for good.
+  it('is offered again on its own site only, and links again', async () => {
+    const site = (await seedSite(c.s, { sitecode: 'RLK01' })).id;
+    const other = (await seedSite(c.s, { sitecode: 'RLK02' })).id;
+    const live = await object('resource_account', 'ra-guid-relink', 'Relink Reception', { UserPrincipalName: 'relink.reception@contoso.test', ApplicationId: AA_APP });
+    const offered = async (siteId?: string) => (await discovery.importResourceAccountsPreview(c.t, siteId)).candidates.find((x) => x.id === live);
+
+    expect(await offered(site)).toMatchObject({ inSiteData: false });
+    await build.importAndLinkResourceAccount(c.t, engineer, live, site, true);
+    const first = await c.s.selectFrom('build_resource_accounts').select('id').where('site_id', '=', site).executeTakeFirstOrThrow();
+    // in Design & Build: offered nowhere
+    expect(await offered(site)).toBeUndefined();
+    expect(await offered(other)).toBeUndefined();
+    expect(await offered()).toBeUndefined();
+
+    await build.deleteResourceAccount(c.t, engineer, first.id);
+    expect(await c.s.selectFrom('discovery_resource_accounts').select('site_id').where('tenant_object_id', '=', live).execute()).toEqual([{ site_id: site }]);
+    // offered again on its own site; not on another, and Site Data's own import still leaves it out
+    expect(await offered(site)).toMatchObject({ inSiteData: true });
+    expect(await offered(other)).toBeUndefined();
+    expect(await offered()).toBeUndefined();
+
+    await build.importAndLinkResourceAccount(c.t, engineer, live, site, true);
+    const rows = await c.s.selectFrom('build_resource_accounts').select(['id', 'upn', 'application_id']).where('site_id', '=', site).execute();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ upn: 'relink.reception@contoso.test', application_id: AA_APP });
+    expect(rows[0]!.id).not.toBe(first.id);
+    expect(await c.s.selectFrom('discovery_resource_accounts').select('id').where('tenant_object_id', '=', live).execute()).toHaveLength(1);
+    expect(await offered(site)).toBeUndefined();
+  });
+});

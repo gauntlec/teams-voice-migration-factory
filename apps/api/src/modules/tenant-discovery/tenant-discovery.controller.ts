@@ -7,6 +7,7 @@ import {
   tenantGroupsQuerySchema,
   tenantObjectsQuerySchema,
   tenantResourceAccountsImportSchema,
+  tenantResourceAccountsPreviewQuerySchema,
   tenantUserLookupSchema,
   tenantUserCompareSchema,
   type TenantUserCompareQuery,
@@ -16,6 +17,7 @@ import {
   type TenantGroupsQuery,
   type TenantObjectsQuery,
   type TenantResourceAccountsImportInput,
+  type TenantResourceAccountsPreviewQuery,
   type TenantUserLookupQuery,
   type TenantUsersImportInput,
 } from '@tvmf/shared';
@@ -261,8 +263,11 @@ export class TenantDiscoveryController {
 
   @Get('import-resource-accounts/preview')
   @RequirePermission('tenantdiscovery:read', 'discovery:write')
-  importResourceAccountsPreview(@TenantCtx() t: TenantContext) {
-    return this.svc.importResourceAccountsPreview(t);
+  importResourceAccountsPreview(
+    @TenantCtx() t: TenantContext,
+    @Query(new ZodBody(tenantResourceAccountsPreviewQuerySchema)) q: TenantResourceAccountsPreviewQuery,
+  ) {
+    return this.svc.importResourceAccountsPreview(t, q.siteId);
   }
 
   @Post('import-resource-accounts')

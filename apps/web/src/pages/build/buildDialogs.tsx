@@ -19,12 +19,15 @@ export function EmbeddedShell({ children }: { title: string; subtitle?: string; 
 
 /**
  * "Link discovered resource account" - pulls one specific live resource
- * account (not yet in Site Data at all) straight into this site,
- * without the engineer having to visit Site Data first. Candidates
- * come from the same tenant-wide preview Site Data's own Resource
- * accounts import uses (TenantDiscoveryService.importResourceAccountsPreview) -
- * ones whose auto-suggested site matches this workspace sort first, since
- * the live object may not carry this site's own naming convention at all.
+ * account straight into this site, without the engineer having to visit
+ * Site Data first. Candidates come from the same tenant-wide preview Site
+ * Data's own Resource accounts import uses
+ * (TenantDiscoveryService.importResourceAccountsPreview), asked with this
+ * site's id: besides the accounts not in Site Data at all, it offers ones
+ * already in Site Data on this site that have no Design & Build row here
+ * (one deleted in Design & Build keeps its Site Data row, and can be linked
+ * again). Ones whose auto-suggested site matches this workspace sort first,
+ * since the live object may not carry this site's own naming convention at all.
  */
 export function LinkDiscoveredResourceAccountDialog({
   tid,
@@ -41,15 +44,17 @@ export function LinkDiscoveredResourceAccountDialog({
   const [objectId, setObjectId] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const preview = useQuery({
-    queryKey: ['tdisc', 'import-resource-accounts-preview', tid],
+    queryKey: ['tdisc', 'import-resource-accounts-preview', tid, siteId],
     queryFn: () =>
-      api<{ candidates: { id: string; name: string | null; kind: string | null; phone: string | null; suggestedSiteId: string | null }[] }>(
-        `/t/${tid}/tenant-discovery/import-resource-accounts/preview`,
-      ),
+      api<{
+        candidates: { id: string; name: string | null; kind: string | null; phone: string | null; suggestedSiteId: string | null; inSiteData?: boolean }[];
+      }>(`/t/${tid}/tenant-discovery/import-resource-accounts/preview?siteId=${encodeURIComponent(siteId)}`),
   });
+  // already in this site's Site Data first (most likely what is being looked for), then suggested for this site
   const candidates = useMemo(() => {
     const items = preview.data?.candidates ?? [];
-    return [...items].sort((a, b) => Number(b.suggestedSiteId === siteId) - Number(a.suggestedSiteId === siteId));
+    const rank = (c: (typeof items)[number]) => (c.inSiteData ? 2 : 0) + (c.suggestedSiteId === siteId ? 1 : 0);
+    return [...items].sort((a, b) => rank(b) - rank(a));
   }, [preview.data, siteId]);
   const link = useMutation({
     mutationFn: () =>
@@ -70,15 +75,20 @@ export function LinkDiscoveredResourceAccountDialog({
           <DialogContent>
             <div className={ls.gridGap12}>
               <Text size={200}>
-                Pulls one live resource account that isn't in Site Data yet straight into this
-                site - creates its Site Data row and populates it here in one step.
+                Pulls one live resource account into this site in one step: its Site Data row is
+                made if it hasn't one yet, then its Design &amp; Build row here. Accounts already in
+                this site's Site Data without a Design &amp; Build row (for example one deleted here)
+                are listed too.
               </Text>
               {preview.isLoading ? (
                 <Spinner size="tiny" />
               ) : preview.isError ? (
                 <LoadError message={(preview.error as Error).message} />
               ) : candidates.length === 0 ? (
-                <Text size={200}>Every discovered resource account is already captured.</Text>
+                <Text size={200}>
+                  Nothing to link: every discovered resource account is already in Design &amp; Build,
+                  or in Site Data for another site.
+                </Text>
               ) : (
                 <Field label="Resource account">
                   <Dropdown
@@ -91,7 +101,7 @@ export function LinkDiscoveredResourceAccountDialog({
                       <Option key={c.id} value={c.id} text={c.name ?? c.id}>
                         {c.name ?? '(unnamed)'}
                         {c.phone ? ` · ${c.phone}` : ''}
-                        {c.suggestedSiteId === siteId ? ' · suggested for this site' : ''}
+                        {c.inSiteData ? ' · in Site Data for this site' : c.suggestedSiteId === siteId ? ' · suggested for this site' : ''}
                       </Option>
                     ))}
                   </Dropdown>
