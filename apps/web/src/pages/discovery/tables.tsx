@@ -4,13 +4,14 @@ import { Badge, Button, Card, Checkbox, DialogActions, DialogBody, DialogContent
 import { Dialog } from '../../components/AppDialog';
 import { EyeRegular } from '@fluentui/react-icons';
 import { Link as RouterLink } from 'react-router';
-import { buildAutoAttendantFlowGraphFromLive, buildCallQueueFlowGraphFromLive, isCommonAreaPhone, TENANT_OBJECT_TYPE_LABELS, TENANT_POLICY_TYPE_LABELS, TENANT_POLICY_TYPES, type Paginated, type TenantEndpoint, type TenantObject, type TenantObjectType, type TenantPolicySummary, type TenantPolicyType, type TenantUserSummary, type TenantGroupSummary } from '@tvmf/shared';
+import { buildAutoAttendantFlowGraphFromLive, buildCallQueueFlowGraphFromLive, isCommonAreaPhone, liveCallQueueGroupIds, TENANT_OBJECT_TYPE_LABELS, TENANT_POLICY_TYPE_LABELS, TENANT_POLICY_TYPES, type Paginated, type TenantEndpoint, type TenantObject, type TenantObjectType, type TenantPolicySummary, type TenantPolicyType, type TenantUserSummary, type TenantGroupSummary } from '@tvmf/shared';
 import { api, ApiError } from '../../api';
 import { useAuth } from '../../auth';
 import { CallFlowDiagram } from '../../components/CallFlowDiagram';
 import { DataTable } from '../../components/DataTable';
 import { LoadError } from '../../components/records';
 import { useDebounced } from '../../hooks/useDebounced';
+import { useGroupNames } from '../../hooks/useGroupNames';
 import { useStyles, fmt, Pager, JsonDialog, str, fetchAllPages } from './discoveryShared';
 import { HistoryButton } from './history';
 import { AddToSiteDialog, useRowSelection, type AddItem } from './addToSite';
@@ -64,9 +65,11 @@ function LiveCallFlowDialog({ base, type, row, onClose }: { base: string; type: 
   // Get-CsAutoAttendant/Get-CsCallQueue's own CallTarget/Agent ObjectId
   // fields are tenant_users.entra_id, not object_id - matching on the wrong
   // column silently resolved nothing.
+  // A queue's group agents are named from Discovery's group list, through the same map (an attendant's queues show their ids).
+  const groupNames = useGroupNames(base.match(/^\/t\/([^/]+)/)?.[1], type === 'call_queue' ? liveCallQueueGroupIds(row.data) : []);
   const usersByEntraId = useMemo(
-    () => new Map((usersQ.data?.items ?? []).filter((u) => u.entra_id).map((u) => [u.entra_id!.toLowerCase(), u.upn])),
-    [usersQ.data],
+    () => new Map([...(usersQ.data?.items ?? []).filter((u) => u.entra_id).map((u) => [u.entra_id!.toLowerCase(), u.upn] as [string, string]), ...Object.entries(groupNames)]),
+    [usersQ.data, groupNames],
   );
 
   const resourceAccountsByObjectId = useMemo(

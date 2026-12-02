@@ -1,6 +1,6 @@
 import type { LiveAutoAttendantStructured } from './aa-live-parse';
 import type { AutoAttendantCallableEntity, AutoAttendantCallFlow } from './deployment';
-import { decodeCallQueueEnum } from './deployment';
+import { decodeCallQueueEnum, liveCallQueueDirectAgentIds, liveCallQueueGroupIds } from './deployment';
 import { CALL_QUEUE_NO_AGENT_ACTIONS, CALL_QUEUE_NO_AGENT_APPLY_TO, CALL_QUEUE_OVERFLOW_ACTIONS, CALL_QUEUE_ROUTING_METHODS, CALL_QUEUE_TIMEOUT_ACTIONS } from './domain';
 import {
   autoAttendantWizardAnswersSchema,
@@ -150,12 +150,13 @@ const clamp = (n: unknown, lo: number, hi: number, fallback: number) => (typeof 
 export function callQueueToWizard(data: Record<string, unknown>, ctx: VoiceAppWizardContext = {}): { answers: CallQueueWizardAnswers | null; notes: string[] } {
   const notes: string[] = [];
   const agents: string[] = [];
-  for (const a of Array.isArray(data.Agents) ? (data.Agents as Record<string, unknown>[]) : []) {
-    const id = typeof a?.ObjectId === 'string' ? a.ObjectId : undefined;
-    const upn = id ? ctx.personOf?.(id) : undefined;
+  // the people added directly; a group's members come with the group, below
+  for (const id of liveCallQueueDirectAgentIds(data)) {
+    const upn = ctx.personOf?.(id);
     if (upn) agents.push(upn);
-    else if (id) notes.push(`An agent (${id}) is not in the synced users, so was left out.`);
+    else notes.push(`An agent (${id}) is not in the synced users, so was left out.`);
   }
+  const agentGroups = liveCallQueueGroupIds(data).slice(0, 50);
   const pick = <T extends readonly string[]>(values: T, raw: unknown, fallback: T[number]): T[number] => {
     const v = decodeCallQueueEnum(raw, values);
     return v && (values as readonly string[]).includes(v) ? v : fallback;
@@ -178,6 +179,7 @@ export function callQueueToWizard(data: Record<string, unknown>, ctx: VoiceAppWi
   const answers = {
     languageId: typeof data.LanguageId === 'string' && data.LanguageId ? data.LanguageId : 'en-US',
     agents,
+    ...(agentGroups.length ? { agentGroups } : {}),
     routingMethod: pick(CALL_QUEUE_ROUTING_METHODS, data.RoutingMethod, 'Attendant'),
     presenceBasedRouting: typeof data.PresenceBasedRouting === 'boolean' ? data.PresenceBasedRouting : true,
     agentAlertTime: clamp(data.AgentAlertTime, 15, 180, 30),
@@ -235,6 +237,7 @@ export interface BuildCallQueueForWizard {
   presence_based_routing?: boolean | null;
   agent_alert_time?: number | null;
   agents?: unknown;
+  distribution_lists?: unknown;
   overflow?: unknown;
   timeout?: unknown;
   no_agent_action?: unknown;
@@ -263,9 +266,11 @@ export function buildCallQueueToWizard(row: BuildCallQueueForWizard, ctx: VoiceA
   const threshold = (raw: unknown, hi: number, fallback: number) => clamp((raw as { threshold?: unknown } | null)?.threshold, 0, hi, fallback);
   const agents = (Array.isArray(row.agents) ? row.agents : []).filter((a): a is string => typeof a === 'string' && !!a.trim()).slice(0, 50);
   if (Array.isArray(row.agents) && row.agents.length > 50) notes.push('Only the first 50 agents were carried over.');
+  const agentGroups = (Array.isArray(row.distribution_lists) ? row.distribution_lists : []).filter((g): g is string => typeof g === 'string' && !!g.trim()).slice(0, 50);
   const answers = {
     languageId: row.language_id || 'en-US',
     agents,
+    ...(agentGroups.length ? { agentGroups } : {}),
     routingMethod: pick(CALL_QUEUE_ROUTING_METHODS, row.routing_method, 'Attendant'),
     presenceBasedRouting: row.presence_based_routing ?? true,
     agentAlertTime: clamp(row.agent_alert_time, 15, 180, 30),

@@ -963,6 +963,11 @@ export interface BuildCallQueueRow {
   presence_based_routing: boolean;
   /** agent UPNs - resolved to Entra object GUIDs via agentObjectIds before planning, see planCallQueueRow. */
   agents: string[];
+  /**
+   * Group agents (-DistributionLists): Entra object ids of distribution lists, mail-enabled security groups or Microsoft 365 groups,
+   * sent as they are. null/undefined = not managed (Teams keeps its own groups); [] = none (any live ones are removed).
+   */
+  distribution_lists?: string[] | null;
   overflow: CallQueueActionSettings | null;
   timeout: CallQueueActionSettings | null;
   /** Zero-agents-opted-in action - same shape as overflow/timeout, Set-CsCallQueue -NoAgentAction/-NoAgentActionTarget. */
@@ -990,7 +995,10 @@ export interface CallQueueLiveState {
   routingMethod?: string;
   agentAlertTime?: number;
   presenceBasedRouting?: boolean;
+  /** The people added to the queue directly (liveCallQueueDirectAgentIds) - not the members of its groups. */
   agentObjectIds?: string[];
+  /** Group agents: the -DistributionLists object ids (liveCallQueueGroupIds). */
+  distributionListIds?: string[];
   overflowAction?: string;
   overflowThreshold?: number;
   /** Unwrapped via extractLiveCallTargetId - a raw GUID or 'tel:' number, directly comparable to resolveActionTarget's own output. */
@@ -1033,6 +1041,49 @@ export interface CallQueueLiveState {
 export function extractLiveCallTargetId(raw: unknown): string | undefined {
   const o = raw as Record<string, unknown> | null;
   return o && typeof o.Id === 'string' ? o.Id : undefined;
+}
+
+/** A list of object ids as Get-CsCallQueue writes it: plain GUID strings, or objects carrying Id / ObjectId. */
+function liveObjectIdList(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  return v
+    .map((x) => {
+      if (typeof x === 'string') return x;
+      const o = x as { Id?: unknown; ObjectId?: unknown } | null;
+      return typeof o?.Id === 'string' ? o.Id : typeof o?.ObjectId === 'string' ? o.ObjectId : null;
+    })
+    .filter((x): x is string => !!x);
+}
+
+/** A live queue's group agents: the object ids in Get-CsCallQueue's DistributionLists (distribution lists, security or Microsoft 365 groups). */
+export function liveCallQueueGroupIds(data: Record<string, unknown>): string[] {
+  return liveObjectIdList(data.DistributionLists);
+}
+
+/**
+ * The people added to a live queue one by one (-Users). Get-CsCallQueue's Agents is everyone who can answer, the members Teams expanded
+ * from its groups included, so for a queue with groups that list would make each group member look like a person added directly (and
+ * a deployment would add them all as people). When the queue has groups and Users is there, Users is used; otherwise Agents, as before.
+ */
+export function liveCallQueueDirectAgentIds(data: Record<string, unknown>): string[] {
+  if (liveCallQueueGroupIds(data).length && Array.isArray(data.Users)) return liveObjectIdList(data.Users);
+  return Array.isArray(data.Agents)
+    ? (data.Agents as Record<string, unknown>[]).map((a) => (typeof a?.ObjectId === 'string' ? a.ObjectId : null)).filter((v): v is string => !!v)
+    : [];
+}
+
+/** The group ids a queue's design manages: trimmed, no blanks or repeats (case-insensitive); null when not managed. */
+export function designedGroupIds(groups: string[] | null | undefined): string[] | null {
+  if (groups == null) return null;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const g of groups) {
+    const id = typeof g === 'string' ? g.trim() : '';
+    if (!id || seen.has(id.toLowerCase())) continue;
+    seen.add(id.toLowerCase());
+    out.push(id);
+  }
+  return out;
 }
 
 /**
@@ -1136,16 +1187,29 @@ function callQueueNeedsLanguage(row: Pick<BuildCallQueueRow, 'overflow' | 'timeo
 }
 
 export function callQueueRowWarnings(
-  row: Pick<BuildCallQueueRow, 'agents' | 'resource_accounts' | 'overflow' | 'timeout' | 'no_agent_action' | 'language_id' | 'authorized_users' | 'hide_authorized_users'>,
+  row: Pick<BuildCallQueueRow, 'agents' | 'distribution_lists' | 'resource_accounts' | 'overflow' | 'timeout' | 'no_agent_action' | 'language_id' | 'authorized_users' | 'hide_authorized_users'>,
   agentObjectIds: Map<string, string>,
   raObjectIds: Map<string, string>,
+  /**
+   * The customer's known group ids (tenant_groups.object_id, lower-case), when Discovery has a group list (Microsoft Graph connected).
+   * Undefined = no group list to check against, so groups aren't questioned.
+   */
+  knownGroupIds?: Set<string>,
 ): string[] {
   const warnings: string[] = [];
+  // Only people: group agents are object ids, sent as they are.
   const unresolvedAgents = row.agents.filter((upn) => !agentObjectIds.has(upn.toLowerCase()));
   if (unresolvedAgents.length) {
     warnings.push(
       `${unresolvedAgents.length} agent UPN(s) not found in the tenant's synced users, so they'll be skipped: ${unresolvedAgents.join(', ')}`,
     );
+  }
+  const groups = designedGroupIds(row.distribution_lists) ?? [];
+  const notIds = groups.filter((g) => !GUID_RE.test(g));
+  if (notIds.length) warnings.push(`${notIds.length} agent group(s) are not group object ids, so Teams will refuse them: ${notIds.join(', ')}. Choose each group from the list.`);
+  if (knownGroupIds) {
+    const unknown = groups.filter((g) => GUID_RE.test(g) && !knownGroupIds.has(g.toLowerCase()));
+    if (unknown.length) warnings.push(`${unknown.length} agent group(s) are not in the customer's group list from Discovery (removed, or newer than the last sync): ${unknown.join(', ')}. Teams will refuse a group that does not exist.`);
   }
   const unresolvedRas = row.resource_accounts.filter((id) => !raObjectIds.has(id));
   if (unresolvedRas.length) {
@@ -1200,7 +1264,8 @@ export function callQueueRowWarnings(
  * number (New-CsOnlineApplicationInstanceAssociation). Only the Call Queue
  * subset of Set-CsCallQueue's full parameter surface is implemented here -
  * see the Phase B plan for the full list of what's deliberately left out
- * (ConferenceMode, DistributionLists, compliance recording, etc).
+ * (ConferenceMode, compliance recording, Teams channels, etc). Group agents
+ * (-DistributionLists) are sent when the design manages them.
  */
 /**
  * Links the resource accounts to a call queue or auto attendant created earlier in the same run. New-CsOnlineApplicationInstanceAssociation
@@ -1237,6 +1302,13 @@ export function planCallQueueRow(
   const users = row.agents
     .map((upn) => agentObjectIds.get(upn.toLowerCase()))
     .filter((id): id is string => !!id);
+  // Group agents are object ids already (only well-formed ones are sent - callQueueRowWarnings names the rest). A managed empty list
+  // removes the live queue's groups (an explicit @(), as an empty array is otherwise left out); a design that doesn't manage groups
+  // leaves Teams' alone.
+  const designedGroups = designedGroupIds(row.distribution_lists);
+  const groups = designedGroups?.filter((g) => GUID_RE.test(g)) ?? null;
+  const liveGroups = live?.distributionListIds ?? [];
+  const distributionLists = groups == null ? undefined : groups.length ? groups : liveGroups.length ? PS_EMPTY_ARRAY : undefined;
 
   // A Forward/Voicemail target picked via the Design & Build editor's
   // UpnAutocomplete is stored as the person's plain UPN, not their Entra
@@ -1253,6 +1325,7 @@ export function planCallQueueRow(
     AgentAlertTime: row.agent_alert_time,
     PresenceBasedRouting: row.presence_based_routing,
     Users: users,
+    ...(distributionLists !== undefined ? { DistributionLists: distributionLists } : {}),
     // Sent whenever the design has one: a queue made without it has no language in Teams, so a prompt or shared voicemail added later
     // fails, and the queue's own announcements use the tenant default.
     ...(row.language_id ? { LanguageId: row.language_id } : {}),
@@ -1317,6 +1390,7 @@ export function planCallQueueRow(
     differs(!!row.voicemail_triage_template_id && row.voicemail_triage_template_id.toLowerCase() !== (live.voicemailTriageTemplateId ?? '').toLowerCase(), 'Voicemail triage template', row.voicemail_triage_template_id, live.voicemailTriageTemplateId);
     differs(!!row.language_id && row.language_id.toLowerCase() !== (live.languageId ?? '').toLowerCase(), 'Language', row.language_id, live.languageId);
     if (JSON.stringify(sortedUsers) !== JSON.stringify(sortedLive)) differences.push({ setting: 'Agents', design: named(users), teams: named(live.agentObjectIds) });
+    if (groups != null && !sameIds(groups, liveGroups)) differences.push({ setting: 'Agent groups', design: shownList(groups), teams: shownList(liveGroups) });
     if (differences.length) {
       calls.push({
         cmdlet: 'Set-CsCallQueue',

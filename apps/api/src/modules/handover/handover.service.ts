@@ -1376,7 +1376,7 @@ export class HandoverService {
       s.selectFrom('build_caps').select(['id', 'site_id', 'upn', 'number_type', 'revoke_ev', 'discovery_cap_id']).where('site_id', 'in', siteIds).where('hidden', '=', false).orderBy('upn').execute(),
       s.selectFrom('build_resource_accounts').select(['id', 'site_id', 'upn', 'display_name', 'kind', 'application_id']).where('site_id', 'in', siteIds).orderBy('display_name').execute(),
       s.selectFrom('build_auto_attendants').select(['name', 'site_id', 'language_id', 'language', 'time_zone_id', 'timezone', 'resource_accounts']).where('site_id', 'in', siteIds).orderBy('name').execute(),
-      s.selectFrom('build_call_queues').select(['name', 'site_id', 'routing_method', 'agent_alert_time', 'agents', 'overflow', 'timeout', 'no_agent_action']).where('site_id', 'in', siteIds).orderBy('name').execute(),
+      s.selectFrom('build_call_queues').select(['name', 'site_id', 'routing_method', 'agent_alert_time', 'agents', 'distribution_lists', 'overflow', 'timeout', 'no_agent_action']).where('site_id', 'in', siteIds).orderBy('name').execute(),
       s.selectFrom('tenant_objects').select(['object_type', 'display_name']).where('object_type', 'in', ['auto_attendant', 'call_queue']).where('removed_at', 'is', null).execute(),
       s.selectFrom('discovery_caps').select(['id', 'display_name', 'device_model']).where('site_id', 'in', siteIds).execute(),
     ]);
@@ -1474,13 +1474,19 @@ export class HandoverService {
         String(jsonArrayLength(a.resource_accounts)),
       ]);
     }
+    // Group agents are kept by object id; named from Discovery's group list where it has them.
+    const groupIdsOf = (q: (typeof cqRows)[number]) => (Array.isArray(q.distribution_lists) ? (q.distribution_lists as unknown[]).filter((g): g is string => typeof g === 'string' && !!g.trim()) : []);
+    const allGroupIds = [...new Set(cqRows.flatMap(groupIdsOf).map((g) => g.trim().toLowerCase()))];
+    const groupName = new Map(
+      allGroupIds.length ? (await s.selectFrom('tenant_groups').select(['object_id', 'display_name']).where('object_id', 'in', allGroupIds).execute()).map((g) => [g.object_id.toLowerCase(), g.display_name]) : [],
+    );
     for (const q of cqRows) {
       if (!liveCq.has(q.name.toLowerCase())) {
         notLive.push([q.name, 'Call queue', codeOf.get(q.site_id) ?? '—', 'Not found in Teams']);
         continue;
       }
       // Agent names, one per line - the customer needs to know who answers.
-      const agents = Array.isArray(q.agents) ? (q.agents as string[]) : [];
+      const agents = [...(Array.isArray(q.agents) ? (q.agents as string[]) : []), ...groupIdsOf(q).map((g) => `Group: ${groupName.get(g.trim().toLowerCase()) ?? g}`)];
       const agentText = agents.length ? `${agents.slice(0, 20).join('\n')}${agents.length > 20 ? `\nand ${agents.length - 20} more` : ''}` : 'None';
       // one label/value card per queue, printed two across
       callQueues.push([

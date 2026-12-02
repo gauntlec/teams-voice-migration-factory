@@ -30,6 +30,8 @@ export type ValidationIssueCode =
   | 'voicemail_group_missing'
   /** a call queue with no language: Teams makes it without one (callQueueLanguageIssue) */
   | 'call_queue_language_missing'
+  /** a call queue's agent group that isn't in the customer's Discovery group list (callQueueGroupIssue) */
+  | 'call_queue_group_unknown'
   /** E911 (docs/E911-LOCATIONS.md, C1b): a value Site Data collected that won't deploy as typed, or looks wrong (e911-process.ts) */
   | 'e911_value'
   /** E911: a civic address that isn't ready for Teams (not split, missing fields, a choice to make, not validated) */
@@ -61,6 +63,25 @@ export function callQueueLanguageIssue(row: { language_id?: string | null }): Va
     severity: 'warning',
     label: 'No language',
     detail: 'No language is chosen for this call queue, so it is made in Teams without one. Choose its language here.',
+  };
+}
+
+const GROUP_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * A call queue whose agent groups (-DistributionLists) include one the customer's Discovery group list doesn't have: removed, newer
+ * than the last sync, or mistyped - Teams refuses a group that doesn't exist. `knownGroupIds` (lower-case) is undefined when there is no
+ * group list to check against (Microsoft Graph never connected), and then nothing is flagged. Null when every group is known.
+ */
+export function callQueueGroupIssue(row: { distribution_lists?: unknown }, knownGroupIds: Set<string> | undefined): ValidationIssue | null {
+  const groups = Array.isArray(row.distribution_lists) ? row.distribution_lists.filter((g): g is string => typeof g === 'string' && !!g.trim()) : [];
+  const unknown = groups.filter((g) => !GROUP_ID.test(g.trim()) || (knownGroupIds !== undefined && !knownGroupIds.has(g.trim().toLowerCase())));
+  if (!unknown.length) return null;
+  return {
+    code: 'call_queue_group_unknown',
+    severity: 'warning',
+    label: 'Agent group not found',
+    detail: `${unknown.length === 1 ? 'An agent group of this call queue is' : `${unknown.length} agent groups of this call queue are`} not in the customer's group list from Discovery (${unknown.join(', ')}), so Teams may refuse ${unknown.length === 1 ? 'it' : 'them'}. Choose each group again from the list, or sync Discovery.`,
   };
 }
 

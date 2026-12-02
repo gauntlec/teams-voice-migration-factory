@@ -293,6 +293,17 @@ export function convertCallQueueWizard(
     }
   }
 
+  // Group agents are kept by their object id (the wizard picks them from Discovery's group list). Anything else typed can't be sent
+  // to Teams, so it is named and left for Design & Build.
+  const groupIds: string[] = [];
+  for (const g of answers.agentGroups ?? []) {
+    const id = g.trim();
+    if (!id) continue;
+    if (GUID_RE.test(id)) {
+      if (!groupIds.some((x) => x.toLowerCase() === id.toLowerCase())) groupIds.push(id);
+    } else warnings.push(`Agent group "${id}" isn't a group chosen from the list - add it in Design & Build after import.`);
+  }
+
   // Shaped to match buildCallQueueWritable's callQueueActionSchema exactly
   // (target: string | undefined, never null) - deployment.ts's own
   // CallQueueActionSettings allows `null` for a resolved-but-empty target,
@@ -335,6 +346,7 @@ export function convertCallQueueWizard(
       agent_alert_time: answers.agentAlertTime,
       presence_based_routing: answers.presenceBasedRouting,
       agents,
+      ...(groupIds.length ? { distribution_lists: groupIds } : {}),
       overflow: actionSettings(answers.overflow, 'When too many calls are waiting', answers.overflowThreshold),
       timeout: actionSettings(answers.timeout, 'When someone waits too long', answers.timeoutThreshold),
       // No live NoAgentThreshold exists in Teams' own model - see CallQueueLiveState's comment in deployment.ts.

@@ -1,6 +1,6 @@
 import { formatWeeklyHours } from './call-flow-graph';
 import type { AutoAttendantCallableEntity, AutoAttendantCallFlow, AutoAttendantHolidayCallFlow, AutoAttendantSchedule } from './deployment';
-import { decodeCallQueueEnum } from './deployment';
+import { decodeCallQueueEnum, liveCallQueueGroupIds } from './deployment';
 import type { LiveAutoAttendantStructured } from './aa-live-parse';
 import { CALL_QUEUE_NO_AGENT_ACTIONS, CALL_QUEUE_OVERFLOW_ACTIONS, CALL_QUEUE_ROUTING_METHODS, CALL_QUEUE_TIMEOUT_ACTIONS } from './domain';
 
@@ -99,7 +99,8 @@ export function callQueueFields(data: Record<string, unknown>, nameOf: (id: stri
   const out = empty();
   const agents = Array.isArray(data.Agents) ? (data.Agents as Record<string, unknown>[]).map((a) => (typeof a?.ObjectId === 'string' ? (nameOf(a.ObjectId) ?? a.ObjectId) : null)).filter((v): v is string => !!v) : [];
   const method = decodeCallQueueEnum(data.RoutingMethod, CALL_QUEUE_ROUTING_METHODS);
-  out.who_answers = join([agents.length ? `Agents: ${agents.join(', ')}` : 'No agents', method ? `Routing: ${method}` : null]);
+  const groups = liveCallQueueGroupIds(data).map((id) => nameOf(id) ?? id);
+  out.who_answers = join([agents.length ? `Agents: ${agents.join(', ')}` : groups.length ? null : 'No agents', groups.length ? `Groups: ${groups.join(', ')}` : null, method ? `Routing: ${method}` : null]);
 
   const branch = (actionKey: string, targetKey: string, values: readonly string[]) => {
     const action = decodeCallQueueEnum(data[actionKey], values);

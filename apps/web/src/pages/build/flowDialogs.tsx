@@ -7,6 +7,7 @@ import { api } from '../../api';
 import { CallFlowDiagram } from '../../components/CallFlowDiagram';
 import { LoadError, useRecordStyles, type Row } from '../../components/records';
 import { fetchAllPages } from '../discovery/discoveryShared';
+import { useGroupNames } from '../../hooks/useGroupNames';
 
 const useLocalStyles = makeStyles({
   w95vwMaxW95vw: { maxWidth: "95vw", width: "95vw" },
@@ -14,8 +15,12 @@ const useLocalStyles = makeStyles({
 });
 
 
-/** Maps a Design & Build Call Queue row to the shape buildCallQueueFlowGraphFromDesign/buildAutoAttendantFlowGraphFromDesign need. */
-function toDesignCqInput(r: Row, resourceAccountById?: Map<string, CallFlowResourceAccount>): DesignCallQueueInput {
+/** A Design & Build call queue row's group agents (-DistributionLists object ids). */
+const groupIdsOf = (r: Row): string[] => (Array.isArray(r.distribution_lists) ? (r.distribution_lists as unknown[]).filter((g): g is string => typeof g === 'string' && !!g.trim()) : []);
+
+/** Maps a Design & Build Call Queue row to the shape buildCallQueueFlowGraphFromDesign/buildAutoAttendantFlowGraphFromDesign need. `groupNames` (useGroupNames) names its group agents; one not found shows its id. */
+function toDesignCqInput(r: Row, resourceAccountById?: Map<string, CallFlowResourceAccount>, groupNames: Record<string, string> = {}): DesignCallQueueInput {
+  const groups = groupIdsOf(r);
   return {
     buildId: String(r.id),
     name: String(r.name),
@@ -26,6 +31,7 @@ function toDesignCqInput(r: Row, resourceAccountById?: Map<string, CallFlowResou
     agentAlertTime: typeof r.agent_alert_time === 'number' ? r.agent_alert_time : undefined,
     agentCount: Array.isArray(r.agents) ? (r.agents as string[]).length : undefined,
     agents: Array.isArray(r.agents) ? (r.agents as string[]) : undefined,
+    agentGroups: groups.length ? groups.map((id) => groupNames[id.trim().toLowerCase()] ?? id) : undefined,
     // a number that rings the queue directly is flagged on the diagram
     resourceAccounts: (Array.isArray(r.resource_accounts) ? (r.resource_accounts as string[]) : []).map((id) => resourceAccountById?.get(id)).filter((x): x is CallFlowResourceAccount => !!x),
   };
@@ -70,10 +76,11 @@ function toDesignAaInput(
  * buildCallQueueFlowGraphFromDesign. No fetch needed - the row the "View
  * diagram" button was clicked from already carries everything.
  */
-export function CallQueueFlowDialog({ row, onClose }: { row: Row; onClose: () => void }) {
+export function CallQueueFlowDialog({ tid, row, onClose }: { tid?: string; row: Row; onClose: () => void }) {
   const ls = useLocalStyles();
   const s = useRecordStyles();
-  const graph = useMemo(() => buildCallQueueFlowGraphFromDesign(toDesignCqInput(row)), [row]);
+  const groupNames = useGroupNames(tid, groupIdsOf(row));
+  const graph = useMemo(() => buildCallQueueFlowGraphFromDesign(toDesignCqInput(row, undefined, groupNames)), [row, groupNames]);
 
   return (
     <Dialog open onOpenChange={(_, d) => !d.open && onClose()}>
@@ -167,15 +174,17 @@ export function AutoAttendantFlowDialog({ tid, base, siteId, row, onClose }: { t
     };
   }, [needsLive, liveAaQ.data, liveCqQ.data, liveSchedQ.data, liveUsersQ.data]);
 
+  // The site's queues' group agents, named for their boxes.
+  const groupNames = useGroupNames(tid, (cqQ.data?.items ?? []).flatMap(groupIdsOf));
   const graph = useMemo(() => {
     if (!aaQ.data || !cqQ.data) return null;
     return buildAutoAttendantFlowGraphFromDesign(
       toDesignAaInput(row, hasPhoneNumberById, resourceAccountById),
       aaQ.data.items.map((r) => toDesignAaInput(r, hasPhoneNumberById, resourceAccountById)),
-      cqQ.data.items.map((r) => toDesignCqInput(r, resourceAccountById)),
+      cqQ.data.items.map((r) => toDesignCqInput(r, resourceAccountById, groupNames)),
       live,
     );
-  }, [aaQ.data, cqQ.data, row, hasPhoneNumberById, resourceAccountById, live]);
+  }, [aaQ.data, cqQ.data, row, hasPhoneNumberById, resourceAccountById, live, groupNames]);
 
   return (
     <Dialog open onOpenChange={(_, d) => !d.open && onClose()}>

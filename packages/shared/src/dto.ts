@@ -1437,6 +1437,11 @@ const buildCallQueueWritable = {
   presence_based_routing: z.boolean().optional(),
   /** Agent UPNs - resolved to Entra object GUIDs at deploy time (Set-CsCallQueue -Users needs GUIDs). */
   agents: z.array(str(200)).max(200).optional(),
+  /**
+   * Group agents - Set-CsCallQueue -DistributionLists: Entra object ids of distribution lists, mail-enabled security groups or
+   * Microsoft 365 groups whose members answer. null = not managed by Voxshift (Teams keeps its own); [] = no groups.
+   */
+  distribution_lists: z.array(z.guid()).max(50).nullable().optional(),
   overflow: callQueueActionSchema(CALL_QUEUE_OVERFLOW_ACTIONS),
   timeout: callQueueActionSchema(CALL_QUEUE_TIMEOUT_ACTIONS),
   /** Zero-agents-opted-in action - same shape as overflow/timeout, Set-CsCallQueue -NoAgentAction/-NoAgentActionTarget. */

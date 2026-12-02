@@ -1284,6 +1284,8 @@ export interface BuildCallQueuesTable {
   presence_based_routing: ColumnType<boolean, boolean | undefined, boolean>;
   /** Agent UPN strings - resolved to Entra object GUIDs at deploy time (Set-CsCallQueue -Users needs GUIDs, not UPNs). */
   agents: Json;
+  /** Group agents (migration 0109): Entra object ids of the groups whose members answer - Set-CsCallQueue -DistributionLists. null = not managed (Teams keeps its own). */
+  distribution_lists: Json | null;
   /** { action, threshold, target } - Set-CsCallQueue -OverflowAction/-OverflowThreshold/-OverflowActionTarget. */
   overflow: Json;
   /** { action, threshold, target } - Set-CsCallQueue -TimeoutAction/-TimeoutThreshold/-TimeoutActionTarget. */

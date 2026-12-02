@@ -1012,6 +1012,7 @@ async function handleDeploymentRun(job: Job) {
           agent_alert_time: row.agent_alert_time,
           presence_based_routing: row.presence_based_routing,
           agents: (row.agents as string[] | null) ?? [],
+          distribution_lists: (row.distribution_lists as string[] | null) ?? null,
           overflow: (row.overflow as CallQueueActionSettings) ?? null,
           timeout: (row.timeout as CallQueueActionSettings) ?? null,
           no_agent_action: (row.no_agent_action as CallQueueActionSettings) ?? null,
