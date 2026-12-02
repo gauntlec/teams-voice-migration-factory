@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Checkbox, Combobox, Dropdown, Field, Input, Option, Text, Textarea, makeStyles, shorthands } from '@fluentui/react-components';
-import type { Paginated, WizardTarget } from '@tvmf/shared';
+import { externalNumberProblem, type Paginated, type WizardTarget } from '@tvmf/shared';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { GroupAutocomplete } from './GroupAutocomplete';
@@ -88,6 +88,7 @@ export function TargetPicker({
   const ls = useLocalStyles();
   const kind = value?.kind ?? '';
   const needsLabel = kind === 'person' || kind === 'team' || kind === 'message' || kind === 'external';
+  const numberProblem = kind === 'external' && value?.label?.trim() ? externalNumberProblem(value.label) : null;
   const canCreateCallQueue = !!(base && tenantId && siteId);
   const offeredKinds = kinds.filter((k) => k !== 'call_queue' || canCreateCallQueue);
 
@@ -176,10 +177,16 @@ export function TargetPicker({
           </Combobox>
         </Field>
       ) : needsLabel ? (
-        <Field label={kind === 'person' ? 'Name or email' : kind === 'team' ? 'Department / team name' : 'Phone number'}>
+        <Field
+          label={kind === 'person' ? 'Name or email' : kind === 'team' ? 'Department / team name' : 'Phone number'}
+          // Teams needs an outside number in international (E.164) form; one without its '+' is not guessed at deploy.
+          validationState={numberProblem ? 'warning' : undefined}
+          validationMessage={numberProblem ? `This number ${numberProblem.replace(/^"[^"]*" /, '')}.` : undefined}
+          hint={kind === 'external' && !numberProblem ? "International format: '+', the country code, then the number." : undefined}
+        >
           <Input
             value={value?.label ?? ''}
-            placeholder={kind === 'external' ? '+1 555 123 4567' : undefined}
+            placeholder={kind === 'external' ? '+1 555 555 0100' : undefined}
             onChange={(_, d) => onChange({ kind: kind as WizardTarget['kind'], label: d.value })}
             className={ls.minW200}
           />

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BuildRowValidation } from './index';
-import { blockingIssues, hasValidationIssue, issuesCsv, LICENCE_REQUEST_HEADER, licenceRequestCsv, licenceRequestUpns, validationIssues, type BuildIssueRow } from './validation-issues';
+import { blockingIssues, callQueueLanguageIssue, hasValidationIssue, issuesCsv, LICENCE_REQUEST_HEADER, licenceRequestCsv, licenceRequestUpns, validationIssues, type BuildIssueRow } from './validation-issues';
 
 const clean: BuildRowValidation = {
   existsInTenant: true,
@@ -121,5 +121,15 @@ describe('exports', () => {
 
   it('stops a spreadsheet running a cell that starts like a formula', () => {
     expect(issuesCsv([row('a@contoso.test', 'not_in_tenant', { displayName: '=HYPERLINK("x")' })])).toContain(`"'=HYPERLINK(""x"")"`);
+  });
+});
+
+describe('callQueueLanguageIssue', () => {
+  it('flags a call queue with no language, as a warning', () => {
+    expect(callQueueLanguageIssue({ language_id: null })).toMatchObject({ code: 'call_queue_language_missing', severity: 'warning', label: 'No language' });
+    expect(callQueueLanguageIssue({ language_id: '  ' })).not.toBeNull();
+  });
+  it('says nothing once a language is chosen', () => {
+    expect(callQueueLanguageIssue({ language_id: 'en-GB' })).toBeNull();
   });
 });

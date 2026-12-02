@@ -28,6 +28,8 @@ export type ValidationIssueCode =
   | 'number_type_missing'
   /** an auto attendant or call queue sends calls to shared voicemail with no Microsoft 365 group chosen (voicemail-groups.ts) */
   | 'voicemail_group_missing'
+  /** a call queue with no language: Teams makes it without one (callQueueLanguageIssue) */
+  | 'call_queue_language_missing'
   /** E911 (docs/E911-LOCATIONS.md, C1b): a value Site Data collected that won't deploy as typed, or looks wrong (e911-process.ts) */
   | 'e911_value'
   /** E911: a civic address that isn't ready for Teams (not split, missing fields, a choice to make, not validated) */
@@ -46,6 +48,20 @@ export interface ValidationIssue {
   detail: string;
   /** number_change only: where the engineer's accept/reject stands */
   decision?: 'pending' | 'accepted' | 'rejected';
+}
+
+/**
+ * A call queue with no language chosen. It still deploys, but Teams makes it with no language: a spoken message or shared voicemail
+ * added later fails ("Language ID must be present"), so it is flagged before that happens. Null when a language is set.
+ */
+export function callQueueLanguageIssue(row: { language_id?: string | null }): ValidationIssue | null {
+  if (row.language_id?.trim()) return null;
+  return {
+    code: 'call_queue_language_missing',
+    severity: 'warning',
+    label: 'No language',
+    detail: 'No language is chosen for this call queue, so it is made in Teams without one. Choose its language here.',
+  };
 }
 
 /** Every issue on one row, most serious first. A row with no stored validation has none. */

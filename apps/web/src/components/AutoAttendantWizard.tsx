@@ -19,6 +19,7 @@ import {
   makeStyles,
   shorthands,
   Switch,
+  tokens,
 } from '@fluentui/react-components';
 import {
   AA_SUPPORTED_LANGUAGES,
@@ -32,6 +33,7 @@ import {
   cleanAutoAttendantWizardAnswers,
   wizardCallFlowProblem,
   wizardHolidaysProblem,
+  wizardUsesOperator,
 } from '@tvmf/shared';
 import { api, ApiError } from '../api';
 import { type Choice } from './records';
@@ -54,6 +56,7 @@ const useLocalStyles = makeStyles({
   gridGap2: { display: "grid", ...shorthands.gap('2px') },
   flexItemsEndGap8: { display: "flex", ...shorthands.gap('8px'), alignItems: "end" },
   minW220: { minWidth: '220px' },
+  warningText: { color: tokens.colorStatusWarningForeground1 },
 });
 
 
@@ -617,6 +620,11 @@ export function AutoAttendantWizard({
             {answers.operator && (
               <Text size={200} block>
                 Operator: {targetSummary(answers.operator)}
+              </Text>
+            )}
+            {!answers.operator && wizardUsesOperator(answers) && (
+              <Text size={200} block className={ls.warningText}>
+                Calls are sent to the operator, but no operator is set. Go back to the Operator step and choose one, or those calls will not be transferred.
               </Text>
             )}
           </div>

@@ -186,7 +186,7 @@ describe('shared voicemail with no group chosen', () => {
       .executeTakeFirstOrThrow();
     const cq = await c.s
       .insertInto('build_call_queues')
-      .values({ site_id: vmSite, name: 'Sales', overflow: { action: 'SharedVoicemail' }, timeout: { action: 'SharedVoicemail', target: GROUP } } as never)
+      .values({ site_id: vmSite, name: 'Sales', language_id: 'en-GB', overflow: { action: 'SharedVoicemail' }, timeout: { action: 'SharedVoicemail', target: GROUP } } as never)
       .returning('id')
       .executeTakeFirstOrThrow();
 
@@ -205,5 +205,20 @@ describe('shared voicemail with no group chosen', () => {
     await c.s.updateTable('build_call_queues').set({ overflow: { action: 'SharedVoicemail', target: GROUP } } as never).where('id', '=', cq.id).execute();
     expect(await build.siteIssues(c.t, vmSite)).toEqual([]);
     expect((await build.siteRollup(c.t)).find((r) => r.id === vmSite)?.validationIssues).toBe(0);
+  });
+});
+
+// 2 Dec 2026: a call queue was made in Teams with no language.
+describe('a call queue with no language', () => {
+  it('is listed as a warning, counted on the site, and clears once a language is chosen', async () => {
+    const langSite = (await seedSite(c.s, { sitecode: 'CQL01' })).id;
+    const cq = await c.s.insertInto('build_call_queues').values({ site_id: langSite, name: 'Support' } as never).returning('id').executeTakeFirstOrThrow();
+    const rows = await build.siteIssues(c.t, langSite);
+    expect(rows.map((r) => [r.sheet, r.rowId, r.displayName, r.issue.code, r.issue.severity])).toEqual([['call-queues', cq.id, 'Support', 'call_queue_language_missing', 'warning']]);
+    expect((await build.siteRollup(c.t)).find((r) => r.id === langSite)?.validationIssues).toBe(1);
+
+    await c.s.updateTable('build_call_queues').set({ language_id: 'en-GB' }).where('id', '=', cq.id).execute();
+    expect(await build.siteIssues(c.t, langSite)).toEqual([]);
+    expect((await build.siteRollup(c.t)).find((r) => r.id === langSite)?.validationIssues).toBe(0);
   });
 });

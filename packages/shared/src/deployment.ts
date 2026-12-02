@@ -868,8 +868,24 @@ const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  */
 export function normalizePstnTarget(target: string): string {
   const trimmed = target.trim();
-  if (/^tel:/i.test(trimmed) || GUID_RE.test(trimmed)) return trimmed;
-  return `tel:${trimmed}`;
+  if (GUID_RE.test(trimmed)) return trimmed;
+  // A typed number often carries spaces, brackets, dots or dashes ("+1 (555) 555-0100"), which a TEL URI can't. Only those are
+  // removed: a missing '+' is not guessed (the country code is unknown), it is warned about instead (externalNumberProblem).
+  const prefix = /^tel:/i.exec(trimmed)?.[0] ?? 'tel:';
+  return `${prefix}${trimmed.replace(/^tel:/i, '').replace(/[\s().-]/g, '')}`;
+}
+
+/**
+ * Teams needs an outside number in E.164 form: '+', the country code, then the number (Microsoft Learn: 'tel:+1234567890'). A number
+ * typed without the '+' is sent as typed and Teams may not reach it, so this says why (a phrase), or null when the number is fine or
+ * not a phone number at all (a GUID or a person).
+ */
+export function externalNumberProblem(target: string | null | undefined): string | null {
+  const t = target?.trim();
+  if (!t || GUID_RE.test(t)) return null;
+  const number = normalizePstnTarget(t).replace(/^tel:/i, '');
+  if (/^\+\d{6,15}$/.test(number)) return null;
+  return `"${t}" is not in international format - write it as '+', the country code, then the number (for example +15555550100)`;
 }
 
 /** Mirrors dto.ts's callQueueActionSchema - Set-CsCallQueue's Overflow/Timeout parameter groups. */
@@ -1103,11 +1119,11 @@ function sameTarget(a: string | undefined, b: string | undefined): boolean {
  * Entra object id - planCallQueueRow silently skips these (a typo'd UPN or a
  * resource account not yet licensed shouldn't block the rest of the queue's
  * config from deploying), so this is the only place that gap is visible.
- * Also flags a SharedVoicemail action with no language_id - planCallQueueRow
- * (see needsLanguage below) silently omits the LanguageId cmdlet parameter
- * in that case rather than guessing one, which Teams then rejects at deploy
- * time; surfacing it here means the gap is visible in the preview instead of
- * as a failed cmdlet.
+ * Also flags a queue with no language_id - planCallQueueRow sends LanguageId
+ * only when the design has one, never a guess. With a SharedVoicemail action
+ * or a spoken message Teams then rejects the cmdlet (see needsLanguage
+ * below), so that case says it will fail; otherwise the queue is made with
+ * no language, which is flagged too.
  */
 /**
  * Whether New-CsCallQueue/Set-CsCallQueue need -LanguageId. Teams rejects a text-to-speech prompt without one ("Language ID must be present
@@ -1140,6 +1156,8 @@ export function callQueueRowWarnings(
   const needsLanguage = callQueueNeedsLanguage(row);
   if (needsLanguage && !row.language_id) {
     warnings.push('A SharedVoicemail action or a spoken message is configured but no language is set, so this queue will fail to deploy until one is chosen.');
+  } else if (!row.language_id) {
+    warnings.push('No language is set, so this queue is made in Teams without one - choose its language.');
   }
   // Each action's target rules - see resolveCallQueueActionTarget.
   const checkTarget = (settings: CallQueueActionSettings | null | undefined, where: string) => {
@@ -1149,6 +1167,9 @@ export function callQueueRowWarnings(
         if (!target) warnings.push(`${where} forwards calls but has no destination set, so it won't deploy correctly.`);
         else if (!/^tel:/i.test(target) && !GUID_RE.test(target) && !/^\+?[\d\s()-]+$/.test(target) && !agentObjectIds.has(target.toLowerCase())) {
           warnings.push(`${where} forwards to "${target}", which doesn't resolve to a live Entra identity yet, so it won't deploy correctly.`);
+        } else if (!GUID_RE.test(target) && !agentObjectIds.has(target.toLowerCase())) {
+          const problem = externalNumberProblem(target);
+          if (problem) warnings.push(`${where} forwards to an outside number, but ${problem}, or Teams may not reach it.`);
         }
         break;
       case 'Voicemail':
@@ -1216,7 +1237,6 @@ export function planCallQueueRow(
   const users = row.agents
     .map((upn) => agentObjectIds.get(upn.toLowerCase()))
     .filter((id): id is string => !!id);
-  const needsLanguage = callQueueNeedsLanguage(row);
 
   // A Forward/Voicemail target picked via the Design & Build editor's
   // UpnAutocomplete is stored as the person's plain UPN, not their Entra
@@ -1233,7 +1253,9 @@ export function planCallQueueRow(
     AgentAlertTime: row.agent_alert_time,
     PresenceBasedRouting: row.presence_based_routing,
     Users: users,
-    ...(needsLanguage && row.language_id ? { LanguageId: row.language_id } : {}),
+    // Sent whenever the design has one: a queue made without it has no language in Teams, so a prompt or shared voicemail added later
+    // fails, and the queue's own announcements use the tenant default.
+    ...(row.language_id ? { LanguageId: row.language_id } : {}),
     ...(row.overflow?.action ? { OverflowAction: row.overflow.action } : {}),
     ...(row.overflow?.threshold != null ? { OverflowThreshold: row.overflow.threshold } : {}),
     ...(overflowTarget ? { OverflowActionTarget: overflowTarget } : {}),
@@ -1293,7 +1315,7 @@ export function planCallQueueRow(
     if (row.authorized_users != null && !sameIds(resolveUpnIds(row.authorized_users, agentObjectIds), live.authorizedUsers)) differences.push({ setting: 'Authorised users', design: shownList(row.authorized_users), teams: named(live.authorizedUsers) });
     if (row.hide_authorized_users != null && !sameIds(resolveUpnIds(row.hide_authorized_users, agentObjectIds), live.hideAuthorizedUsers)) differences.push({ setting: 'Hidden authorised users', design: shownList(row.hide_authorized_users), teams: named(live.hideAuthorizedUsers) });
     differs(!!row.voicemail_triage_template_id && row.voicemail_triage_template_id.toLowerCase() !== (live.voicemailTriageTemplateId ?? '').toLowerCase(), 'Voicemail triage template', row.voicemail_triage_template_id, live.voicemailTriageTemplateId);
-    differs(needsLanguage && (live.languageId ?? undefined) !== (row.language_id ?? undefined), 'Language', row.language_id, live.languageId);
+    differs(!!row.language_id && row.language_id.toLowerCase() !== (live.languageId ?? '').toLowerCase(), 'Language', row.language_id, live.languageId);
     if (JSON.stringify(sortedUsers) !== JSON.stringify(sortedLive)) differences.push({ setting: 'Agents', design: named(users), teams: named(live.agentObjectIds) });
     if (differences.length) {
       calls.push({
@@ -1689,10 +1711,19 @@ export function autoAttendantRowWarnings(
     const problem = entity && callableEntityProblem(entity, crossRef, userObjectIds, targetNames);
     if (problem) unresolved.push(`${where} ${problem}`);
   };
+  // An outside number without its '+' deploys, but Teams may not reach it - a warning, not a blocker (callableEntityProblem blocks).
+  const checkNumber = (entity: AutoAttendantCallableEntity | undefined, where: string) => {
+    const problem = entity?.kind === 'external' ? externalNumberProblem(entity.number) : null;
+    if (problem) unresolved.push(`${where} forwards to an outside number, but ${problem}, or Teams may not reach it`);
+  };
   check(row.operator ?? undefined, 'Operator');
+  checkNumber(row.operator ?? undefined, 'Operator');
   const checkFlow = (cf: AutoAttendantCallFlow | null | undefined, label: string) => {
     for (const opt of cf?.menu.options ?? []) {
-      if (opt.action === 'TransferCallToTarget') check(opt.target, `${label} DTMF ${opt.dtmf}`);
+      if (opt.action === 'TransferCallToTarget') {
+        check(opt.target, `${label} DTMF ${opt.dtmf}`);
+        checkNumber(opt.target, `${label} DTMF ${opt.dtmf}`);
+      }
       // TransferCallToOperator routes via the AA's own -Operator (Microsoft
       // Learn: "the operator defined for the Auto attendant").
       if (opt.action === 'TransferCallToOperator' && !row.operator) {
@@ -2357,6 +2388,8 @@ function autoAttendantMatchesLive(row: BuildAutoAttendantRow, live: AutoAttendan
  */
 function normalizeTarget(t: AutoAttendantCallableEntity | undefined, crossRef: AutoAttendantCrossRef): unknown {
   if (!t) return undefined;
+  // Sent as a TEL URI (buildCallableEntity) and read back with its 'tel:' (aa-live-parse.ts), so compared in that form.
+  if (t.kind === 'external') return { ...t, ...(t.number ? { number: normalizePstnTarget(t.number).toLowerCase() } : {}) };
   if (t.kind !== 'auto_attendant' && t.kind !== 'call_queue') return t;
   const id = t.buildId ? crossRef.get(crossRefKey(t.kind, t.buildId)) : t.liveId;
   return id ? { kind: 'voice_app', identity: id.toLowerCase() } : { kind: 'voice_app', unresolved: t.buildId ?? null };
@@ -2410,7 +2443,8 @@ export function autoAttendantSettingDifferences(
   if (row.user_name_extension && row.user_name_extension !== (s.userNameExtension ?? 'None')) diffs.push({ setting: 'Dial-by-name extension', design: row.user_name_extension, teams: s.userNameExtension ?? 'None' });
   if ((row.language_id ?? undefined) !== (s.languageId ?? undefined)) diffs.push({ setting: 'Language', design: row.language_id ?? 'none', teams: s.languageId ?? 'none' });
   if ((row.time_zone_id ?? undefined) !== (s.timeZoneId ?? undefined)) diffs.push({ setting: 'Time zone', design: row.time_zone_id ?? 'none', teams: s.timeZoneId ?? 'none' });
-  if ((row.voice_id ?? undefined) !== (s.voiceId ?? undefined)) diffs.push({ setting: 'Voice', design: row.voice_id ?? 'none', teams: s.voiceId ?? 'none' });
+  // A design with no voice sends none (planAutoAttendantRow), so Teams picks its default (Female): only a chosen voice is compared.
+  if (row.voice_id && row.voice_id !== (s.voiceId ?? undefined)) diffs.push({ setting: 'Voice', design: row.voice_id ?? 'none', teams: s.voiceId ?? 'none' });
   if (!!row.voice_response_enabled !== !!s.enableVoiceResponse) diffs.push({ setting: 'Voice response', design: shown(!!row.voice_response_enabled), teams: shown(!!s.enableVoiceResponse) });
   const designOperator = normalizeTarget(row.operator ?? undefined, crossRef) ?? null;
   const liveOperator = normalizeTarget(s.operator ?? undefined, crossRef) ?? null;

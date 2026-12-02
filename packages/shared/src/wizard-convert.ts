@@ -1,4 +1,4 @@
-import { normalizeFixedRange, type AutoAttendantCallableEntity, type AutoAttendantCallFlow, type AutoAttendantMenuOption, type AutoAttendantSchedule } from './deployment';
+import { externalNumberProblem, normalizeFixedRange, type AutoAttendantCallableEntity, type AutoAttendantCallFlow, type AutoAttendantMenuOption, type AutoAttendantSchedule } from './deployment';
 import type { BuildAutoAttendantCreateInput, BuildCallQueueCreateInput } from './dto';
 import type { AutoAttendantWizardAnswers, CallQueueWizardAnswers, WizardCallFlow, WizardMenuOption, WizardTarget, WizardWeeklyHours } from './wizard';
 
@@ -44,6 +44,12 @@ export function wizardFlowRefs(answers: unknown): string[] {
   };
   walk(answers);
   return [...out];
+}
+
+/** Whether any call flow in an auto attendant wizard's answers sends calls to the operator (which needs the operator to be set). */
+export function wizardUsesOperator(answers: Pick<AutoAttendantWizardAnswers, 'businessFlow' | 'afterHoursFlow' | 'hoursType' | 'holidaysEnabled' | 'holidays'>): boolean {
+  const flows = [answers.businessFlow, answers.hoursType !== 'always' ? answers.afterHoursFlow : undefined, ...(answers.holidaysEnabled ? (answers.holidays ?? []).map((h) => h.flow) : [])];
+  return flows.some((cf) => (cf?.mode === 'direct' && cf.target?.kind === 'operator') || (cf?.mode === 'menu' && (cf.options ?? []).some((o) => o.target.kind === 'operator')));
 }
 
 const NO_RESOLVERS: WizardResolvers = { resolvePerson: () => undefined, resolveTeam: () => undefined, resolveFlow: () => undefined };
@@ -133,6 +139,10 @@ function convertTarget(t: WizardTarget | undefined, resolvers: WizardResolvers, 
         warnings.push(`${where}: no outside number was entered.`);
         return undefined;
       }
+      {
+        const problem = externalNumberProblem(t.label);
+        if (problem) warnings.push(`${where}: ${problem}. Correct it in Design & Build, or Teams may not reach it.`);
+      }
       return { kind: 'external', number: t.label };
     case 'operator':
       // Handled by the caller (menu options: action becomes TransferCallToOperator with no target object). Meaningless at the AA's own -Operator field.
@@ -184,6 +194,10 @@ function convertCallFlow(cf: WizardCallFlow, resolvers: WizardResolvers, warning
   if (cf.mode === 'voicemail') {
     return { greetings, menu: { options: [{ dtmf: 'Automatic', action: 'TransferCallToTarget', target: sharedVoicemailTarget(cf.target?.kind === 'voicemail' ? cf.target : undefined, warnings, label) }] } };
   }
+  // "Send every call to the operator": the catch-all option transfers to the AA's own -Operator (New-CsAutoAttendantMenuOption
+  // -Action TransferCallToOperator -DtmfResponse Automatic), the same shape voice-app-wizard.ts reads back as direct-to-operator.
+  // Without this convertTarget gives nothing for 'operator' and the flow was saved as a disconnect.
+  if (cf.target?.kind === 'operator') return { greetings, menu: { options: [{ dtmf: 'Automatic', action: 'TransferCallToOperator' }] } };
   const target = convertTarget(cf.target, resolvers, warnings, label);
   if (!target) warnings.push(`${label}: no destination was chosen - calls will be disconnected until this is set.`);
   return {
@@ -233,6 +247,11 @@ export function convertAutoAttendantWizard(
     : [];
 
   const operator = answers.operator ? (convertTarget(answers.operator, resolvers, warnings, 'Operator') ?? null) : null;
+  // TransferCallToOperator reaches the AA's own -Operator (Microsoft Learn): with none set Teams has nowhere to send the call.
+  const usesOperator = [default_call_flow, after_hours_call_flow, ...holiday_call_flows.map((h) => h.callFlow)].some((cf) =>
+    cf?.menu.options.some((o) => o.action === 'TransferCallToOperator'),
+  );
+  if (usesOperator && !operator) warnings.push('Calls are sent to the operator, but no operator is set - choose who the operator is, or those calls will not be transferred.');
 
   return {
     value: {

@@ -76,6 +76,7 @@ import {
   autoAttendantVoicemailGaps,
   callQueueVoicemailGaps,
   voicemailGroupIssue,
+  callQueueLanguageIssue,
   lineUriToNumber,
   upnSchema,
   validationIssues,
@@ -206,7 +207,7 @@ export class BuildService {
         .orderBy('created_at', 'desc')
         .execute(),
       s.selectFrom('build_auto_attendants').select(['site_id', 'operator', 'default_call_flow', 'after_hours_call_flow', 'holiday_call_flows']).where('site_id', 'in', siteIds).execute(),
-      s.selectFrom('build_call_queues').select(['site_id', 'overflow', 'timeout', 'no_agent_action']).where('site_id', 'in', siteIds).execute(),
+      s.selectFrom('build_call_queues').select(['site_id', 'overflow', 'timeout', 'no_agent_action', 'language_id']).where('site_id', 'in', siteIds).execute(),
     ]);
 
     const validated = await this.validation.validateRows(t, [...users, ...caps]);
@@ -216,9 +217,9 @@ export class BuildService {
       const v = validated.get(row.id);
       if (v && hasIssue(v)) addIssue(row.site_id);
     }
-    // An auto attendant or call queue with a shared voicemail and no group chosen counts as one row with an issue, like siteIssues lists.
+    // An auto attendant or call queue with a shared voicemail and no group chosen (or a queue with no language) counts as one row with an issue, like siteIssues lists.
     for (const r of aas) if (r.site_id && autoAttendantVoicemailGaps(r as unknown as BuildAutoAttendantRow).length) addIssue(r.site_id);
-    for (const r of cqs) if (r.site_id && callQueueVoicemailGaps(r as unknown as BuildCallQueueRow).length) addIssue(r.site_id);
+    for (const r of cqs) if (r.site_id && (callQueueVoicemailGaps(r as unknown as BuildCallQueueRow).length || callQueueLanguageIssue(r))) addIssue(r.site_id);
     const lastDeploymentBySite = new Map<string, (typeof deployments)[number]>();
     for (const d of deployments) {
       if (d.site_id && !lastDeploymentBySite.has(d.site_id)) lastDeploymentBySite.set(d.site_id, d);
@@ -3112,7 +3113,7 @@ export class BuildService {
       s.selectFrom('build_caps').select(['id', 'site_id', 'upn', 'e164', 'number_type', 'policies', 'policy_ids', 'discovery_cap_id', 'number_decision', 'display_name']).where('site_id', '=', siteId).where('hidden', '=', false).execute(),
       s.selectFrom('build_resource_accounts').select(['id', 'upn', 'display_name', 'phone_number', 'number_type', 'voice_routing_policy', 'voice_routing_policy_id', 'application_id']).where('site_id', '=', siteId).execute(),
       s.selectFrom('build_auto_attendants').select(['id', 'name', 'operator', 'default_call_flow', 'after_hours_call_flow', 'holiday_call_flows']).where('site_id', '=', siteId).execute(),
-      s.selectFrom('build_call_queues').select(['id', 'name', 'overflow', 'timeout', 'no_agent_action']).where('site_id', '=', siteId).execute(),
+      s.selectFrom('build_call_queues').select(['id', 'name', 'overflow', 'timeout', 'no_agent_action', 'language_id']).where('site_id', '=', siteId).execute(),
     ]);
     const raRows = ras.map((r) => ({
       id: r.id,
@@ -3145,6 +3146,11 @@ export class BuildService {
     // Shared voicemail with no Microsoft 365 group chosen: one line per destination (voicemail-groups.ts).
     for (const r of aas) for (const gap of autoAttendantVoicemailGaps(r as unknown as BuildAutoAttendantRow)) out.push({ sheet: 'auto-attendants', rowId: r.id, upn: '', displayName: r.name, issue: voicemailGroupIssue(gap, 'auto-attendant') });
     for (const r of cqs) for (const gap of callQueueVoicemailGaps(r as unknown as BuildCallQueueRow)) out.push({ sheet: 'call-queues', rowId: r.id, upn: '', displayName: r.name, issue: voicemailGroupIssue(gap, 'call-queue') });
+    // A call queue with no language is made in Teams without one (validation-issues.ts).
+    for (const r of cqs) {
+      const issue = callQueueLanguageIssue(r);
+      if (issue) out.push({ sheet: 'call-queues', rowId: r.id, upn: '', displayName: r.name, issue });
+    }
     // E911 (docs/E911-LOCATIONS.md, C1b): addresses not ready for Teams, and collected values that won't deploy. None while E911 is off.
     out.push(...(await e911SiteIssues(s, siteId, t.name)));
     const rank = { blocking: 0, warning: 1, info: 2 } as const;
