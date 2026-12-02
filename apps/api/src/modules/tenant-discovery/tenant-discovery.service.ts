@@ -826,35 +826,45 @@ export class TenantDiscoveryService {
   /* =============================== objects =============================== */
 
   async listObjects(t: TenantContext, q: TenantObjectsQuery): Promise<Paginated<unknown>> {
-    let base = this.s(t).selectFrom('tenant_objects');
-    if (!q.includeRemoved) base = base.where('removed_at', 'is', null);
-    if (q.type) base = base.where('object_type', '=', q.type);
+    let base = this.s(t)
+      .selectFrom('tenant_objects as o')
+      // Which Site Data site (if any) each voice app / resource account is already on, so Discovery shows the site instead of "Add to site".
+      // Both link columns have a unique index on tenant_object_id, so these joins never repeat a row.
+      .leftJoin('discovery_voice_apps as va', 'va.tenant_object_id', 'o.id')
+      .leftJoin('discovery_resource_accounts as ra', 'ra.tenant_object_id', 'o.id')
+      .leftJoin('discovery_sites as ds', (j) => j.on(sql<boolean>`ds.id = coalesce(va.site_id, ra.site_id)`));
+    if (!q.includeRemoved) base = base.where('o.removed_at', 'is', null);
+    if (q.type) base = base.where('o.object_type', '=', q.type);
     if (q.q) {
       const like = `%${q.q}%`;
       const term = q.q;
       base = base.where((eb) =>
         eb.or([
-          eb('display_name', 'ilike', like),
-          eb('object_key', 'ilike', like),
-          sql<boolean>`search @@ plainto_tsquery('simple', ${term})`,
+          eb('o.display_name', 'ilike', like),
+          eb('o.object_key', 'ilike', like),
+          sql<boolean>`o.search @@ plainto_tsquery('simple', ${term})`,
         ]),
       );
     }
     const [{ n }] = await base.select((eb) => eb.fn.countAll<number>().as('n')).execute();
     const items = await base
       .select([
-        'id',
-        'object_type',
-        'object_key',
-        'display_name',
-        'data',
-        'first_seen_run_id',
-        'last_seen_run_id',
-        'discovered_at',
-        'removed_at',
+        'o.id',
+        'o.object_type',
+        'o.object_key',
+        'o.display_name',
+        'o.data',
+        'o.first_seen_run_id',
+        'o.last_seen_run_id',
+        'o.discovered_at',
+        'o.removed_at',
+        'ds.id as site_id',
+        'ds.sitecode as site_code',
+        'ds.name as site_name',
       ])
-      .orderBy('object_type')
-      .orderBy(sql`coalesce(display_name, object_key)`)
+      .select(sql<boolean>`(va.id is not null or ra.id is not null)`.as('in_site_data'))
+      .orderBy('o.object_type')
+      .orderBy(sql`coalesce(o.display_name, o.object_key)`)
       .limit(q.limit)
       .offset((q.page - 1) * q.limit)
       .execute();

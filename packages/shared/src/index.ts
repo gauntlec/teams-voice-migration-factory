@@ -296,6 +296,12 @@ export interface TenantObject {
   last_seen_run_id: string | null;
   discovered_at: string;
   removed_at: string | null;
+  /** In lists: the Site Data site this voice app / resource account is already on (null when it isn't on one). */
+  site_id?: string | null;
+  site_code?: string | null;
+  site_name?: string | null;
+  /** In lists: true when Site Data already holds this object (even if that row has no site). */
+  in_site_data?: boolean;
 }
 
 /** The "hot" projection of a discovered user (`tenant_users`) - what the UI lists and autofill reads. */
