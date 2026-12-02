@@ -149,8 +149,6 @@ export function Files() {
     queryFn: () => api<FileRow[]>(`/t/${tid}/files${search ? `?q=${encodeURIComponent(search)}` : ''}`),
   });
 
-  if (!tid) return <NoTenant />;
-
   const siteLabel = (id: string | null) => {
     if (!id) return '—';
     const site = sites.data?.find((x) => x.id === id);
@@ -172,6 +170,9 @@ export function Files() {
       .map((c) => ({ value: c, label: CATEGORY_LABEL[c] ?? c }))
       .sort((a, b) => a.label.localeCompare(b.label));
   }, [files.data]);
+
+  // After every hook: returning before a hook changes the hook count when the customer is switched (React #310).
+  if (!tid) return <NoTenant />;
 
   const filteredFiles = (files.data ?? []).filter((f) => {
     if (siteFilter.size > 0 && !siteFilter.has(f.siteId ?? '')) return false;
