@@ -3,6 +3,7 @@ import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Badge, Button, Card, Checkbox, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Dropdown, Field, MessageBar, MessageBarBody, Option, SearchBox, Spinner, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, makeStyles, shorthands, mergeClasses } from '@fluentui/react-components';
 import { Dialog } from '../../components/AppDialog';
 import { EyeRegular } from '@fluentui/react-icons';
+import { Link as RouterLink } from 'react-router';
 import { buildAutoAttendantFlowGraphFromLive, buildCallQueueFlowGraphFromLive, isCommonAreaPhone, TENANT_OBJECT_TYPE_LABELS, TENANT_POLICY_TYPE_LABELS, TENANT_POLICY_TYPES, type Paginated, type TenantEndpoint, type TenantObject, type TenantObjectType, type TenantPolicySummary, type TenantPolicyType, type TenantUserSummary, type TenantGroupSummary } from '@tvmf/shared';
 import { api, ApiError } from '../../api';
 import { useAuth } from '../../auth';
@@ -143,6 +144,17 @@ function LiveCallFlowDialog({ base, type, row, onClose }: { base: string; type: 
   );
 }
 
+/** The Site Data site a discovered voice app / resource account is already on, linked to that site's Site Data page. */
+function AssignedSiteCell({ o }: { o: TenantObject }) {
+  if (!o.site_id) return <Badge appearance="tint" color="informative">In Site Data, no site</Badge>;
+  const label = o.site_name ? `${o.site_code} — ${o.site_name}` : (o.site_code ?? 'Site');
+  return (
+    <RouterLink to={`/data-collection/sites/${o.site_id}`} title="Already on this site in Site Data">
+      {label}
+    </RouterLink>
+  );
+}
+
 /** Generic snapshot list for one object type. */
 export function ObjectsTable({
   base,
@@ -187,6 +199,8 @@ export function ObjectsTable({
     placeholderData: keepPreviousData,
   });
   const items = list.data?.items ?? [];
+  // Rows Site Data already holds show their site instead of "Add to site".
+  const addable = items.filter((o) => !o.in_site_data);
   const total = list.data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / limit));
   const cols = columns ?? [
@@ -227,15 +241,16 @@ export function ObjectsTable({
                   <TableHeaderCell>
                     <Checkbox
                       aria-label="Select all on this page"
-                      checked={items.length > 0 && items.every((o) => sel.has(o.id))}
-                      onChange={(_, d) => sel.setMany(items.map(toItem), !!d.checked)}
+                      checked={addable.length > 0 && addable.every((o) => sel.has(o.id))}
+                      disabled={addable.length === 0}
+                      onChange={(_, d) => sel.setMany(addable.map(toItem), !!d.checked)}
                     />
                   </TableHeaderCell>
                 )}
                 {cols.map((c) => (
                   <TableHeaderCell key={c.label}>{c.label}</TableHeaderCell>
                 ))}
-                {addToSite && <TableHeaderCell>Site (from number)</TableHeaderCell>}
+                {addToSite && <TableHeaderCell>Site</TableHeaderCell>}
                 <TableHeaderCell>Last seen</TableHeaderCell>
                 <TableHeaderCell />
               </TableRow>
@@ -245,7 +260,9 @@ export function ObjectsTable({
                 <TableRow key={o.id}>
                   {addToSite && (
                     <TableCell>
-                      <Checkbox aria-label={`Select ${o.display_name ?? o.object_key}`} checked={sel.has(o.id)} onChange={() => sel.toggle(toItem(o))} />
+                      {!o.in_site_data && (
+                        <Checkbox aria-label={`Select ${o.display_name ?? o.object_key}`} checked={sel.has(o.id)} onChange={() => sel.toggle(toItem(o))} />
+                      )}
                     </TableCell>
                   )}
                   {cols.map((c) => (
@@ -253,7 +270,17 @@ export function ObjectsTable({
                   ))}
                   {addToSite && (
                     <TableCell>
-                      <SuggestedSiteCell id={o.id} byId={sug.byId} mixedById={sug.mixedById} />
+                      {o.in_site_data ? (
+                        <div className={s.row}>
+                          <AssignedSiteCell o={o} />
+                          {/* Keep the "number is in another site's ranges" warning; drop the plain suggestion. */}
+                          {sug.byId.get(o.id) && sug.byId.get(o.id)!.state !== 'suggest' && (
+                            <SuggestedSiteCell id={o.id} byId={sug.byId} mixedById={new Map()} />
+                          )}
+                        </div>
+                      ) : (
+                        <SuggestedSiteCell id={o.id} byId={sug.byId} mixedById={sug.mixedById} />
+                      )}
                     </TableCell>
                   )}
                   <TableCell>{fmt(o.discovered_at)}</TableCell>
@@ -267,7 +294,7 @@ export function ObjectsTable({
                           Call flow
                         </Button>
                       )}
-                      {addToSite && (
+                      {addToSite && !o.in_site_data && (
                         <Button size="small" appearance="subtle" onClick={() => setAddItems([toItem(o)])}>
                           Add to site…
                         </Button>
