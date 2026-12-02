@@ -27,7 +27,11 @@ export type ValidationIssueCode =
   | 'usage_location'
   | 'number_type_missing'
   /** an auto attendant or call queue sends calls to shared voicemail with no Microsoft 365 group chosen (voicemail-groups.ts) */
-  | 'voicemail_group_missing';
+  | 'voicemail_group_missing'
+  /** E911 (docs/E911-LOCATIONS.md, C1b): a value Site Data collected that won't deploy as typed, or looks wrong (e911-process.ts) */
+  | 'e911_value'
+  /** E911: a civic address that isn't ready for Teams (not split, missing fields, a choice to make, not validated) */
+  | 'e911_address';
 
 export interface ValidationIssue {
   code: ValidationIssueCode;
@@ -156,7 +160,7 @@ export function hasValidationIssue(v: BuildRowValidation | null | undefined): bo
 
 /** One line of the Validation issues tab: an issue and the row it is on. */
 /** The Design & Build tabs an issue can be on - each is also the tab's own name, so "Open" goes straight to it. */
-export const BUILD_ISSUE_SHEETS = ['users', 'caps', 'resource-accounts', 'auto-attendants', 'call-queues'] as const;
+export const BUILD_ISSUE_SHEETS = ['users', 'caps', 'resource-accounts', 'auto-attendants', 'call-queues', 'e911'] as const;
 
 export interface BuildIssueRow {
   sheet: (typeof BUILD_ISSUE_SHEETS)[number];
@@ -179,6 +183,7 @@ const SHEET_EXPORT_LABEL: Record<BuildIssueRow['sheet'], string> = {
   'resource-accounts': 'Resource accounts',
   'auto-attendants': 'Auto attendants',
   'call-queues': 'Call queues',
+  e911: 'Emergency locations',
 };
 
 /** The one column the Microsoft 365 / Entra bulk member upload reads: UPNs under this exact title. */

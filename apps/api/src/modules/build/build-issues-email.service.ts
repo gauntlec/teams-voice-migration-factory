@@ -8,7 +8,7 @@ import { MailService } from '../../mail/mail.service';
 import { assertSiteInScope } from '../data-collection/site-scope';
 import { BuildService } from './build.service';
 
-const SHEET_LABEL = { users: 'User', caps: 'Common area phone', 'resource-accounts': 'Resource account', 'auto-attendants': 'Auto attendant', 'call-queues': 'Call queue' } as const;
+const SHEET_LABEL = { users: 'User', caps: 'Common area phone', 'resource-accounts': 'Resource account', 'auto-attendants': 'Auto attendant', 'call-queues': 'Call queue', e911: 'Emergency location' } as const;
 
 /**
  * Tells a site's contacts which issues on the Validation issues tab need resolving. An engineer picks the issues; the people it goes

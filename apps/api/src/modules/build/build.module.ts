@@ -5,6 +5,8 @@ import { DeploymentModule } from '../deployment/deployment.module';
 import { MailModule } from '../../mail/mail.module';
 import { FilesModule } from '../files/files.module';
 import { BuildController } from './build.controller';
+import { BuildE911Controller } from './build-e911.controller';
+import { BuildE911Service } from './build-e911.service';
 import { BuildIssuesEmailService } from './build-issues-email.service';
 import { BuildService } from './build.service';
 import { BuildValidationService } from './build-validation.service';
@@ -14,8 +16,8 @@ import { BuildValidationService } from './build-validation.service';
   // tenant" can trigger. DeploymentModule: DeploymentDocumentService, reused
   // for the Resource Account Request document. FilesModule: stores it.
   imports: [BrandingModule, TenantDiscoveryModule, DeploymentModule, FilesModule, MailModule],
-  controllers: [BuildController],
-  providers: [BuildService, BuildValidationService, BuildIssuesEmailService],
+  controllers: [BuildController, BuildE911Controller],
+  providers: [BuildService, BuildValidationService, BuildIssuesEmailService, BuildE911Service],
   exports: [BuildService],
 })
 export class BuildModule {}

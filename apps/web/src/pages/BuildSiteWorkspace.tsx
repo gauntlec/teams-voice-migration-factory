@@ -5,7 +5,7 @@ import { Link, useParams, useSearchParams } from 'react-router';
 import { Badge, Button, Card, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger, Spinner, Tab, TabList, Text, Tooltip, tokens, makeStyles } from '@fluentui/react-components';
 import { Dialog } from '../components/AppDialog';
 import { ArrowLeftRegular } from '@fluentui/react-icons';
-import { CALL_QUEUE_ROUTING_METHODS, NUMBER_TYPES, POLICY_KIND_GROUPS, POLICY_KIND_TO_TENANT_TYPE, POLICY_KINDS, RESOURCE_ACCOUNT_KINDS, type AutoAttendantCallFlow, type BuildIssueRow, type BuildRowValidation, type BuildSiteRollup, type CallQueueActionSettings, type FileRow, type Paginated, type TenantPolicySummary } from '@tvmf/shared';
+import { CALL_QUEUE_ROUTING_METHODS, NUMBER_TYPES, POLICY_KIND_GROUPS, POLICY_KIND_TO_TENANT_TYPE, POLICY_KINDS, RESOURCE_ACCOUNT_KINDS, type AutoAttendantCallFlow, type BuildIssueRow, type BuildRowValidation, type E911BuildView, type BuildSiteRollup, type CallQueueActionSettings, type FileRow, type Paginated, type TenantPolicySummary } from '@tvmf/shared';
 import { api, apiDownload, ApiError } from '../api';
 import { useAuth } from '../auth';
 import { Page } from '../components/Page';
@@ -25,6 +25,7 @@ import { CopyToSiteDataButton } from './build/copyToSiteData';
 import { RefreshFromTeamsButton } from './build/refreshFromTeams';
 import { AccessDialog } from './build/accessDialog';
 import { SharedCallingPopulateButton } from './build/sharedCallingPopulate';
+import { E911BuildTab } from './build/e911Tab';
 
 const useLocalStyles = makeStyles({
   statusWithAction: { display: 'inline-flex', alignItems: 'center', gap: '6px' },
@@ -58,6 +59,13 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
   const siteTools = canWrite && !embedded;
   // Lists: the whole site, or only a service request's rows.
   const listParams = { siteId, serviceRequestId: embedded?.requestId };
+
+  // E911 (docs/E911-LOCATIONS.md, C1b): the Emergency locations tab shows only while E911 is on for the site.
+  const e911Q = useQuery({
+    queryKey: ['build-e911', base, siteId],
+    enabled: !!tid && !embedded && !!siteId,
+    queryFn: () => api<E911BuildView>(`${base}/sites/${siteId}/e911`),
+  });
 
   const rollup = useQuery({
     queryKey: ['build-summary', tid],
@@ -600,6 +608,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
         <Tab value="shared-calling-policies">Shared calling</Tab>
         <Tab value="call-queues">Call queues</Tab>
         <Tab value="auto-attendants">Auto attendants</Tab>
+        {!embedded && e911Q.data?.on && <Tab value="e911">Emergency locations</Tab>}
         {!embedded && (
           <Tab value="issues">
             Validation issues
@@ -626,6 +635,17 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
           canDecide={canWrite}
           onDecide={(row, decision) => decideNumber.mutate({ row, decision })}
           deciding={decideNumber.isPending}
+        />
+      )}
+
+      {tab === 'e911' && !embedded && (
+        <E911BuildTab
+          base={base}
+          siteId={siteId}
+          query={e911Q}
+          canWrite={canWrite}
+          onOpenIssues={() => setTab('issues')}
+          onChanged={() => void qc.invalidateQueries({ queryKey: ['build-issues', tid, siteId] })}
         />
       )}
 

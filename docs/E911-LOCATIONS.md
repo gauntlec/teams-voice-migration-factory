@@ -1,6 +1,6 @@
 # Emergency locations (E911) - design and build plan (Phase C)
 
-Status: **approved, being built** (C0 and C1 built, see the [build log](#build-log)). Version 1.6, 1 December 2026.
+Status: **approved, being built** (C0, C1 and C1b built, see the [build log](#build-log)). Version 1.7, 1 December 2026.
 1.1 (2 November): approach checked against Microsoft Learn, see [section 9](#9-checked-against-microsoft-learn).
 1.2 (11 November): the feature request "E911 for Site Data, Design & Build, and Deployment" folded in (section 0): a
 per-site switch, the site contact confirming the address, the emergency calling policy and its notifications
@@ -20,6 +20,12 @@ where it is.
 tab shows only while E911 is on; internal subnets stay in the Subnets list on Network & E911, with a "Where it is"
 column there; and saving a site now keeps its additional addresses by id instead of replacing them, so the places in
 them aren't lost.
+1.7 (1 December): C1b built. Changes from sections 3 and 4: Design & Build's copy of each address is a new table,
+`build_e911_addresses`, rather than columns on the Site Data address; the link to Teams is worked out from the last
+Discovery sync each time it's shown, so the table stores only an engineer's choice (`live_link`), and the ids of addresses
+and places the deployment creates are stored in C3. "Split this address" uses Voxshift's own reading of the text (US,
+Canadian, UK and most European forms); the site's map pin has no structured address kept with it. The Design & Build
+tab is called **Emergency locations**; C2 adds the policies to Design & Build.
 
 Phase C of the build and deployment automation plan (Phase A: call forwarding, delegates and pickup groups;
 Phase B: call queues and auto attendants - both shipped). The first version of this plan (7 September 2026)
@@ -461,3 +467,25 @@ the address, its confirmation, each required item with nothing in it) is on the 
 progress as a Site Data blocker ("E911 still needs ..."), which also marks a finished Site Data stage as needing
 attention. `saveAddresses` now updates additional addresses in place (matched by id, or by the same text). Nothing
 changes in Teams. Tests: `packages/shared/src/e911.test.ts`, `tests/db/src/data-collection/site-e911-collect.db.test.ts`.
+
+**C1b - process in Design & Build** (1 December 2026). Tenant migration `0106_e911_build_addresses` adds
+`build_e911_addresses`: one row per site address (main or additional) once an engineer splits or saves it, holding the
+civic address fields, the Site Data text it was split from, and `live_link`. The rules are in
+`packages/shared/src/e911-process.ts`: `splitE911Address` (house number and suffix, directions, street suffix in USPS
+spelling, city, state, postal code, a country at the end; unit and suite parts left out, as Teams has places for them),
+`e911AddressMissing` (company name, house number, street, city, postal code, a two-letter country, the state in the US,
+Canada, Israel and Italy, and the map pin except in Australia and Japan), `sameCivicAddress` (section 4.1: country,
+postal code with a US ZIP+4 read as the ZIP, house number, and the street compared as a whole ignoring case, punctuation
+and abbreviations), `samePlaceName` (section 4.2), and the checks on collected values (BSSID with a `*` only at the end,
+chassis ID, internal subnet: a valid address and mask, not a host address, not a public one; trusted IP: valid, not a
+private one; network site subnets written as address/mask). Design & Build > **Emergency locations** (only while E911 is
+on) shows what Site Data collected with counts and problems, each address as Site Data has it, its fields (proposed until
+split, editable after), the map pin, what Teams would still need, how it stands against Teams ("In Teams" with its
+validation status and any differences, "Choose which one" when several match, "Will be created"), and its places ("In
+Teams" or "Will be created"). Routes `GET sites/:siteId/e911`, `POST sites/:siteId/e911/addresses/:ref/split`, `PATCH
+sites/:siteId/e911/addresses/:ref` (`build:read` / `build:write`; `ref` is `main` or an additional address's id). The
+Validation issues tab gains an **Emergency locations** sheet (codes `e911_address` and `e911_value`): an address not
+split yet, changed in Site Data since, with several matches, not validated in Teams, or different from Teams (warnings),
+an address to be created with fields missing (blocks), and each collected value that won't deploy (blocks) or looks wrong
+(warning). They go into the issues email and the handover pack like the others. Nothing changes in Teams. Tests:
+`packages/shared/src/e911-process.test.ts`, `tests/db/src/build/build-e911.db.test.ts`.
