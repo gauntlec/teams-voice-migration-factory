@@ -41,7 +41,7 @@ const disabledForSharedCalling = (values: Record<string, string>) => !!values['p
 export function identityFields(policyFields: FieldDef[], numberChoicesFor: (row: Row | null) => Choice[], opts: { unanswered?: boolean } = {}): FieldDef[] {
   return [
     { key: 'upn', label: 'UPN', required: true, placeholder: 'user@customer.com' },
-    { key: 'phone_number_id', label: 'Phone number', type: 'ref', choices: numberChoicesFor, disabledWhen: disabledForSharedCalling },
+    { key: 'phone_number_id', label: 'Phone number', type: 'ref', searchable: true, choices: numberChoicesFor, disabledWhen: disabledForSharedCalling },
     { key: 'did', label: 'DID (if not yet in inventory)', disabledWhen: disabledForSharedCalling },
     { key: 'number_type', label: 'Number type', type: 'select', options: NUMBER_TYPES, disabledWhen: disabledForSharedCalling },
     { key: 'revoke_ev', label: 'Revoke Enterprise Voice', type: 'boolean' },

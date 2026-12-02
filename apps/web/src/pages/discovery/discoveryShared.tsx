@@ -2,8 +2,7 @@ import { useState } from 'react';
 import { Badge, Button, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Tab, TabList, Text, makeStyles, shorthands, tokens } from '@fluentui/react-components';
 import { Dialog } from '../../components/AppDialog';
 import { CheckmarkRegular, ChevronLeftRegular, ChevronRightRegular, CopyRegular } from '@fluentui/react-icons';
-import { TENANT_OBJECT_CHANGE_KIND_LABELS, type Paginated, type TenantDiscoveryChangeCounts, type TenantDiscoveryRun, type TenantObject, type TenantObjectChangeKind, type TenantObjectType } from '@tvmf/shared';
-import { api } from '../../api';
+import { TENANT_OBJECT_CHANGE_KIND_LABELS, type TenantDiscoveryChangeCounts, type TenantDiscoveryRun, type TenantObject, type TenantObjectChangeKind, type TenantObjectType } from '@tvmf/shared';
 import { JsonTree } from '../../components/JsonTree';
 import { Page } from '../../components/Page';
 
@@ -236,19 +235,8 @@ export function JsonDialog({ title, data, onClose }: { title: string; data: unkn
  * is fetched either way, best-effort (capped at 200), to resolve a person
  * target's UPN instead of a raw Entra object id.
  */
-/** Reads every page of a paginated list (200 at a time, up to 50,000 rows), as one page-shaped result. */
-export async function fetchAllPages<T>(path: string): Promise<Paginated<T>> {
-  const sep = path.endsWith('?') ? '' : path.includes('?') ? '&' : '?';
-  const items: T[] = [];
-  let total = 0;
-  for (let page = 1; page <= 250; page++) {
-    const res = await api<Paginated<T>>(`${path}${sep}page=${page}&limit=200`);
-    items.push(...res.items);
-    total = res.total;
-    if (items.length >= res.total || res.items.length === 0) break;
-  }
-  return { items, total, page: 1, limit: items.length };
-}
+/** Reads every page of a paginated list; it lives in lib/fetchAllPages.ts, and is re-exported here for the Discovery pages. */
+export { fetchAllPages } from '../../lib/fetchAllPages';
 
 export type TabKey =
   | 'overview'

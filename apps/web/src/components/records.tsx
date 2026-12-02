@@ -54,6 +54,7 @@ import { api, ApiError } from '../api';
 import { AutoGrowTextarea } from './AutoGrowTextarea';
 import { DataTable } from './DataTable';
 import { DangerText } from './ui';
+import { SearchableChoiceCombobox } from './SearchableChoiceCombobox';
 
 const useLocalStyles = makeStyles({
   mb12: { marginBottom: '12px' },
@@ -98,6 +99,8 @@ export interface FieldDef {
   /** For 'select': what to show for each option, when that differs from the stored value. */
   optionLabels?: Readonly<Record<string, string>>;
   choices?: Choice[] | ((row: Row | null) => Choice[]);
+  /** For 'ref' with a long list of phone numbers: a box that can be typed or pasted into, filtered by digits (SearchableChoiceCombobox). */
+  searchable?: boolean;
   required?: boolean;
   placeholder?: string;
   default?: string;
@@ -567,6 +570,13 @@ export function RecordDialog({
                       disabled={disabled}
                       placeholder={f.type === 'string-array' ? f.placeholder : undefined}
                       onChange={(_, d) => setValues((v) => ({ ...v, [f.key]: d.value }))}
+                    />
+                  ) : f.type === 'ref' && f.searchable ? (
+                    <SearchableChoiceCombobox
+                      choices={resolveChoices(f)}
+                      value={values[f.key] ?? ''}
+                      disabled={disabled}
+                      onChange={(v) => setValues((prev) => ({ ...prev, [f.key]: v }))}
                     />
                   ) : f.type === 'select' || f.type === 'ref' ? (
                     <Dropdown

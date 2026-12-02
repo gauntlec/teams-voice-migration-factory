@@ -5,6 +5,7 @@ import { Badge, Button, Spinner, Tab, TabList, Text , makeStyles, shorthands, to
 import { ArrowLeftRegular, ArrowUploadRegular, WarningRegular } from '@fluentui/react-icons';
 import { portDue, portStageText, E911_MAIN_PLACE, CALLER_ID_OPTIONS, FLOW_KINDS, NETWORK_LOCATIONS, NETWORK_SCOPES, NETWORK_TYPES, NUMBER_RANGE_KINDS, NUMBER_RANGE_KIND_LABELS, type NumberRangeKind, RESOURCE_ACCOUNT_KINDS, VOICEMAIL_PROMPT_LANGUAGES, type AutoAttendantWizardAnswers, type CallQueueWizardAnswers, type Paginated, type TenantUserSummary, callFlowDefaultsForSite, visualFlowFromRows, type VisualCallFlow, type VisualFlowRow } from '@tvmf/shared';
 import { api, ApiError } from '../api';
+import { fetchAvailableNumbers } from '../lib/fetchAllPages';
 import { useAuth } from '../auth';
 import { AutoAttendantWizard } from '../components/AutoAttendantWizard';
 import { CallQueueWizard } from '../components/CallQueueWizard';
@@ -66,14 +67,11 @@ export function SiteWorkspace() {
     queryFn: () => api<Choice[]>(`${base}/sites/${siteId}/e911/places`),
   });
 
-  // Available numbers for this site, for the phone-number pickers.
+  // Available numbers for this site, for the phone-number pickers: every page of them, not only the first 200.
   const avail = useQuery({
     queryKey: ['site-avail-numbers', tid, siteId],
     enabled: !!tid && !!siteId,
-    queryFn: () =>
-      api<Paginated<{ id: string; e164: string }>>(
-        `${base}/numbers?siteId=${siteId}&status=available&limit=200`,
-      ),
+    queryFn: () => fetchAvailableNumbers(base, siteId),
   });
 
   const availableChoices: Choice[] = useMemo(
