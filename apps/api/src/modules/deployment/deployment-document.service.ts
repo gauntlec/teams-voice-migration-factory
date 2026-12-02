@@ -62,6 +62,11 @@ const OBJECT_TYPE_LABEL: Record<DeploymentPreviewRow['objectType'], string> = {
   emergency_call_routing_policy: 'Emergency Call Routing Policy',
   civic_address: 'Emergency Address',
   lis_location: 'Emergency Place',
+  lis_subnet: 'Emergency Subnet',
+  lis_wireless_access_point: 'Emergency Wi-Fi Access Point',
+  lis_switch: 'Emergency Switch',
+  lis_port: 'Emergency Switch Port',
+  trusted_ip: 'Trusted IP Address',
 };
 
 export interface DeploymentDocumentInput {

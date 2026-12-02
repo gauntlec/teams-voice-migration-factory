@@ -864,16 +864,16 @@ async function handleDeploymentRun(job: Job) {
   // places in them, before anything that uses them. What Teams gives a new address or place is read back straight away and kept,
   // so the places in a new address use it, the users planned below can be given it, and a re-run doesn't make a second copy.
   if (scope.sheets.includes('emergency')) {
-    const { calls, notDeployed } = await planE911SiteCalls(scoped, scope.siteId);
+    const { calls, notDeployed, befores } = await planE911SiteCalls(scoped, scope.siteId);
     for (const n of notDeployed) await recordNotDeployed({ objectType: n.objectType, id: n.id, upn: n.name }, n.reason);
     const failedVars = new Set<string>();
-    for (const call of calls) {
+    for (const [i, call] of calls.entries()) {
       const civic = call.parameters.CivicAddressId as { $var?: string } | string | undefined;
       if (call.objectType === 'lis_location' && typeof civic === 'object' && civic?.$var && failedVars.has(civic.$var)) {
         await recordNotDeployed({ objectType: call.objectType, id: call.objectId ?? '', upn: String(call.parameters.Location ?? '') }, 'Its civic address could not be created in this run.');
         continue;
       }
-      const result = await runCall(call);
+      const result = await runCall(call, befores[i]);
       if (result === 'failed' && call.assignTo) failedVars.add(call.assignTo);
       const props = E911_CAPTURE[call.cmdlet];
       if (result !== 'applied' || !props || !call.assignTo || !call.objectId || !exec.readVar) continue;

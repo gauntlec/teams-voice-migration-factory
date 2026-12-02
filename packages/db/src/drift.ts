@@ -26,6 +26,16 @@ const TABLE_OF = {
   shared_calling_policy: 'build_shared_calling_policies',
   call_queue: 'build_call_queues',
   auto_attendant: 'build_auto_attendants',
+  // E911 (C3, C4): each step's own row, for when it was last edited
+  emergency_calling_policy: 'build_emergency_calling_policies',
+  emergency_call_routing_policy: 'build_emergency_call_routing_policies',
+  civic_address: 'build_e911_addresses',
+  lis_location: 'discovery_locations',
+  lis_subnet: 'discovery_network',
+  lis_wireless_access_point: 'discovery_wireless_access_points',
+  lis_switch: 'discovery_switches',
+  lis_port: 'discovery_switch_ports',
+  trusted_ip: 'discovery_trusted_ips',
 } as const;
 
 const iso = (v: unknown) => new Date(v as string).toISOString();
@@ -122,8 +132,7 @@ function rowDifferences(row: DeploymentPreviewRow, evidence: string[]): SettingD
 
 /** Works out a site's drift from the stored live state and saves it (deployment_drift), replacing the last check. */
 export async function computeSiteDrift(s: Scoped, siteId: string, runId: string | null = null): Promise<SiteDriftSummary> {
-  // Drift for emergency locations comes with C4 (Discovery reading LIS subnets and the rest); until then the emergency step is left out.
-  const preview = await previewSiteChanges(s, { siteId, sheets: DEPLOYMENT_SHEETS.filter((x) => x !== 'emergency') });
+  const preview = await previewSiteChanges(s, { siteId, sheets: [...DEPLOYMENT_SHEETS] });
   const evidence = await annotateDrift(s, preview);
   const [history, lastSyncAt] = await Promise.all([rowDeploymentHistory(s, preview.filter((r) => r.drift).map((r) => r.rowId)), lastCompletedSyncAt(s)]);
   const rows: DriftRow[] = preview

@@ -147,6 +147,12 @@ export function Discovery() {
         <>
           <ObjectsTable base={base} type="emergency_location" columns={[{ label: 'Location', render: (o) => o.display_name ?? o.object_key }, { label: 'Address', render: (o) => [o.data.HouseNumber, o.data.StreetName].filter((v) => v != null && v !== '').join(' ') || '—' }, { label: 'City', render: (o) => str(o, 'City') }, { label: 'Country', render: (o) => str(o, 'CountryOrRegion') }]} />
           <ObjectsTable base={base} type="civic_address" columns={[{ label: 'Address', render: (o) => o.display_name ?? o.object_key }, { label: 'City', render: (o) => str(o, 'City') }, { label: 'Validated', render: (o) => str(o, 'ValidationStatus') }]} />
+          {/* E911 C4: what dynamic emergency calling uses to find where a Teams client is */}
+          <ObjectsTable base={base} type="lis_subnet" columns={[{ label: 'Subnet', render: (o) => o.object_key }, { label: 'Location ID', render: (o) => str(o, 'LocationId') }, { label: 'Description', render: (o) => str(o, 'Description') }]} />
+          <ObjectsTable base={base} type="lis_wireless_access_point" columns={[{ label: 'BSSID', render: (o) => o.object_key }, { label: 'Location ID', render: (o) => str(o, 'LocationId') }, { label: 'Description', render: (o) => str(o, 'Description') }]} />
+          <ObjectsTable base={base} type="lis_switch" columns={[{ label: 'Chassis ID', render: (o) => o.object_key }, { label: 'Location ID', render: (o) => str(o, 'LocationId') }, { label: 'Description', render: (o) => str(o, 'Description') }]} />
+          <ObjectsTable base={base} type="lis_port" columns={[{ label: 'Switch | port', render: (o) => o.object_key }, { label: 'Location ID', render: (o) => str(o, 'LocationId') }, { label: 'Description', render: (o) => str(o, 'Description') }]} />
+          <ObjectsTable base={base} type="trusted_ip" columns={[{ label: 'IP address', render: (o) => o.object_key }, { label: 'Mask', render: (o) => str(o, 'MaskBits') }, { label: 'Description', render: (o) => str(o, 'Description') }]} />
         </>
       )}
 

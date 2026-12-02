@@ -12,7 +12,7 @@ import type { EmergencyNumber } from './e911-policies';
  */
 
 /** The objects this step plans, as deployment_changes.object_type. */
-export const E911_DEPLOY_OBJECT_TYPES = ['emergency_calling_policy', 'emergency_call_routing_policy', 'civic_address', 'lis_location'] as const;
+export const E911_DEPLOY_OBJECT_TYPES = ['emergency_calling_policy', 'emergency_call_routing_policy', 'civic_address', 'lis_location', 'lis_subnet', 'lis_wireless_access_point', 'lis_switch', 'lis_port', 'trusted_ip'] as const;
 export type E911DeployObjectType = (typeof E911_DEPLOY_OBJECT_TYPES)[number];
 
 /** The ids the worker reads back from a call that created something, by cmdlet (TeamsExecutor.readVar). */
@@ -206,4 +206,62 @@ export function planLisLocation(place: { id: string; name: string }, civicAddres
     objectId: place.id,
     assignTo: lisLocationVar(place.id),
   };
+}
+
+/* --------------------- dynamic emergency calling (C4) --------------------- */
+
+/** Section 6 step 3: the network identifiers Teams matches a client against (Wi-Fi, switch/port, switch, subnet), each to a place. */
+export const E911_NETWORK_OBJECT_TYPES = ['lis_subnet', 'lis_wireless_access_point', 'lis_switch', 'lis_port', 'trusted_ip'] as const;
+export type E911NetworkObjectType = (typeof E911_NETWORK_OBJECT_TYPES)[number];
+
+const NETWORK_CMDLET = {
+  lis_subnet: 'Set-CsOnlineLisSubnet',
+  lis_wireless_access_point: 'Set-CsOnlineLisWirelessAccessPoint',
+  lis_switch: 'Set-CsOnlineLisSwitch',
+  lis_port: 'Set-CsOnlineLisPort',
+} as const;
+
+/** The Remove- for each, by the parameters that identify it (rollback of something a run added). */
+export const NETWORK_REMOVE: Record<keyof typeof NETWORK_CMDLET, { cmdlet: string; keys: string[] }> = {
+  lis_subnet: { cmdlet: 'Remove-CsOnlineLisSubnet', keys: ['Subnet'] },
+  lis_wireless_access_point: { cmdlet: 'Remove-CsOnlineLisWirelessAccessPoint', keys: ['BSSID'] },
+  lis_switch: { cmdlet: 'Remove-CsOnlineLisSwitch', keys: ['ChassisID'] },
+  lis_port: { cmdlet: 'Remove-CsOnlineLisPort', keys: ['ChassisID', 'PortID'] },
+};
+
+/**
+ * Set-CsOnlineLisSubnet / -WirelessAccessPoint / -Switch / -Port: adds the identifier, or moves it to the place. Nothing when Teams
+ * already has it at that place. `identify` is the cmdlet's identifying parameters, e.g. { Subnet: '10.20.0.0' }.
+ */
+export function planNetworkIdentifier(
+  objectType: keyof typeof NETWORK_CMDLET,
+  rowId: string,
+  identify: Record<string, string>,
+  locationId: string,
+  description: string,
+  liveLocationId: string | null | undefined,
+): CmdletInvocation[] {
+  if (liveLocationId && liveLocationId.toLowerCase() === locationId.toLowerCase()) return [];
+  return [
+    {
+      cmdlet: NETWORK_CMDLET[objectType],
+      parameters: { ...identify, LocationId: locationId, Description: description },
+      objectType,
+      objectId: rowId,
+      ...(liveLocationId ? { differences: [{ setting: 'Emergency location', design: locationId, teams: liveLocationId }] } : {}),
+    },
+  ];
+}
+
+/** New-CsTenantTrustedIPAddress for a trusted IP Teams doesn't have. One Teams has already is left as it is. */
+export function planTrustedIp(rowId: string, ip: string, mask: number | null, description: string, inTeams: boolean): CmdletInvocation[] {
+  if (inTeams) return [];
+  return [
+    {
+      cmdlet: 'New-CsTenantTrustedIPAddress',
+      parameters: { IPAddress: ip.trim(), ...(mask != null ? { MaskBits: mask } : {}), Description: description },
+      objectType: 'trusted_ip',
+      objectId: rowId,
+    },
+  ];
 }

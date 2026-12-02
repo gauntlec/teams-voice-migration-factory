@@ -1,3 +1,4 @@
+import type { DeploymentPreviewRow } from './index';
 /*
  * Drift: a Design & Build row that was deployed, has not been edited since, and no longer matches what Teams has.
  * Someone changed it outside Voxshift (Teams Admin Center, PowerShell). A row edited after its last deployment is a
@@ -46,7 +47,7 @@ export type DriftRowState = DriftState | 'kept';
 /** A drifted row as stored after a sync and shown on the Drift view. */
 export interface DriftRow {
   rowId: string;
-  objectType: 'user' | 'cap' | 'resource_account' | 'call_queue' | 'auto_attendant' | 'shared_calling_policy';
+  objectType: DeploymentPreviewRow['objectType'];
   name: string;
   state: DriftRowState;
   /** `kept` rows: what differs, in words. */
@@ -91,6 +92,16 @@ export const DRIFT_ACCEPTABLE: Record<DriftRow['objectType'], boolean> = {
   call_queue: true,
   resource_account: false,
   shared_calling_policy: false,
+  // E911: put back by deploying again (Teams' copy is never taken into the design)
+  emergency_calling_policy: false,
+  emergency_call_routing_policy: false,
+  civic_address: false,
+  lis_location: false,
+  lis_subnet: false,
+  lis_wireless_access_point: false,
+  lis_switch: false,
+  lis_port: false,
+  trusted_ip: false,
 };
 
 /** Cmdlets that "Accept into design" covers for a user or common area phone (calling settings and voicemail). */

@@ -453,5 +453,10 @@ export function e911CallName(call: CmdletInvocation): string {
   const p = call.parameters;
   if (call.objectType === 'civic_address') return [p.HouseNumber, p.StreetName, p.StreetSuffix, p.City].filter(Boolean).join(' ') || 'Civic address';
   if (call.objectType === 'lis_location') return String(p.Location ?? 'Place');
+  if (call.objectType === 'lis_subnet') return `Subnet ${String(p.Subnet ?? '')}`;
+  if (call.objectType === 'lis_wireless_access_point') return `Wi-Fi access point ${String(p.BSSID ?? '')}`;
+  if (call.objectType === 'lis_switch') return `Switch ${String(p.ChassisID ?? '')}`;
+  if (call.objectType === 'lis_port') return `Port ${String(p.PortID ?? '')} on ${String(p.ChassisID ?? '')}`;
+  if (call.objectType === 'trusted_ip') return `Trusted IP ${String(p.IPAddress ?? '')}`;
   return String(p.Identity ?? call.objectType);
 }

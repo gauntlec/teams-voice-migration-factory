@@ -30,9 +30,14 @@ export const OBJECT_TYPE_LABEL: Record<DeploymentPreviewRow['objectType'], strin
   emergency_call_routing_policy: 'Emergency call routing policy',
   civic_address: 'Emergency address',
   lis_location: 'Emergency place',
+  lis_subnet: 'Emergency subnet',
+  lis_wireless_access_point: 'Emergency Wi-Fi access point',
+  lis_switch: 'Emergency switch',
+  lis_port: 'Emergency switch port',
+  trusted_ip: 'Trusted IP address',
 };
 
-export const GROUP_ORDER: DeploymentPreviewRow['objectType'][] = ['emergency_calling_policy', 'emergency_call_routing_policy', 'civic_address', 'lis_location', 'shared_calling_policy', 'user', 'cap', 'resource_account', 'call_queue', 'auto_attendant'];
+export const GROUP_ORDER: DeploymentPreviewRow['objectType'][] = ['emergency_calling_policy', 'emergency_call_routing_policy', 'civic_address', 'lis_location', 'lis_subnet', 'lis_wireless_access_point', 'lis_switch', 'lis_port', 'trusted_ip', 'shared_calling_policy', 'user', 'cap', 'resource_account', 'call_queue', 'auto_attendant'];
 
 export const RESULT_BADGE_COLOR: Record<string, 'success' | 'danger' | 'informative' | 'subtle'> = {
   applied: 'success',

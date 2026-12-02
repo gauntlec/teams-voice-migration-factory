@@ -259,6 +259,42 @@ export const STEP_CMDLETS: Record<TenantDiscoveryStep, CmdletSpec[]> = {
         [r.HouseNumber, r.StreetName, r.City].filter(Boolean).map(String).join(' ') ||
         null,
     },
+    // E911 C4 (docs/E911-LOCATIONS.md): the network identifiers dynamic emergency calling maps to places, and the trusted IPs.
+    // Teams returns the property names in more than one case (Bssid / BSSID), so each key reads either.
+    {
+      command: 'Get-CsOnlineLisSubnet',
+      objectType: 'lis_subnet',
+      key: (r) => s(r.Subnet),
+      name: (r) => s(r.Description) ?? s(r.Subnet),
+    },
+    {
+      command: 'Get-CsOnlineLisWirelessAccessPoint',
+      objectType: 'lis_wireless_access_point',
+      key: (r) => s(r.Bssid ?? r.BSSID),
+      name: (r) => s(r.Description) ?? s(r.Bssid ?? r.BSSID),
+    },
+    {
+      command: 'Get-CsOnlineLisSwitch',
+      objectType: 'lis_switch',
+      key: (r) => s(r.ChassisId ?? r.ChassisID),
+      name: (r) => s(r.Description) ?? s(r.ChassisId ?? r.ChassisID),
+    },
+    {
+      command: 'Get-CsOnlineLisPort',
+      objectType: 'lis_port',
+      key: (r) => {
+        const chassis = s(r.ChassisId ?? r.ChassisID);
+        const port = s(r.PortId ?? r.PortID);
+        return chassis && port ? `${chassis}|${port}` : null;
+      },
+      name: (r) => s(r.Description) ?? s(r.PortId ?? r.PortID),
+    },
+    {
+      command: 'Get-CsTenantTrustedIPAddress',
+      objectType: 'trusted_ip',
+      key: (r) => s(r.IPAddress) ?? s(r.Identity),
+      name: (r) => s(r.Description) ?? s(r.IPAddress) ?? s(r.Identity),
+    },
   ],
   voice_apps: [
     {

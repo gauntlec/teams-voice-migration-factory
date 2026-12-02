@@ -1,5 +1,6 @@
 import { isGlobalPolicyName, renderStatement, type VarRef } from './deployment';
 import { GRANT_CMDLET_POLICY, lineUriToNumber, type IdentityBeforeState } from './deployment-verify';
+import { NETWORK_REMOVE } from './e911-deploy';
 
 /* ========================================================================
  * Rollback script for a live deployment run - generated from the run's own
@@ -98,6 +99,24 @@ export function planRollback(changes: RollbackChangeInput[]): RollbackPlan {
       const id = String(c.after?.CivicAddressId ?? '');
       if (id) step('remove the civic address this run created (Teams refuses while a number or place uses it)', 'Remove-CsOnlineLisCivicAddress', { CivicAddressId: id });
       else cant('the id Teams gave the new address was not read back - remove it in Teams admin center if it is not wanted');
+      continue;
+    }
+
+    // E911 (C4): a network identifier back to the place it pointed at, or removed if this run added it; a trusted IP it added, removed.
+    const net = NETWORK_REMOVE[c.object_type as keyof typeof NETWORK_REMOVE];
+    if (net) {
+      if (!captured || !('locationId' in b)) {
+        notCaptured();
+        continue;
+      }
+      const ids = Object.fromEntries(net.keys.map((k) => [k, p[k]]));
+      const what = net.keys.map((k) => String(p[k])).join(' ');
+      if (b.locationId) step(`${what} back to its previous place ${b.locationId}`, c.cmdlet, { ...ids, LocationId: b.locationId });
+      else step(`remove ${what}, which this run added`, net.cmdlet, ids);
+      continue;
+    }
+    if (c.object_type === 'trusted_ip' && c.cmdlet === 'New-CsTenantTrustedIPAddress') {
+      step(`remove the trusted IP ${String(p.IPAddress)} this run added`, 'Remove-CsTenantTrustedIPAddress', { Identity: p.IPAddress });
       continue;
     }
 
