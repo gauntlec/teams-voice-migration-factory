@@ -376,6 +376,14 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
   const [aaFlowFor, setAaFlowFor] = useState<Row | null>(null);
   const [cqFlowFor, setCqFlowFor] = useState<Row | null>(null);
 
+  // E911 (C2): the places a row can be given, while E911 is on. A hook, so it stays above the early returns below.
+  const e911On = !!e911Q.data?.on;
+  const placesQ = useQuery({
+    queryKey: ['e911-place-choices', tid, siteId],
+    enabled: !!tid && e911On,
+    queryFn: () => api<Choice[]>(`/t/${tid}/discovery/sites/${siteId}/e911/places`),
+  });
+
   if (!tid) return <NoTenant />;
   if (rollup.isLoading) return <Spinner label="Loading site…" />;
   if (rollup.isError) return <LoadError message={(rollup.error as Error).message} />;
@@ -383,14 +391,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
   const site = rollup.data?.find((r) => r.id === siteId);
   if (!site) return <LoadError message="Site not found." />;
 
-  // Grouped (Calling, Routing and dialling, ...) so the 17 policies read as sections rather than one long list.
   // Where each user, common area phone and resource account is for emergency calls (E911 C2), while E911 is on for the site.
-  const e911On = !!e911Q.data?.on;
-  const placesQ = useQuery({
-    queryKey: ['e911-place-choices', tid, siteId],
-    enabled: !!tid && e911On,
-    queryFn: () => api<Choice[]>(`/t/${tid}/discovery/sites/${siteId}/e911/places`),
-  });
   const emergencyPlaceChoices = (row: Row | null): Choice[] => {
     const cur = row?.emergency_place ? String(row.emergency_place) : '';
     const live = cur.startsWith('live:') ? [{ value: cur, label: `A location only in Teams (${cur.slice(5)})` }] : [];
@@ -408,6 +409,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
     ? [{ key: 'emergency_place', label: "Emergency location (empty = the site's default: main address, whole building)", type: 'ref', choices: emergencyPlaceChoices, full: true }]
     : [];
 
+  // Grouped (Calling, Routing and dialling, ...) so the 17 policies read as sections rather than one long list.
   const policyFields: FieldDef[] = POLICY_KIND_GROUPS.flatMap((g) =>
     POLICY_KINDS.filter((k) => k.group === g).map<FieldDef>((k) => ({
       key: `policy_ids.${k.key}`,
