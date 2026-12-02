@@ -31,7 +31,7 @@ describe('Auto Attendant graph from Design & Build', () => {
       name: 'Main line',
       operator: null,
       defaultCallFlow: flow,
-      afterHoursCallFlow: null,
+      afterHoursCallFlow: flow,
       holidayCallFlows: [],
       hasPhoneNumber: true,
       resourceAccounts: [{ name: 'aa-main', upn: 'aa-main@contoso.test', number: '+442070001000' }],
@@ -47,7 +47,7 @@ describe('Auto Attendant graph from Design & Build', () => {
   });
 
   it('draws nothing extra for an attendant with no resource account or schedule', () => {
-    const aa = { buildId: 'a2', name: 'Menu', operator: null, defaultCallFlow: flow, afterHoursCallFlow: null, holidayCallFlows: [] };
+    const aa = { buildId: 'a2', name: 'Menu', operator: null, defaultCallFlow: flow, afterHoursCallFlow: flow, holidayCallFlows: [] };
     const g = buildAutoAttendantFlowGraphFromDesign(aa, [aa], []);
     expect(g.nodes.find((n) => n.id === 'aa:a2')!.details).toEqual([]);
     expect(g.nodes.find((n) => n.id === 'aa:a2:business_hours')!.details).toEqual([]);
@@ -95,7 +95,8 @@ describe('Design & Build diagram with a transfer to a voice app outside the site
     // the agents are listed on the queue (one box under it), not drawn as a box each
     expect(queue.agents).toEqual(['agent.one@contoso.test']);
     expect(g.nodes.some((n) => n.label === 'agent.one@contoso.test')).toBe(false);
-    expect(g.edges.some((e) => e.label === 'No input' && e.target === 'cq:23fa0565-93af-4c1f-802b-d21c8aa19291')).toBe(true);
+    // it only forwards every call, 24/7: one line straight from the attendant
+    expect(g.edges.some((e) => e.source === 'aa:aa-1' && e.label === 'Every call, 24/7' && e.target === 'cq:23fa0565-93af-4c1f-802b-d21c8aa19291')).toBe(true);
   });
 });
 
@@ -255,5 +256,112 @@ describe('call flow recommendations', () => {
     expect(cover.queues).toEqual([{ name: 'Sales', agents: 1, routing: '' }]);
     expect(cover.holidays).toEqual([{ name: 'Christmas', owner: 'Main', dates: ['Fri 25 Dec 2026 – Mon 28 Dec 2026'] }]);
     expect(cover.warnings.map((w) => w.where)).toEqual(['Sales']);
+  });
+});
+
+// Bug report: an auto attendant that forwards every call to an outside number, 24/7, was drawn with a "Business hours" box and an "Operator" line.
+describe('Auto Attendant open 24/7, and its operator', () => {
+  const ext = { kind: 'external' as const, number: '+15555550100' };
+  const forwardAll = { greetings: [], menu: { options: [{ dtmf: 'Automatic' as const, action: 'TransferCallToTarget' as const, target: ext }] } };
+  const base = { buildId: 'fwd', name: 'Forward line', operator: null, defaultCallFlow: forwardAll, afterHoursCallFlow: null, holidayCallFlows: [], resourceAccounts: [{ name: 'ra-forward', number: '+15555550199' }] };
+
+  it('draws one "Every call, 24/7" line straight to the number, with no hours box and no Operator line', () => {
+    const aa = { ...base, operator: ext };
+    const g = buildAutoAttendantFlowGraphFromDesign(aa, [aa], []);
+    expect(g.nodes.map((n) => n.id)).toEqual(['aa:fwd', 'ext:+15555550100']);
+    expect(g.edges.map((e) => [e.source, e.label, e.target])).toEqual([['aa:fwd', 'Every call, 24/7', 'ext:+15555550100']]);
+    expect(g.nodes[0]!.details).toEqual(['Resource account: ra-forward', 'Number: +15555550199', 'Operator: +15555550100']);
+    expect(callFlowSummary(g).hours).toEqual([{ name: 'Forward line', lines: ['Open 24/7'] }]);
+  });
+
+  it('shows an "All hours (24/7)" box, keeping the business_hours id, when the attendant greets callers first', () => {
+    const aa = { ...base, defaultCallFlow: { ...forwardAll, greetings: [{ type: 'Text' as const, text: 'Thank you for calling.' }] }, timeZone: 'GMT Standard Time' };
+    const g = buildAutoAttendantFlowGraphFromDesign(aa, [aa], []);
+    const box = g.nodes.find((n) => n.id === 'aa:fwd:business_hours')!;
+    expect([box.label, box.details]).toEqual(['All hours (24/7)', ['Open 24/7']]);
+    expect(g.edges.map((e) => [e.source, e.label, e.target])).toEqual([
+      ['aa:fwd', '24/7', 'aa:fwd:business_hours'],
+      ['aa:fwd:business_hours', 'Every call', 'ext:+15555550100'],
+    ]);
+    expect(callFlowSummary(g).hours).toEqual([{ name: 'Forward line', lines: ['Open 24/7'] }]);
+  });
+
+  it('says "All other times" after the holidays, and keeps the time zone they are read in', () => {
+    const aa = { ...base, timeZone: 'GMT Standard Time', holidayCallFlows: [{ name: 'Christmas', callFlow: { greetings: [], menu: { options: [{ dtmf: 'Automatic' as const, action: 'DisconnectCall' as const }] } } }] };
+    const g = buildAutoAttendantFlowGraphFromDesign(aa, [aa], []);
+    expect(g.edges.filter((e) => e.source === 'aa:fwd').map((e) => e.label)).toEqual(['1. Holiday', '2. All other times']);
+    expect(g.nodes.find((n) => n.id === 'aa:fwd:business_hours')!.details).toEqual(['Open 24/7', 'Time zone: GMT Standard Time']);
+  });
+
+  it('keeps Business hours and After hours when there is an after-hours call flow', () => {
+    const aa = { ...base, afterHoursCallFlow: forwardAll };
+    const g = buildAutoAttendantFlowGraphFromDesign(aa, [aa], []);
+    expect(g.nodes.find((n) => n.id === 'aa:fwd:business_hours')!.label).toBe('Business hours');
+    expect(g.edges.filter((e) => e.source === 'aa:fwd').map((e) => e.label)).toEqual(['2. Business hours', '3. After hours']);
+  });
+
+  describe('operator', () => {
+    const jo = { kind: 'user' as const, upn: 'jo@contoso.test' };
+    const menuFlow = { greetings: [], menu: { options: [{ dtmf: 'Tone0' as const, action: 'TransferCallToOperator' as const }, { dtmf: 'Tone1' as const, action: 'DisconnectCall' as const }] } };
+    const aa = (voiceResponseEnabled: boolean) => ({ ...base, operator: jo, defaultCallFlow: menuFlow, voiceResponseEnabled });
+
+    it('is a line on the attendant box when callers cannot say "operator"; Press 0 still leads to it', () => {
+      const g = buildAutoAttendantFlowGraphFromDesign(aa(false), [aa(false)], []);
+      expect(g.nodes.find((n) => n.id === 'aa:fwd')!.details).toContain('Operator: jo@contoso.test');
+      expect(g.edges.some((e) => e.branch === 'operator')).toBe(false);
+      expect(g.edges.find((e) => e.target === 'user:jo@contoso.test')).toMatchObject({ source: 'aa:fwd:business_hours', label: 'Press 0' });
+    });
+
+    it('is a "Say "operator"" line from the attendant when voice inputs are on', () => {
+      const g = buildAutoAttendantFlowGraphFromDesign(aa(true), [aa(true)], []);
+      expect(g.edges.find((e) => e.branch === 'operator')).toMatchObject({ source: 'aa:fwd', target: 'user:jo@contoso.test', label: 'Say "operator"' });
+      expect(g.nodes.find((n) => n.id === 'aa:fwd')!.details?.some((d) => d.startsWith('Operator:'))).toBe(false);
+    });
+
+    it('is not drawn as a line when every call is forwarded anyway, even with voice inputs on', () => {
+      const fwd = { ...base, operator: ext, voiceResponseEnabled: true };
+      const g = buildAutoAttendantFlowGraphFromDesign(fwd, [fwd], []);
+      expect(g.edges.some((e) => e.branch === 'operator')).toBe(false);
+      expect(g.nodes[0]!.details).toContain('Operator: +15555550100');
+    });
+  });
+
+  describe('from the live tenant', () => {
+    const fwdData = (over: Record<string, unknown> = {}) => ({
+      Identity: 'aa-fwd',
+      Operator: { Id: 'tel:+15555550100', Type: 4 },
+      DefaultCallFlow: { Id: 'cf0', Greetings: [], Menu: { MenuOptions: [{ DtmfResponse: 100, Action: 2, CallTarget: { Id: 'tel:+15555550100', Type: 4 } }] } },
+      CallFlows: [],
+      CallHandlingAssociations: [],
+      ...over,
+    });
+    const live = (data: Record<string, unknown>, schedules: { key: string; data: Record<string, unknown> }[] = []) =>
+      buildAutoAttendantFlowGraphFromLive({ name: 'Forward line', data }, [{ name: 'Forward line', data }], [], schedules);
+
+    it('draws one "Every call, 24/7" line when there is no After hours association, and the operator as a line on the box', () => {
+      const g = live(fwdData());
+      expect(g.edges.map((e) => [e.source, e.label, e.target])).toEqual([['aa:aa-fwd', 'Every call, 24/7', 'ext:tel:+15555550100']]);
+      expect(g.nodes[0]!.details).toEqual(['Operator: +15555550100']);
+    });
+
+    it('shows the "All hours (24/7)" box when it greets callers, and Business hours / After hours when it has an After hours association', () => {
+      const greeted = live(fwdData({ DefaultCallFlow: { Id: 'cf0', Greetings: [{ ActiveType: 1, TextToSpeechPrompt: 'Hello' }], Menu: { MenuOptions: [{ DtmfResponse: 100, Action: 2, CallTarget: { Id: 'tel:+15555550100', Type: 4 } }] } } }));
+      expect(greeted.nodes.find((n) => n.id === 'aa:aa-fwd:business_hours')).toMatchObject({ label: 'All hours (24/7)', details: ['Open 24/7'] });
+      expect(greeted.edges.find((e) => e.target === 'aa:aa-fwd:business_hours')!.label).toBe('24/7');
+
+      const hours = live(fwdData({ CallFlows: [{ Id: 'cf1', Greetings: [], Menu: { MenuOptions: [{ DtmfResponse: 100, Action: 1 }] } }], CallHandlingAssociations: [{ Type: 0, ScheduleId: 'sch1', CallFlowId: 'cf1' }] }));
+      expect(hours.nodes.find((n) => n.id === 'aa:aa-fwd:business_hours')!.label).toBe('Business hours');
+      expect(hours.edges.filter((e) => e.source === 'aa:aa-fwd').map((e) => e.label)).toEqual(['2. Business hours', '3. After hours']);
+    });
+
+    it('draws "Say "operator"" from the attendant only with VoiceResponseEnabled and a menu to say it at', () => {
+      const menu = { Id: 'cf0', Greetings: [], Menu: { MenuOptions: [{ DtmfResponse: 1, Action: 1 }] } };
+      const on = live(fwdData({ VoiceResponseEnabled: true, DefaultCallFlow: menu }));
+      expect(on.edges.find((e) => e.branch === 'operator')).toMatchObject({ source: 'aa:aa-fwd', label: 'Say "operator"', target: 'ext:tel:+15555550100' });
+      const off = live(fwdData({ VoiceResponseEnabled: false, DefaultCallFlow: menu }));
+      expect(off.edges.some((e) => e.branch === 'operator')).toBe(false);
+      expect(off.nodes.some((n) => n.id === 'ext:tel:+15555550100')).toBe(false);
+      expect(off.nodes[0]!.details).toEqual(['Operator: +15555550100']);
+    });
   });
 });

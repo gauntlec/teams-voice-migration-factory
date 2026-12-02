@@ -68,14 +68,14 @@ export interface CallFlowNode {
   warnings?: string[];
 }
 
-/** Which schedule branch an edge belongs to - 'operator' is the AA-level -Operator link, not schedule-tied. */
+/** Which schedule branch an edge belongs to - 'operator' is the AA-level -Operator link (saying "operator"), not schedule-tied. */
 export type CallFlowBranch = 'business_hours' | 'after_hours' | 'holiday' | 'operator' | 'overflow' | 'timeout' | 'no_agent';
 
 export interface CallFlowEdge {
   id: string;
   source: string;
   target: string;
-  /** "Press 1"/"No input" or the branch's own short label (Business hours/Overflow/Timeout/No agents/Operator). */
+  /** "Press 1"/"Every call" or the branch's own short label (Business hours/24/7/Overflow/Timeout/No agents/Say "operator"). */
   label: string;
   branch: CallFlowBranch;
   /** e.g. a holiday's own name, when branch is 'holiday'. */
@@ -137,6 +137,12 @@ class GraphBuilder {
     }
     this.edgeIndexByPair.set(key, this.edges.length);
     this.edges.push({ id: `e${this.edges.length}:${source}->${target}`, source, target, label, branch, branchLabel });
+  }
+
+  /** Adds one line under a box that is already drawn (e.g. an auto attendant's operator, known only once its menus have been walked). */
+  addDetail(id: string, line: string): void {
+    const n = this.nodes.get(id);
+    if (n && !n.details?.includes(line)) n.details = [...(n.details ?? []), line];
   }
 
   /** Adds a whole graph built elsewhere (nodes deduped by id, edges merged like any other). */
@@ -246,9 +252,24 @@ const SCHEDULE_ORDER = { holiday: 1, business_hours: 2, after_hours: 3 } as cons
 const scheduleEdgeLabel = (branch: 'holiday' | 'business_hours' | 'after_hours') =>
   `${SCHEDULE_ORDER[branch]}. ${branch === 'holiday' ? 'Holiday' : branch === 'business_hours' ? 'Business hours' : 'After hours'}`;
 
+/**
+ * The schedule box of an auto attendant with no after-hours call flow: Teams then uses its default call flow at every hour (only a holiday
+ * comes first). Its id keeps the `:business_hours` suffix, so everything keyed on that box (the PDF cover's hours) still finds it.
+ */
+const ALL_HOURS_LABEL = 'All hours (24/7)';
+const OPEN_24_7 = 'Open 24/7';
+/** The line from an auto attendant straight to where it sends every call, when that is all it does (no greeting, no menu, no hours, no holidays). */
+const EVERY_CALL_24_7 = 'Every call, 24/7';
+/** The line label of an always-open attendant's schedule box: "24/7", or "2. All other times" after its holidays. */
+const allHoursEdgeLabel = (hasHolidays: boolean) => (hasHolidays ? `${SCHEDULE_ORDER.business_hours}. All other times` : '24/7');
+
+/** A call flow that only forwards every call (one Automatic option): the caller is never asked anything, so cannot say "operator" there. */
+const forwardsOnly = (cf: { menu: { options: { dtmf: string }[] } }) => cf.menu.options.length === 1 && cf.menu.options[0]!.dtmf === 'Automatic';
+
 /** A voice command only belongs on the diagram when callers can use it: Teams keeps them on attendants with voice inputs off. */
 function dtmfLabel(dtmf: string, voiceCommand?: string): string {
-  if (dtmf === 'Automatic') return 'No input';
+  // Automatic: Teams takes the action without waiting for the caller ("Redirect call" in the admin centre) - every call goes there.
+  if (dtmf === 'Automatic') return 'Every call';
   const key = `Press ${dtmf.replace(/^Tone/, '')}`;
   return voiceCommand?.trim() ? `${key} or say "${voiceCommand.trim()}"` : key;
 }
@@ -352,6 +373,22 @@ function resourceAccountDetails(accounts: CallFlowResourceAccount[] | undefined)
     if (ra.number) out.push(`Number: ${ra.number.replace(/^tel:/i, '')}`);
   }
   return out;
+}
+
+/**
+ * An auto attendant's operator. In Teams a caller reaches it only through a menu option (drawn with that option) or, with voice inputs on, by
+ * saying "operator" at a menu. So the line from the attendant itself is drawn only then - and not when the operator is where its "every call"
+ * forward already goes; otherwise the operator is a line on the attendant's box. `peek` names the operator's box without drawing it; `resolve` draws it.
+ */
+function addAaOperator(b: GraphBuilder, rootId: string, canSayOperator: boolean, automaticTargets: Set<string>, peek: () => CallFlowNode | undefined, resolve: () => string | undefined): void {
+  const node = peek();
+  if (!node) return;
+  if (canSayOperator && !automaticTargets.has(node.id)) {
+    const targetId = resolve();
+    if (targetId) b.addEdge(rootId, targetId, 'Say "operator"', 'operator');
+    return;
+  }
+  b.addDetail(rootId, `Operator: ${node.label}`);
 }
 
 /* ============================ Design & Build ============================ */
@@ -501,7 +538,8 @@ export function buildAutoAttendantFlowGraphFromDesign(
   /** What Teams has, for a menu option that transfers to a voice app outside this site (kept by its Teams id): drawn, with its agents and routing, from the discovered data. */
   live?: LiveVoiceApps,
 ): CallFlowGraph {
-  const b = new GraphBuilder();
+  // `let`: peekTarget swaps in a scratch builder for a moment (see there).
+  let b = new GraphBuilder();
   const aaById = new Map(allAutoAttendants.map((a) => [a.buildId, a]));
   const cqById = new Map(allCallQueues.map((cq) => [cq.buildId, cq]));
   const visitedAa = new Set<string>();
@@ -543,7 +581,7 @@ export function buildAutoAttendantFlowGraphFromDesign(
       case 'user':
         return entity.upn ? b.ensureNode({ id: `user:${entity.upn.toLowerCase()}`, kind: 'person', label: entity.upn }) : undefined;
       case 'external':
-        return entity.number ? b.ensureNode({ id: `ext:${entity.number}`, kind: 'external_number', label: entity.number }) : undefined;
+        return entity.number ? b.ensureNode({ id: `ext:${entity.number}`, kind: 'external_number', label: entity.number.replace(/^tel:/i, '') }) : undefined;
       case 'voicemail':
         return b.ensureNode({ id: 'voicemail', kind: 'voicemail', label: 'Voicemail' });
       case 'shared_voicemail':
@@ -555,25 +593,40 @@ export function buildAutoAttendantFlowGraphFromDesign(
     }
   };
 
-  const walkMenuOption = (sourceId: string, opt: AutoAttendantMenuOption, owner: DesignAutoAttendantInput, branch: CallFlowBranch) => {
-    const label = dtmfLabel(opt.dtmf, owner.voiceResponseEnabled ? opt.voiceResponse : undefined);
+  /** The box an entity WOULD be drawn as, without drawing it (resolveTarget run against a scratch builder that is then thrown away). */
+  const peekTarget = (entity: AutoAttendantCallableEntity): CallFlowNode | undefined => {
+    const real = b;
+    b = new GraphBuilder();
+    try {
+      const id = resolveTarget(entity);
+      return id ? b.build().nodes.find((n) => n.id === id) : undefined;
+    } finally {
+      b = real;
+    }
+  };
+
+  /** Draws one menu option's line; returns the box it leads to. `edgeLabel` replaces the usual "Press 1" / "Every call". */
+  const walkMenuOption = (sourceId: string, opt: AutoAttendantMenuOption, owner: DesignAutoAttendantInput, branch: CallFlowBranch, edgeLabel?: string): string | undefined => {
+    const label = edgeLabel ?? dtmfLabel(opt.dtmf, owner.voiceResponseEnabled ? opt.voiceResponse : undefined);
     if (opt.action === 'DisconnectCall') {
-      b.addEdge(sourceId, b.ensureNode({ id: 'disconnect', kind: 'disconnect', label: 'Disconnect' }), label, branch);
-      return;
+      const targetId = b.ensureNode({ id: 'disconnect', kind: 'disconnect', label: 'Disconnect' });
+      b.addEdge(sourceId, targetId, label, branch);
+      return targetId;
     }
     if (opt.action === 'TransferCallToOperator') {
       const targetId = resolveTarget(owner.operator ?? undefined) ?? b.ensureNode({ id: 'operator', kind: 'operator', label: 'Operator (not configured)' });
       b.addEdge(sourceId, targetId, label, branch);
-      return;
+      return targetId;
     }
     if (opt.action === 'Announcement') {
       const text = opt.prompt?.type === 'Text' ? opt.prompt.text : undefined;
-      b.addEdge(sourceId, b.ensureNode({ id: `${sourceId}:announce:${opt.dtmf}`, kind: 'announcement', label: 'Announcement', sublabel: text ? snippet([text], false) : undefined }), label, branch);
-      return;
+      const targetId = b.ensureNode({ id: `${sourceId}:announce:${opt.dtmf}`, kind: 'announcement', label: 'Announcement', sublabel: text ? snippet([text], false) : undefined });
+      b.addEdge(sourceId, targetId, label, branch);
+      return targetId;
     }
     if (opt.action === 'TransferCallToTarget') {
       const targetId = resolveTarget(opt.target);
-      if (!targetId) return;
+      if (!targetId) return undefined;
       b.addEdge(sourceId, targetId, label, branch);
       if (opt.target?.kind === 'call_queue' && opt.target.buildId && !visitedCq.has(opt.target.buildId)) {
         visitedCq.add(opt.target.buildId);
@@ -586,7 +639,9 @@ export function buildAutoAttendantFlowGraphFromDesign(
         const target = aaById.get(opt.target.buildId);
         if (target) expandAa(target);
       }
+      return targetId;
     }
+    return undefined;
   };
 
   function expandAa(a: DesignAutoAttendantInput): void {
@@ -599,7 +654,12 @@ export function buildAutoAttendantFlowGraphFromDesign(
       badge: a.hasPhoneNumber ? FRONT_DOOR_BADGE : undefined,
       details: [...resourceAccountDetails(a.resourceAccounts), ...dialByNameDetails(a.userNameExtension)],
     });
-    const hoursDetails = [...(a.schedule?.weekly ? formatWeeklyHours(a.schedule.weekly) : []), ...(a.timeZone ? [`Time zone: ${a.timeZone}`] : [])];
+    // No after-hours call flow: Teams uses the default call flow at every hour, whatever weekly hours are on record.
+    const allHours = !a.afterHoursCallFlow;
+    const holidays = a.holidayCallFlows.length > 0;
+    const timeZone = a.timeZone ? [`Time zone: ${a.timeZone}`] : [];
+    const hoursDetails = allHours ? [OPEN_24_7, ...(holidays ? timeZone : [])] : [...(a.schedule?.weekly ? formatWeeklyHours(a.schedule.weekly) : []), ...timeZone];
+    const automaticTargets = new Set<string>();
     const addBranch = (cf: AutoAttendantCallFlow | null, key: string, branchLabel: string, branch: 'business_hours' | 'after_hours' | 'holiday', details?: string[]) => {
       if (!cf) return;
       const tooLong = longMenuWarning(cf.menu.options);
@@ -611,16 +671,26 @@ export function buildAutoAttendantFlowGraphFromDesign(
         details: key === 'business_hours' ? hoursDetails : details?.length ? details : undefined,
         warnings: tooLong ? [tooLong] : undefined,
       });
-      b.addEdge(rootId, branchId, scheduleEdgeLabel(branch), branch);
-      for (const opt of cf.menu.options) walkMenuOption(branchId, opt, a, branch);
+      b.addEdge(rootId, branchId, key === 'business_hours' && allHours ? allHoursEdgeLabel(holidays) : scheduleEdgeLabel(branch), branch);
+      for (const opt of cf.menu.options) {
+        const targetId = walkMenuOption(branchId, opt, a, branch);
+        if (targetId && opt.dtmf === 'Automatic') automaticTargets.add(targetId);
+      }
     };
-    // In the order Teams checks them: a holiday first, then business hours; any other time is after hours.
-    a.holidayCallFlows.forEach((h, i) => addBranch(h.callFlow, `holiday${i}`, `Holiday: ${h.name}`, 'holiday', formatHolidayDates(h.schedule?.fixed?.ranges)));
-    addBranch(a.defaultCallFlow, 'business_hours', 'Business hours', 'business_hours');
-    addBranch(a.afterHoursCallFlow, 'after_hours', 'After hours', 'after_hours');
+    const def = a.defaultCallFlow;
+    if (allHours && !holidays && def && !designGreeting(def) && forwardsOnly(def) && def.menu.options[0]!.action !== 'Announcement') {
+      // It only forwards every call, at every hour: one line straight from the attendant, no schedule box in between.
+      const targetId = walkMenuOption(rootId, def.menu.options[0]!, a, 'business_hours', EVERY_CALL_24_7);
+      if (targetId) automaticTargets.add(targetId);
+    } else {
+      // In the order Teams checks them: a holiday first, then business hours; any other time is after hours.
+      a.holidayCallFlows.forEach((h, i) => addBranch(h.callFlow, `holiday${i}`, `Holiday: ${h.name}`, 'holiday', formatHolidayDates(h.schedule?.fixed?.ranges)));
+      addBranch(def, 'business_hours', allHours ? ALL_HOURS_LABEL : 'Business hours', 'business_hours');
+      addBranch(a.afterHoursCallFlow, 'after_hours', 'After hours', 'after_hours');
+    }
     if (a.operator) {
-      const targetId = resolveTarget(a.operator);
-      if (targetId) b.addEdge(rootId, targetId, 'Operator', 'operator');
+      const flows = [def, a.afterHoursCallFlow, ...a.holidayCallFlows.map((h) => h.callFlow)].filter((cf): cf is AutoAttendantCallFlow => !!cf);
+      addAaOperator(b, rootId, a.voiceResponseEnabled === true && flows.some((cf) => !forwardsOnly(cf)), automaticTargets, () => peekTarget(a.operator!), () => resolveTarget(a.operator!));
     }
   }
 
@@ -829,7 +899,8 @@ export function buildAutoAttendantFlowGraphFromLive(
   /** tenant resource accounts by object id (what an AA's ApplicationInstances hold), so the front door can name its account and number. */
   resourceAccountsByObjectId?: Map<string, CallFlowResourceAccount>,
 ): CallFlowGraph {
-  const b = new GraphBuilder();
+  // `let`: peekTarget swaps in a scratch builder for a moment (see there).
+  let b = new GraphBuilder();
   const aaByIdentity = new Map<string, LiveAutoAttendantInput>();
   const nameByIdentity = new Map<string, { name: string; kind: 'auto_attendant' | 'call_queue' }>();
   for (const a of allAutoAttendants) {
@@ -868,7 +939,7 @@ export function buildAutoAttendantFlowGraphFromLive(
 
   const resolveTarget = (ref: LiveCallableEntityRef | undefined): string | undefined => {
     if (!ref) return undefined;
-    if (ref.kind === 'external' && ref.number) return b.ensureNode({ id: `ext:${ref.number}`, kind: 'external_number', label: ref.number });
+    if (ref.kind === 'external' && ref.number) return b.ensureNode({ id: `ext:${ref.number}`, kind: 'external_number', label: ref.number.replace(/^tel:/i, '') });
     if (ref.kind === 'user' && ref.liveId) {
       const upn = usersByEntraId?.get(ref.liveId.toLowerCase());
       return b.ensureNode({ id: `user:${ref.liveId}`, kind: 'person', label: upn ?? `User (${ref.liveId.slice(0, 8)}…)` });
@@ -892,37 +963,53 @@ export function buildAutoAttendantFlowGraphFromLive(
     return undefined;
   };
 
-  const walkMenuOption = (sourceId: string, opt: LiveMenuOption, owner: LiveAutoAttendantInput, branch: CallFlowBranch) => {
-    const label = dtmfLabel(opt.dtmf, owner.data.VoiceResponseEnabled === true ? opt.voiceResponse : undefined);
+  /** The box a target WOULD be drawn as, without drawing it (resolveTarget run against a scratch builder that is then thrown away). */
+  const peekTarget = (ref: LiveCallableEntityRef): CallFlowNode | undefined => {
+    const real = b;
+    b = new GraphBuilder();
+    try {
+      const id = resolveTarget(ref);
+      return id ? b.build().nodes.find((n) => n.id === id) : undefined;
+    } finally {
+      b = real;
+    }
+  };
+
+  /** Draws one menu option's line; returns the box it leads to. `edgeLabel` replaces the usual "Press 1" / "Every call". */
+  const walkMenuOption = (sourceId: string, opt: LiveMenuOption, owner: LiveAutoAttendantInput, branch: CallFlowBranch, edgeLabel?: string): string | undefined => {
+    const label = edgeLabel ?? dtmfLabel(opt.dtmf, owner.data.VoiceResponseEnabled === true ? opt.voiceResponse : undefined);
     if (opt.action === 'DisconnectCall') {
-      b.addEdge(sourceId, b.ensureNode({ id: 'disconnect', kind: 'disconnect', label: 'Disconnect' }), label, branch);
-      return;
+      const targetId = b.ensureNode({ id: 'disconnect', kind: 'disconnect', label: 'Disconnect' });
+      b.addEdge(sourceId, targetId, label, branch);
+      return targetId;
     }
     if (opt.action === 'TransferCallToOperator') {
       const targetId = resolveTarget(parseLiveCallTarget(owner.data.Operator)) ?? b.ensureNode({ id: 'operator', kind: 'operator', label: 'Operator (not configured)' });
       b.addEdge(sourceId, targetId, label, branch);
-      return;
+      return targetId;
     }
     if (opt.action === 'Announcement') {
       const text = opt.prompt?.type === 'Text' ? opt.prompt.text : undefined;
-      b.addEdge(sourceId, b.ensureNode({ id: `${sourceId}:announce:${opt.dtmf}`, kind: 'announcement', label: 'Announcement', sublabel: text ? snippet([text], false) : undefined }), label, branch);
-      return;
+      const targetId = b.ensureNode({ id: `${sourceId}:announce:${opt.dtmf}`, kind: 'announcement', label: 'Announcement', sublabel: text ? snippet([text], false) : undefined });
+      b.addEdge(sourceId, targetId, label, branch);
+      return targetId;
     }
     const targetId = resolveTarget(opt.target);
-    if (!targetId) return;
+    if (!targetId) return undefined;
     b.addEdge(sourceId, targetId, label, branch);
     const appIdentity = voiceAppIdentity(opt.target);
-    if (!appIdentity) return;
+    if (!appIdentity) return targetId;
     const key = appIdentity.toLowerCase();
     const cq = cqByIdentity.get(key);
     if (cq && !visitedCq.has(key)) {
       visitedCq.add(key);
       liveCqAgents(b, cq, usersByEntraId);
       liveCqActionEdges(b, cq, usersByEntraId, resolveVoiceAppNode);
-      return;
+      return targetId;
     }
     const nextAa = aaByIdentity.get(key);
     if (nextAa) expandAa(nextAa);
+    return targetId;
   };
 
   function expandAa(a: LiveAutoAttendantInput): void {
@@ -943,10 +1030,21 @@ export function buildAutoAttendantFlowGraphFromLive(
     const associations = Array.isArray(a.data.CallHandlingAssociations) ? (a.data.CallHandlingAssociations as Record<string, unknown>[]) : [];
     const afterHoursAssoc = associations.find((cha) => cha.Type === 0 && typeof cha.ScheduleId === 'string');
     const hoursSchedule = afterHoursAssoc ? parseLiveSchedule(scheduleByKey.get(afterHoursAssoc.ScheduleId as string)) : undefined;
-    const hoursDetails = [
-      ...(hoursSchedule?.weekly ? formatWeeklyHours(hoursSchedule.weekly) : []),
-      ...(typeof a.data.TimeZoneId === 'string' && a.data.TimeZoneId ? [`Time zone: ${a.data.TimeZoneId}`] : []),
-    ];
+    const timeZone = typeof a.data.TimeZoneId === 'string' && a.data.TimeZoneId ? [`Time zone: ${a.data.TimeZoneId}`] : [];
+
+    const callFlowsById = new Map((Array.isArray(a.data.CallFlows) ? (a.data.CallFlows as Record<string, unknown>[]) : []).map((cf) => [cf.Id as string, cf]));
+    const handled = associations.flatMap((cha) => {
+      const cfRaw = typeof cha.CallFlowId === 'string' ? callFlowsById.get(cha.CallFlowId) : undefined;
+      const parsedCf = cfRaw ? parseLiveCallFlow(cfRaw) : undefined;
+      return parsedCf ? [{ cha, cfRaw, parsedCf }] : [];
+    });
+    const holidayFlows = handled.filter((h) => h.cha.Type === 1);
+    const afterHoursFlows = handled.filter((h) => h.cha.Type === 0);
+    // No After hours association (CallHandlingAssociations Type 0): Teams uses the default call flow at every hour.
+    const allHours = afterHoursFlows.length === 0;
+    const holidays = holidayFlows.length > 0;
+    const hoursDetails = allHours ? [OPEN_24_7, ...(holidays ? timeZone : [])] : [...(hoursSchedule?.weekly ? formatWeeklyHours(hoursSchedule.weekly) : []), ...timeZone];
+    const automaticTargets = new Set<string>();
     const addBranch = (cf: LiveCallFlow | undefined, branchKey: string, branchLabel: string, branch: 'business_hours' | 'after_hours' | 'holiday', details?: string[]) => {
       if (!cf) return;
       const tooLong = longMenuWarning(cf.menu.options);
@@ -958,32 +1056,33 @@ export function buildAutoAttendantFlowGraphFromLive(
         details: branchKey === 'business_hours' ? hoursDetails : details?.length ? details : undefined,
         warnings: tooLong ? [tooLong] : undefined,
       });
-      b.addEdge(rootId, branchId, scheduleEdgeLabel(branch), branch);
-      for (const opt of cf.menu.options) walkMenuOption(branchId, opt, a, branch);
+      b.addEdge(rootId, branchId, branchKey === 'business_hours' && allHours ? allHoursEdgeLabel(holidays) : scheduleEdgeLabel(branch), branch);
+      for (const opt of cf.menu.options) {
+        const targetId = walkMenuOption(branchId, opt, a, branch);
+        if (targetId && opt.dtmf === 'Automatic') automaticTargets.add(targetId);
+      }
     };
 
-    // In the order Teams checks them: holidays first, then business hours; any other time is after hours.
-    const callFlowsById = new Map((Array.isArray(a.data.CallFlows) ? (a.data.CallFlows as Record<string, unknown>[]) : []).map((cf) => [cf.Id as string, cf]));
-    const handled = (Array.isArray(a.data.CallHandlingAssociations) ? (a.data.CallHandlingAssociations as Record<string, unknown>[]) : []).flatMap((cha) => {
-      const cfRaw = typeof cha.CallFlowId === 'string' ? callFlowsById.get(cha.CallFlowId) : undefined;
-      const parsedCf = cfRaw ? parseLiveCallFlow(cfRaw) : undefined;
-      return parsedCf ? [{ cha, cfRaw, parsedCf }] : [];
-    });
-    let holidayIdx = 0;
-    for (const { cha, cfRaw, parsedCf } of handled) {
-      if (cha.Type !== 1) continue;
-      const scheduleRaw = typeof cha.ScheduleId === 'string' ? scheduleByKey.get(cha.ScheduleId) : undefined;
-      const scheduleName = typeof scheduleRaw?.Name === 'string' ? scheduleRaw.Name : typeof cfRaw?.Name === 'string' ? (cfRaw.Name as string) : 'Holiday';
-      addBranch(parsedCf, `holiday${holidayIdx}`, `Holiday: ${scheduleName}`, 'holiday', formatHolidayDates(parseLiveSchedule(scheduleRaw)?.fixed?.ranges));
-      holidayIdx++;
+    const def = parseLiveCallFlow(a.data.DefaultCallFlow);
+    if (allHours && !holidays && def && !liveGreeting(def) && forwardsOnly(def) && def.menu.options[0]!.action !== 'Announcement') {
+      // It only forwards every call, at every hour: one line straight from the attendant, no schedule box in between.
+      const targetId = walkMenuOption(rootId, def.menu.options[0]!, a, 'business_hours', EVERY_CALL_24_7);
+      if (targetId) automaticTargets.add(targetId);
+    } else {
+      // In the order Teams checks them: holidays first, then business hours; any other time is after hours.
+      holidayFlows.forEach(({ cha, cfRaw, parsedCf }, i) => {
+        const scheduleRaw = typeof cha.ScheduleId === 'string' ? scheduleByKey.get(cha.ScheduleId) : undefined;
+        const scheduleName = typeof scheduleRaw?.Name === 'string' ? scheduleRaw.Name : typeof cfRaw?.Name === 'string' ? (cfRaw.Name as string) : 'Holiday';
+        addBranch(parsedCf, `holiday${i}`, `Holiday: ${scheduleName}`, 'holiday', formatHolidayDates(parseLiveSchedule(scheduleRaw)?.fixed?.ranges));
+      });
+      addBranch(def, 'business_hours', allHours ? ALL_HOURS_LABEL : 'Business hours', 'business_hours');
+      for (const { parsedCf } of afterHoursFlows) addBranch(parsedCf, 'after_hours', 'After hours', 'after_hours');
     }
-    addBranch(parseLiveCallFlow(a.data.DefaultCallFlow), 'business_hours', 'Business hours', 'business_hours');
-    for (const { cha, parsedCf } of handled) if (cha.Type === 0) addBranch(parsedCf, 'after_hours', 'After hours', 'after_hours');
 
     const operatorRef = parseLiveCallTarget(a.data.Operator);
     if (operatorRef) {
-      const targetId = resolveTarget(operatorRef);
-      if (targetId) b.addEdge(rootId, targetId, 'Operator', 'operator');
+      const flows = [def, ...handled.map((h) => h.parsedCf)].filter((cf): cf is LiveCallFlow => !!cf);
+      addAaOperator(b, rootId, a.data.VoiceResponseEnabled === true && flows.some((cf) => !forwardsOnly(cf)), automaticTargets, () => peekTarget(operatorRef), () => resolveTarget(operatorRef));
     }
   }
 
@@ -1011,7 +1110,10 @@ export function callFlowSummary(graph: CallFlowGraph): CallFlowSummary {
     return byId.get(n.id.slice(0, i))?.label ?? '';
   };
   const out: CallFlowSummary = { numbers: [], hours: [], holidays: [], queues: [], warnings: [] };
+  // An attendant that only forwards every call has no hours box: its one line says it is open 24/7.
+  const allHoursForward = new Set(graph.edges.filter((e) => e.label === EVERY_CALL_24_7).map((e) => e.source));
   for (const n of graph.nodes) {
+    if (allHoursForward.has(n.id)) out.hours.push({ name: n.label, lines: [OPEN_24_7] });
     if (isVoiceApp(n)) {
       let current: { name: string; resourceAccount: string; number: string } | undefined;
       for (const d of n.details ?? []) {
