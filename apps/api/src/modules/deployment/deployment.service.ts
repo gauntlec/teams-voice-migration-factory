@@ -32,7 +32,7 @@ import { assertSiteInScope } from '../data-collection/site-scope';
 import { FilesService } from '../files/files.service';
 import { DeploymentDocumentService } from './deployment-document.service';
 
-type SheetName = 'users' | 'caps' | 'resource_accounts' | 'shared_calling_policies' | 'call_queues' | 'auto_attendants';
+type SheetName = 'emergency' | 'users' | 'caps' | 'resource_accounts' | 'shared_calling_policies' | 'call_queues' | 'auto_attendants';
 
 @Injectable()
 export class DeploymentService {
@@ -441,7 +441,7 @@ export class DeploymentService {
     if (dep.status !== 'completed' && dep.status !== 'failed') throw new ConflictException('This run has not finished yet.');
     const changes = await s
       .selectFrom('deployment_changes')
-      .select(['seq', 'object_type', 'cmdlet', 'parameters', 'before', 'result'])
+      .select(['seq', 'object_type', 'cmdlet', 'parameters', 'before', 'after', 'result'])
       .where('deployment_id', '=', id)
       .orderBy('seq')
       .execute();
@@ -453,6 +453,7 @@ export class DeploymentService {
         cmdlet: c.cmdlet,
         parameters: c.parameters as Record<string, unknown> | null,
         before: c.before as Record<string, unknown> | null,
+        after: c.after as Record<string, unknown> | null,
         result: c.result,
       })),
       { deploymentId: id, finishedAt: dep.finished_at ? new Date(dep.finished_at).toISOString() : null },

@@ -1,6 +1,6 @@
 # Emergency locations (E911) - design and build plan (Phase C)
 
-Status: **approved, being built** (C0, C1, C1b and C2 built, see the [build log](#build-log)). Version 1.8, 1 December 2026.
+Status: **approved, being built** (C0 to C3 built; C3 not yet tried against a real tenant, see the [build log](#build-log)). Version 1.9, 1 December 2026.
 1.1 (2 November): approach checked against Microsoft Learn, see [section 9](#9-checked-against-microsoft-learn).
 1.2 (11 November): the feature request "E911 for Site Data, Design & Build, and Deployment" folded in (section 0): a
 per-site switch, the site contact confirming the address, the emergency calling policy and its notifications
@@ -35,6 +35,15 @@ one"); a row with a policy chosen is never changed. The separate settings for 93
 notify anyone. The check that a place's address is in the same country as the number is left to C3, where the numbers'
 countries are known; the validation gate (section 4.5) shows as the address's "Not validated in Teams" warning until the
 deployment (C3) leaves those location steps out.
+1.9 (1 December): C3 built, tested against simulated Teams only. Changes from sections 4 and 6: the ids Teams gives a
+new address are read back from a PowerShell variable the address call keeps (`CmdletInvocation.assignTo`,
+`TeamsExecutor.readVar`), and the places in a new address use that variable directly, so the exported script works the
+same way; places a deployment created are kept in `build_e911_places`. Number locations are only set for an address
+Discovery reads as validated, so a number in a new address gets its location on a later run, once it has been validated
+in Teams admin center and synced. Shared Calling policies now deploy before users (they used to run after, so a new
+one's grant failed the first time). Verify leaves the location-only command out of its verdict (the targeted re-check
+doesn't re-read number locations; C4's drift does). Removing a policy is not in rollback: a policy a run created is
+listed as created by the run.
 
 Phase C of the build and deployment automation plan (Phase A: call forwarding, delegates and pickup groups;
 Phase B: call queues and auto attendants - both shipped). The first version of this plan (7 September 2026)
@@ -520,3 +529,21 @@ usage not in Teams (blocks). Routes under `t/:tenantId/build`: `emergency-callin
 `emergency-call-routing-policies` (list, add, edit, delete, `/:id/give`), `emergency-call-routing-policies/pstn-usages`,
 `planned-policies?siteId=`. Nothing changes in Teams. Tests: `packages/shared/src/e911-policies.test.ts`,
 `tests/db/src/build/build-e911-policies.db.test.ts`.
+
+**C3 - deploy policies, addresses and number locations** (1 December 2026, simulated Teams only; the live check needs a
+test tenant). Tenant migration `0108_e911_deploy` adds `live_civic_address_id`/`live_default_location_id` to
+`build_e911_addresses` and the table `build_e911_places`. A new deployment sheet, `emergency`, runs first
+(`planE911SiteCalls` in `packages/db/src/e911-deploy.ts`, planners in `packages/shared/src/e911-deploy.ts`):
+`New-`/`Set-CsTeamsEmergencyCallingPolicy` (the 933 setting built in the session with
+`New-CsTeamsEmergencyCallingExtendedNotification`), `New-`/`Set-CsTeamsEmergencyCallRoutingPolicy` (each number built with
+`New-CsTeamsEmergencyNumber`; left out with a reason while its PSTN usage isn't in Teams), `New-CsOnlineLisCivicAddress` for
+each split address that isn't in Teams and has every field it needs, and `New-CsOnlineLisLocation` for each place that
+isn't. Nothing is changed where Teams already has the same. The worker reads back `CivicAddressId`/`DefaultLocationId`
+and `LocationId`, keeps them on the rows and on the change (for rollback), and a re-run doesn't create a second copy.
+Users, common area phones and resource accounts: `Set-CsPhoneNumberAssignment` gains `-LocationId` when the number is
+assigned, or the location-only form when only the location differs (`e911RowLocations`, with the validation gate from
+section 4.5). Before each such call the number's previous location is recorded. Rollback restores it, or removes what the
+run created. After each Discovery sync, rows given a planned policy move to the live one of the same name
+(`promotePlannedPolicies`). Design & Build shows an address a deployment created as "Created, waiting for validation".
+The What-If preview and the change document list the emergency step first. Drift for E911 is C4. Tests:
+`packages/shared/src/e911-deploy.test.ts`, `tests/db/src/deployment/e911-deploy.db.test.ts`.

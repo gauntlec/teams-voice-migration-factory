@@ -9,6 +9,7 @@ import {
 } from '@tvmf/shared';
 import { identitySkipReasons, rejectedNumberChanges } from './validate-rows';
 import { resolveLiveIdentityState, resolveLivePolicyNames, type Scoped } from './live-state';
+import { e911RowLocations } from './e911-deploy';
 
 /*
  * Design & Build rows planned against Discovery's stored live state - the
@@ -54,12 +55,14 @@ export async function planIdentityRows(
   const skipReasons = withSkipReasons ? await identitySkipReasons(s, rows) : new Map<string, string[]>();
   // a number change the engineer rejected: the user keeps the number they have in Teams
   const keepNumber = await rejectedNumberChanges(s, rows);
-  const [liveNames, liveState] = await Promise.all([
+  const [liveNames, liveState, locations] = await Promise.all([
     resolveLivePolicyNames(
       s,
       rows.flatMap((row) => Object.values((row.policy_ids as Record<string, string | null>) ?? {})),
     ),
     resolveLiveIdentityState(s, rows.map((row) => row.upn)),
+    // E911 (C3): where each number is for emergency calls
+    e911RowLocations(s, siteId, rows.map((row) => ({ id: row.id, emergency_place: row.emergency_place, number: keepNumber.has(row.id) ? null : row.e164 }))),
   ]);
   return rows.map((row) => {
     const policyIds = (row.policy_ids as Record<string, string | null>) ?? {};
@@ -87,6 +90,7 @@ export async function planIdentityRows(
         call_forwarding: (row.call_forwarding as CallForwardingSettings) ?? null,
         pickup_group: (row.pickup_group as PickupGroupSettings) ?? null,
         delegates: (row.delegates as CallDelegate[]) ?? null,
+        ...locations.get(row.id),
       },
       objectType,
       live,
@@ -101,9 +105,10 @@ export async function planResourceAccountRows(s: Scoped, siteId: string, rowIds?
   let q = s.selectFrom('build_resource_accounts').selectAll().where('site_id', '=', siteId);
   if (rowIds) q = q.where('id', 'in', rowIds);
   const rows = await q.execute();
-  const [liveNames, liveState] = await Promise.all([
+  const [liveNames, liveState, locations] = await Promise.all([
     resolveLivePolicyNames(s, rows.map((r) => r.voice_routing_policy_id)),
     resolveLiveIdentityState(s, rows.map((row) => row.upn)),
+    e911RowLocations(s, siteId, rows.map((row) => ({ id: row.id, emergency_place: row.emergency_place, number: row.phone_number }))),
   ]);
   return rows.map((row) => {
     const linkedId = row.voice_routing_policy_id;
@@ -119,6 +124,7 @@ export async function planResourceAccountRows(s: Scoped, siteId: string, rowIds?
         number_type: row.number_type,
         voice_routing_policy: (linkedId && liveNames.get(linkedId)) || row.voice_routing_policy,
         application_id: row.application_id,
+        ...locations.get(row.id),
       },
       live,
     );

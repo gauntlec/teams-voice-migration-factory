@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Job } from 'bullmq';
 import { sql, type Kysely } from 'kysely';
-import { computeSiteDrift, connectionTenantProblem, markNumbersReleased, reconcileNumbersWithTeams, type NumberReconcileResult, platformDb, sitesWithLiveRuns, tenantDb, type DB, webOrigin as resolveWebOrigin } from '@tvmf/db';
+import { computeSiteDrift, promotePlannedPolicies, connectionTenantProblem, markNumbersReleased, reconcileNumbersWithTeams, type NumberReconcileResult, platformDb, sitesWithLiveRuns, tenantDb, type DB, webOrigin as resolveWebOrigin } from '@tvmf/db';
 import {
   RESOURCE_ACCOUNT_APPLICATION_IDS,
   numberReleasedInTeams,
@@ -461,6 +461,8 @@ async function runDiscovery(
   // types it did not read compare against what was already stored, so their result does not change. Best-effort.
   const drift: NonNullable<DiscoveryCompletedContext['drift']> = [];
   if (!signInLost) {
+    // A policy Design & Build planned (E911 C2) that Teams now has: the rows given it point at the live one from here on.
+    await promotePlannedPolicies(s).catch((e) => console.warn(`[discovery ${runId}] moving planned policies failed: ${(e as Error).message}`));
     try {
       for (const siteId of await sitesWithLiveRuns(s)) {
         const d = await computeSiteDrift(s, siteId, runId);

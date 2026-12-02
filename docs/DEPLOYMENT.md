@@ -38,8 +38,14 @@ regardless of what mode was requested or who requested it.
 
 `apps/worker/src/main.ts`'s `handleDeploymentRun` always processes sheets in
 this fixed order, regardless of the order `scope.sheets`/`scope.rowIds` were
-given in: **users/caps -> resource accounts -> call queues -> auto
-attendants**. Within that:
+given in: **emergency calling (E911) -> Shared Calling policies -> users/caps ->
+resource accounts -> call queues -> auto attendants**. The emergency step
+(docs/E911-LOCATIONS.md, C3) creates or changes the site's emergency calling
+policy and its country's emergency call routing policy, then the civic
+addresses and places that aren't in Teams; Shared Calling policies follow. Both
+come before the users so a policy Design & Build planned exists before it is
+granted (until E911 C3 the Shared Calling policies ran after the users, so a
+new one's grant failed on the first run). Within that:
 
 - **A Call Queue's agents / an Auto Attendant's -Operator or menu-option
   targets, and their own build_users row.** If an operator selects specific
@@ -394,6 +400,13 @@ with `renderStatement` so values are quoted the same way as a deployment:
 - Voicemail -> previous on/off (+ language).
 - `New-CsUserCallingDelegate` -> `Remove-CsUserCallingDelegate` (an applied
   one can only have been added by this run - the cmdlet fails on a duplicate).
+- E911 (C3): a number's emergency location set on its own
+  (`Set-CsPhoneNumberAssignment -TelephoneNumber -LocationId`) -> the location
+  it had before (read from Discovery's number inventory when the run planned
+  it), or `'null'` when it had none (Teams allows that for Direct Routing and
+  Operator Connect numbers only). A civic address or place the run created ->
+  `Remove-CsOnlineLisLocation` / `Remove-CsOnlineLisCivicAddress` by the id read
+  back when it was created; Teams refuses while a number or user still uses it.
 
 **What it can't reverse** is listed in the script's header comments instead
 of guessed at: anything with no recorded before-state, a previous number of

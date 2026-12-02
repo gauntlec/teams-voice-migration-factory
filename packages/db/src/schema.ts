@@ -992,8 +992,19 @@ export interface BuildE911AddressesTable {
   country_or_region: ColumnType<string, string | undefined, string>;
   /** 'auto', 'new', or the CivicAddressId an engineer picked */
   live_link: ColumnType<string, string | undefined, string>;
+  /** E911 C3 (migration 0108): what Teams returned when a deployment created this address */
+  live_civic_address_id: ColumnType<string | null, string | null | undefined, string | null>;
+  live_default_location_id: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: Ts;
   updated_at: Ts;
+}
+
+/** A place a deployment created in Teams, by its Site Data place (migration 0108, E911 C3). */
+export interface BuildE911PlacesTable {
+  place_id: string;
+  site_id: string;
+  live_location_id: string;
+  created_at: Ts;
 }
 
 /** The emergency calling policy designed for a site (migration 0107, E911 C2). */
@@ -2121,6 +2132,7 @@ export interface DB {
   discovery_trusted_ips: DiscoveryTrustedIpsTable;
   discovery_network_sites: DiscoveryNetworkSitesTable;
   build_e911_addresses: BuildE911AddressesTable;
+  build_e911_places: BuildE911PlacesTable;
   build_emergency_calling_policies: BuildEmergencyCallingPoliciesTable;
   build_emergency_call_routing_policies: BuildEmergencyCallRoutingPoliciesTable;
   discovery_flows: DiscoveryFlowsTable;

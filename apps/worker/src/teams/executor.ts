@@ -69,6 +69,11 @@ export interface TeamsExecutor {
    * OrgAutoAttendant. Optional so test fakes need not provide it; the deployment leaves the prompt unset without it.
    */
   importAudioFile?(applicationId: 'HuntGroup' | 'OrgAutoAttendant', fileName: string, content: Buffer): Promise<string>;
+  /**
+   * Reads properties of a PowerShell variable an earlier call kept (CmdletInvocation.assignTo), e.g. the CivicAddressId and
+   * DefaultLocationId of a civic address just created. Optional so test fakes need not provide it; without it nothing is read back.
+   */
+  readVar?(name: string, props: string[]): Promise<Record<string, string>>;
   /** Tear down the pwsh session and wipe the token from memory. */
   dispose(): Promise<void>;
   /**
@@ -310,6 +315,12 @@ export class SimulatedTeamsExecutor implements TeamsExecutor {
   async importAudioFile(_applicationId: 'HuntGroup' | 'OrgAutoAttendant', _fileName: string, _content: Buffer): Promise<string> {
     if (!this.signedIn) throw new Error('not connected');
     return randomUUID();
+  }
+
+  /** A made-up id for each property, as a real New-CsOnlineLisCivicAddress / New-CsOnlineLisLocation would return. */
+  async readVar(_name: string, props: string[]): Promise<Record<string, string>> {
+    if (!this.signedIn) throw new Error('not connected');
+    return Object.fromEntries(props.map((p) => [p, randomUUID()]));
   }
 
   async invoke(call: CmdletInvocation, opts: { whatIf: boolean }): Promise<CmdletResult> {

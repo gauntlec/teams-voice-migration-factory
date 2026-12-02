@@ -267,10 +267,14 @@ const OBJECT_TYPE_LABEL: Record<DeploymentPreviewRow['objectType'], string> = {
   call_queue: 'Call Queue',
   auto_attendant: 'Auto Attendant',
   shared_calling_policy: 'Shared Calling Policy',
+  emergency_calling_policy: 'Emergency Calling Policy',
+  emergency_call_routing_policy: 'Emergency Call Routing Policy',
+  civic_address: 'Emergency Address',
+  lis_location: 'Emergency Place',
 };
 
 /** Display/group order for the Planned changes table - matches the worker's own deployment order (users/caps first, auto attendants last), so the grouping doubles as a hint at what runs before what. */
-const GROUP_ORDER: DeploymentPreviewRow['objectType'][] = ['user', 'cap', 'resource_account', 'shared_calling_policy', 'call_queue', 'auto_attendant'];
+const GROUP_ORDER: DeploymentPreviewRow['objectType'][] = ['emergency_calling_policy', 'emergency_call_routing_policy', 'civic_address', 'lis_location', 'shared_calling_policy', 'user', 'cap', 'resource_account', 'call_queue', 'auto_attendant'];
 
 const GROUP_BY_KEY = 'tvmf.deployment.groupBy';
 
@@ -465,6 +469,7 @@ export function DeploymentSiteWorkspace() {
       (preview.data ?? []).filter((r) => rowIds.has(r.rowId)).map((r) => r.objectType),
     );
     const sheets: string[] = [];
+    if (selectedTypes.has('emergency_calling_policy') || selectedTypes.has('emergency_call_routing_policy') || selectedTypes.has('civic_address') || selectedTypes.has('lis_location')) sheets.push('emergency');
     if (selectedTypes.has('user')) sheets.push('users');
     if (selectedTypes.has('cap')) sheets.push('caps');
     if (selectedTypes.has('resource_account')) sheets.push('resource_accounts');

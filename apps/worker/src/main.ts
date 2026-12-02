@@ -17,6 +17,7 @@ import {
   nameTakenInTeamsReason,
   resolveLiveIdentityState,
   resolveLiveSharedCallingPolicyState,
+  planE911SiteCalls,
   tenantDb, emailEnabled, webOrigin as resolveWebOrigin, sweepStaffAccess, checkMicrosoftTenant, connectionTenantProblem, customerMicrosoftTenant, WrongMicrosoftTenantError } from '@tvmf/db';
 import { HUB_HEARTBEAT_SECONDS, NOT_DEPLOYED_CMDLET, buildColorRamp, siteContactTargets, type Branding, type DiscoverySiteOverview, type PortDocumentItemSummary } from '@tvmf/shared';
 import {
@@ -29,6 +30,7 @@ import {
   planCallQueueRow,
   planSharedCallingPolicyRow,
   DEFERRED_SCRIPT_NOTE,
+  E911_CAPTURE,
   renderCommand,
   renderExportScript,
   type AutoAttendantCallableEntity,
@@ -858,34 +860,53 @@ async function handleDeploymentRun(job: Job) {
       ? await buildAutoAttendantCrossRef(scoped, scope.siteId)
       : undefined;
 
-  // Users, CAPs and resource accounts are planned by the same helpers the
-  // post-deploy re-check uses (deployment-verify.ts), and each call records
-  // what it's about to change for the rollback script.
-  const rowFilter = scope.rowIds?.length ? scope.rowIds : undefined;
-  const identityRows = [
-    ...(scope.sheets.includes('users') ? await planIdentityRows(scoped, 'build_users', 'user', scope.siteId, rowFilter, true) : []),
-    ...(scope.sheets.includes('caps') ? await planIdentityRows(scoped, 'build_caps', 'cap', scope.siteId, rowFilter, true) : []),
-    ...(scope.sheets.includes('resource_accounts') ? await planResourceAccountRows(scoped, scope.siteId, rowFilter) : []),
-  ];
-  const beforeOf = await beforeStateResolver(scoped, identityRows);
-  for (const row of identityRows) {
-    // Errors are triaged in Design & Build, not here: a row with a blocking problem is left out and the
-    // run carries on with the rest. The reasons go on the record and into the change document.
-    if (row.skipReasons.length) {
-      await recordNotDeployed(row, row.skipReasons.join(' '));
-      continue;
-    }
-    for (const [i, call] of row.calls.entries()) {
-      const result = await runCall(call, beforeOf(row, call));
-      // One failed command stops that user (later commands usually depend on it); the others still deploy.
-      if (result === 'failed' && i < row.calls.length - 1) {
-        const left = row.calls.length - 1 - i;
-        await recordNotDeployed(row, `Stopped after ${call.cmdlet} failed. ${left} later command${left === 1 ? ' was' : 's were'} not run for this ${row.objectType === 'cap' ? 'common area phone' : 'user'}.`);
-        break;
+  // E911 (docs/E911-LOCATIONS.md, C3): the site's emergency calling and call routing policies, then the civic addresses and the
+  // places in them, before anything that uses them. What Teams gives a new address or place is read back straight away and kept,
+  // so the places in a new address use it, the users planned below can be given it, and a re-run doesn't make a second copy.
+  if (scope.sheets.includes('emergency')) {
+    const { calls, notDeployed } = await planE911SiteCalls(scoped, scope.siteId);
+    for (const n of notDeployed) await recordNotDeployed({ objectType: n.objectType, id: n.id, upn: n.name }, n.reason);
+    const failedVars = new Set<string>();
+    for (const call of calls) {
+      const civic = call.parameters.CivicAddressId as { $var?: string } | string | undefined;
+      if (call.objectType === 'lis_location' && typeof civic === 'object' && civic?.$var && failedVars.has(civic.$var)) {
+        await recordNotDeployed({ objectType: call.objectType, id: call.objectId ?? '', upn: String(call.parameters.Location ?? '') }, 'Its civic address could not be created in this run.');
+        continue;
+      }
+      const result = await runCall(call);
+      if (result === 'failed' && call.assignTo) failedVars.add(call.assignTo);
+      const props = E911_CAPTURE[call.cmdlet];
+      if (result !== 'applied' || !props || !call.assignTo || !call.objectId || !exec.readVar) continue;
+      try {
+        const ids = await exec.readVar(call.assignTo, props);
+        if (call.objectType === 'civic_address' && ids.CivicAddressId) {
+          await scoped
+            .updateTable('build_e911_addresses')
+            .set({ live_civic_address_id: ids.CivicAddressId, live_default_location_id: ids.DefaultLocationId || null, updated_at: new Date().toISOString() })
+            .where('id', '=', call.objectId)
+            .execute();
+        }
+        if (call.objectType === 'lis_location' && ids.LocationId) {
+          await scoped
+            .insertInto('build_e911_places')
+            .values({ place_id: call.objectId, site_id: scope.siteId, live_location_id: ids.LocationId })
+            .onConflict((oc) => oc.column('place_id').doUpdateSet({ live_location_id: ids.LocationId }))
+            .execute();
+        }
+        // The ids go on the change too: the rollback script removes what this run created by them.
+        await scoped
+          .updateTable('deployment_changes')
+          .set({ after: sql`after || ${JSON.stringify(ids)}::jsonb` })
+          .where('deployment_id', '=', deploymentId)
+          .where('seq', '=', seq)
+          .execute();
+      } catch (e) {
+        console.warn(`deployment ${deploymentId}: could not read back what ${call.cmdlet} created`, e);
       }
     }
   }
 
+  // Shared Calling policies run before the users too, so a policy created here (or planned in Design & Build) exists before it's granted.
   if (scope.sheets.includes('shared_calling_policies')) {
     let q = scoped.selectFrom('build_shared_calling_policies').selectAll().where('site_id', '=', scope.siteId);
     if (scope.rowIds?.length) q = q.where('id', 'in', scope.rowIds);
@@ -914,6 +935,34 @@ async function handleDeploymentRun(job: Job) {
         live.get(row.name.toLowerCase()),
       );
       for (const call of calls) await runCall(call);
+    }
+  }
+
+  // Users, CAPs and resource accounts are planned by the same helpers the
+  // post-deploy re-check uses (deployment-verify.ts), and each call records
+  // what it's about to change for the rollback script.
+  const rowFilter = scope.rowIds?.length ? scope.rowIds : undefined;
+  const identityRows = [
+    ...(scope.sheets.includes('users') ? await planIdentityRows(scoped, 'build_users', 'user', scope.siteId, rowFilter, true) : []),
+    ...(scope.sheets.includes('caps') ? await planIdentityRows(scoped, 'build_caps', 'cap', scope.siteId, rowFilter, true) : []),
+    ...(scope.sheets.includes('resource_accounts') ? await planResourceAccountRows(scoped, scope.siteId, rowFilter) : []),
+  ];
+  const beforeOf = await beforeStateResolver(scoped, identityRows);
+  for (const row of identityRows) {
+    // Errors are triaged in Design & Build, not here: a row with a blocking problem is left out and the
+    // run carries on with the rest. The reasons go on the record and into the change document.
+    if (row.skipReasons.length) {
+      await recordNotDeployed(row, row.skipReasons.join(' '));
+      continue;
+    }
+    for (const [i, call] of row.calls.entries()) {
+      const result = await runCall(call, beforeOf(row, call));
+      // One failed command stops that user (later commands usually depend on it); the others still deploy.
+      if (result === 'failed' && i < row.calls.length - 1) {
+        const left = row.calls.length - 1 - i;
+        await recordNotDeployed(row, `Stopped after ${call.cmdlet} failed. ${left} later command${left === 1 ? ' was' : 's were'} not run for this ${row.objectType === 'cap' ? 'common area phone' : 'user'}.`);
+        break;
+      }
     }
   }
 

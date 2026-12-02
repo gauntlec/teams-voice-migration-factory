@@ -12,6 +12,7 @@ export * from './platform-audit';
 export * from './sso-staff-access';
 export * from './plan-rows';
 export * from './validate-rows';
+export * from './e911-deploy';
 export * from './preview';
 export * from './device-alerts';
 export * from './device-inventory';

@@ -41,6 +41,7 @@ const STATE_COLOR: Record<E911BuildAddress['match']['state'], 'success' | 'warni
   choose: 'warning',
   will_be_created: 'informative',
   not_split: 'subtle',
+  created: 'warning',
 };
 
 /**
@@ -253,6 +254,15 @@ function MatchPart({ a, canWrite, busy, onLink }: { a: E911BuildAddress; canWrit
   const s = useStyles();
   const m = a.match;
   if (m.state === 'not_split') return null;
+  if (m.state === 'created')
+    return (
+      <div className={s.row}>
+        <Text size={200} className={s.warn}>
+          A deployment created it in Teams. Validate it in Teams admin center (Locations &gt; Emergency addresses); numbers and network items are given it
+          once the next Discovery sync reads it as validated.
+        </Text>
+      </div>
+    );
   if (m.state === 'choose')
     return (
       <div className={s.row}>

@@ -334,13 +334,15 @@ export function samePlaceName(a: string, b: string): boolean {
 }
 
 /** Where an address stands against Teams. */
-export type E911AddressMatchState = 'not_split' | 'in_teams' | 'choose' | 'will_be_created';
+/** 'created' (E911 C3): a deployment made it in Teams and Discovery hasn't read it since. */
+export type E911AddressMatchState = 'not_split' | 'in_teams' | 'choose' | 'will_be_created' | 'created';
 
 export const E911_MATCH_LABEL: Record<E911AddressMatchState, string> = {
   not_split: 'Not split yet',
   in_teams: 'In Teams',
   choose: 'Choose which one',
   will_be_created: 'Will be created',
+  created: 'Created, waiting for validation',
 };
 
 /* ------------------------------ raw values ------------------------------ */

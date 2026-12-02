@@ -210,6 +210,12 @@ export interface CmdletInvocation {
    * deployment_changes row per CmdletInvocation regardless of preamble size.
    */
   preamble?: PreambleStep[];
+  /**
+   * Keep what the cmdlet returns in this PowerShell variable (no leading $), so a later call in the same run (or the exported script)
+   * can use it with a VarRef, and the worker can read ids back from it (TeamsExecutor.readVar). E911 C3: a new civic address's
+   * CivicAddressId feeds the places created in it.
+   */
+  assignTo?: string;
 }
 
 /**
@@ -302,7 +308,7 @@ export function renderPreambleStep(step: PreambleStep): string {
  */
 export function renderCommand(call: CmdletInvocation): string {
   const lines = (call.preamble ?? []).map(renderPreambleStep);
-  lines.push(renderStatement(call.cmdlet, call.parameters));
+  lines.push(`${call.assignTo ? `$${call.assignTo} = ` : ''}${renderStatement(call.cmdlet, call.parameters)}`);
   return lines.join('\n');
 }
 
@@ -377,6 +383,33 @@ export interface BuildIdentityRow {
   call_forwarding: CallForwardingSettings | null;
   pickup_group: PickupGroupSettings | null;
   delegates: CallDelegate[] | null;
+  /**
+   * E911 (docs/E911-LOCATIONS.md, C3): the Teams LocationId this row's number should have, worked out from its Emergency location
+   * (null = leave the number's location as it is), and the one Discovery last read on the number.
+   */
+  emergency_location_id?: string | null;
+  live_location_id?: string | null;
+}
+
+/**
+ * The emergency location part of a number (section 6, step 4): with the assignment when the number is being assigned, or the
+ * location-only form of Set-CsPhoneNumberAssignment when the number is already right and only its location differs.
+ */
+function numberLocationCall(
+  number: string,
+  want: string | null | undefined,
+  has: string | null | undefined,
+  objectType: string,
+  objectId: string,
+): CmdletInvocation | null {
+  if (!want || want === (has ?? '')) return null;
+  return {
+    cmdlet: 'Set-CsPhoneNumberAssignment',
+    parameters: { TelephoneNumber: number, LocationId: want },
+    objectType,
+    objectId,
+    differences: [{ setting: 'Emergency location', design: want, teams: shown(has ?? null) }],
+  };
 }
 
 /** hh:mm:ss format Set-CsUserCallingSettings' -UnansweredDelay expects. */
@@ -489,11 +522,15 @@ export function planIdentityRow(
         Identity: identity,
         PhoneNumber: row.e164,
         PhoneNumberType: row.number_type,
+        ...(row.emergency_location_id ? { LocationId: row.emergency_location_id } : {}),
       },
       objectType,
       objectId: row.id,
       ...diff('Phone number', row.e164, live?.lineUri),
     });
+  } else if (row.e164 && row.number_type) {
+    const loc = numberLocationCall(row.e164, row.emergency_location_id, row.live_location_id, objectType, row.id);
+    if (loc) calls.push(loc);
   }
 
   for (const kind of POLICY_KINDS) {
@@ -666,6 +703,9 @@ export interface BuildResourceAccountRow {
   number_type: string | null;
   voice_routing_policy: string | null;
   application_id: string | null;
+  /** E911 (C3): as on BuildIdentityRow. When set it's used instead of the old free-text location_id. */
+  emergency_location_id?: string | null;
+  live_location_id?: string | null;
 }
 
 /** Same gap as identityRowWarnings, for build_resource_accounts. */
@@ -712,12 +752,15 @@ export function planResourceAccountRow(row: BuildResourceAccountRow, live?: Live
         Identity: row.upn,
         PhoneNumber: row.phone_number,
         PhoneNumberType: row.number_type,
-        ...(row.location_id ? { LocationId: row.location_id } : {}),
+        ...((row.emergency_location_id ?? row.location_id) ? { LocationId: row.emergency_location_id ?? row.location_id } : {}),
       },
       objectType: 'resource_account',
       objectId: row.id,
       ...(live ? { differences: [{ setting: 'Phone number', design: shown(row.phone_number), teams: shown(live.lineUri) }] } : {}),
     });
+  } else if (row.phone_number && row.number_type) {
+    const loc = numberLocationCall(row.phone_number, row.emergency_location_id, row.live_location_id, 'resource_account', row.id);
+    if (loc) calls.push(loc);
   }
   if (row.voice_routing_policy && (!live || !policyMatchesLive(row.voice_routing_policy, live.policies['OnlineVoiceRoutingPolicy']))) {
     calls.push({

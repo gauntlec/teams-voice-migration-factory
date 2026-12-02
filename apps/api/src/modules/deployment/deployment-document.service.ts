@@ -58,6 +58,10 @@ const OBJECT_TYPE_LABEL: Record<DeploymentPreviewRow['objectType'], string> = {
   call_queue: 'Call Queue',
   auto_attendant: 'Auto Attendant',
   shared_calling_policy: 'Shared Calling Policy',
+  emergency_calling_policy: 'Emergency Calling Policy',
+  emergency_call_routing_policy: 'Emergency Call Routing Policy',
+  civic_address: 'Emergency Address',
+  lis_location: 'Emergency Place',
 };
 
 export interface DeploymentDocumentInput {

@@ -521,6 +521,21 @@ Write-Output ('__JSON__' + (ConvertTo-Json -InputObject @($out) -Depth ${depth} 
     }
   }
 
+  /** Reads properties of a session variable an earlier call kept (CmdletInvocation.assignTo), as strings. */
+  async readVar(name: string, props: string[]): Promise<Record<string, string>> {
+    if (!this.signedIn) throw new Error('not connected');
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name) || props.some((p) => !/^[A-Za-z][A-Za-z0-9]*$/.test(p))) throw new Error('readVar: bad variable or property name');
+    const out = await this.exec(
+      `try { Write-Output ('__ID__' + ((${'$'}${name} | Select-Object -First 1 ${props.join(', ')}) | ConvertTo-Json -Compress)) } catch { Write-Output ('__ERR__' + ${'$'}_.Exception.Message) }`,
+    );
+    const err = out.split('\n').find((l) => l.startsWith('__ERR__'));
+    if (err) throw new Error(err.slice('__ERR__'.length));
+    const json = out.split('\n').find((l) => l.startsWith('__ID__'))?.slice('__ID__'.length).trim();
+    const parsed = json ? (JSON.parse(json) as Record<string, unknown> | null) : null;
+    this.lastUsedAt = Date.now();
+    return Object.fromEntries(props.map((p) => [p, parsed?.[p] == null ? '' : String(parsed[p])]));
+  }
+
   async invoke(call: CmdletInvocation, opts: { whatIf: boolean }): Promise<CmdletResult> {
     if (!this.signedIn) return { result: 'failed', before: {}, after: {}, message: 'not connected' };
     const rendered = renderCommand(call);
@@ -553,7 +568,11 @@ Write-Output ('__JSON__' + (ConvertTo-Json -InputObject @($out) -Depth ${depth} 
       const failure = await runStep(statement, label);
       if (failure) return failure;
     }
-    const failure = await runStep(`${renderStatement(call.cmdlet, call.parameters)} -ErrorAction Stop | Out-Null`, call.cmdlet);
+    // A call that keeps its result (assignTo) assigns it instead of discarding it; a later call or readVar uses the variable.
+    const final = call.assignTo
+      ? `$${call.assignTo} = ${renderStatement(call.cmdlet, call.parameters)} -ErrorAction Stop`
+      : `${renderStatement(call.cmdlet, call.parameters)} -ErrorAction Stop | Out-Null`;
+    const failure = await runStep(final, call.cmdlet);
     if (failure) return failure;
     return { result: 'applied', before: {}, after: call.parameters, message: rendered };
   }
