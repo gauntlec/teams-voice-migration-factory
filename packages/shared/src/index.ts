@@ -44,6 +44,7 @@ export * from './coordinates';
 export * from './country';
 export * from './e911';
 export * from './e911-process';
+export * from './e911-policies';
 export * from './site-contacts';
 export * from './trim-char';
 export * from './validation-issues';

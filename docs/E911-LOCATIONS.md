@@ -1,6 +1,6 @@
 # Emergency locations (E911) - design and build plan (Phase C)
 
-Status: **approved, being built** (C0, C1 and C1b built, see the [build log](#build-log)). Version 1.7, 1 December 2026.
+Status: **approved, being built** (C0, C1, C1b and C2 built, see the [build log](#build-log)). Version 1.8, 1 December 2026.
 1.1 (2 November): approach checked against Microsoft Learn, see [section 9](#9-checked-against-microsoft-learn).
 1.2 (11 November): the feature request "E911 for Site Data, Design & Build, and Deployment" folded in (section 0): a
 per-site switch, the site contact confirming the address, the emergency calling policy and its notifications
@@ -26,6 +26,15 @@ Discovery sync each time it's shown, so the table stores only an engineer's choi
 and places the deployment creates are stored in C3. "Split this address" uses Voxshift's own reading of the text (US,
 Canadian, UK and most European forms); the site's map pin has no structured address kept with it. The Design & Build
 tab is called **Emergency locations**; C2 adds the policies to Design & Build.
+1.8 (1 December): C2 built. Changes from sections 3 and 5: a row's emergency location is one column, `emergency_place`
+(null = the site's default, the main address's whole building; `none`; `main`, `address:<id>` or a place id as in Site
+Data; or `live:<LocationId>` for a location only in Teams), not two id columns. A resource account's old free-text
+`location_id` is kept as `live:<id>` when Discovery has that location, and otherwise left where it is and flagged, so
+nothing is cleared. A policy is given to the rows that have none when it's added (and again with "Give to rows without
+one"); a row with a policy chosen is never changed. The separate settings for 933 are one choice: whether 933 test calls
+notify anyone. The check that a place's address is in the same country as the number is left to C3, where the numbers'
+countries are known; the validation gate (section 4.5) shows as the address's "Not validated in Teams" warning until the
+deployment (C3) leaves those location steps out.
 
 Phase C of the build and deployment automation plan (Phase A: call forwarding, delegates and pickup groups;
 Phase B: call queues and auto attendants - both shipped). The first version of this plan (7 September 2026)
@@ -489,3 +498,25 @@ split yet, changed in Site Data since, with several matches, not validated in Te
 an address to be created with fields missing (blocks), and each collected value that won't deploy (blocks) or looks wrong
 (warning). They go into the issues email and the handover pack like the others. Nothing changes in Teams. Tests:
 `packages/shared/src/e911-process.test.ts`, `tests/db/src/build/build-e911.db.test.ts`.
+
+**C2 - Design & Build policies and locations** (1 December 2026). Tenant migration `0107_e911_policies` adds
+`build_emergency_calling_policies` (one per site: name, mode, who is notified, dial-out number, remote address lookup,
+disclaimer, `quiet_test_calls`), `build_emergency_call_routing_policies` (one per country: name, `emergency_numbers` as
+`[{dial_string, dial_mask, pstn_usage}]`, enhanced emergency services) and `emergency_place` on `build_users`,
+`build_caps` and `build_resource_accounts`. The rules are in `packages/shared/src/e911-policies.ts`. Design & Build >
+**Emergency calling** (only while E911 is on): the site's policy, made from its notification requirements with one click,
+and the countries with a Direct Routing site that need a routing policy ("Add for US" proposes 911 and 933, the UK 999 and
+112, the EU 112, and so on), each matched to Teams by name ("In Teams", "Differs from Teams: ...", "Will be created"); the
+PSTN usage is picked from the ones Discovery read. **Planned policies**: a policy choice can be
+`planned:<emergency_calling|emergency_call_routing|shared_calling>:<row id>`; the pickers list them as "(planned)" until one
+of the same name is in Teams; `resolveLivePolicyNames` and row validation read them from their Design & Build row, so a
+deployment grants the planned policy under its current name and validation doesn't call it unknown; renaming one renames
+it on the rows, and deleting one takes it off them. Users, common area phones and resource accounts get an **Emergency
+location** column and picker. Validation issues: a Calling Plan number, or a resource account a Shared Calling policy
+uses, with no location (blocks); a common area phone with none, a location that's gone, an old location id Discovery
+doesn't know (warnings); no emergency calling policy, a dial-out number with "Notify only", no routing policy for a Direct
+Routing site's country, no internal subnets at a Direct Routing site (warnings); a routing policy with no numbers or a PSTN
+usage not in Teams (blocks). Routes under `t/:tenantId/build`: `emergency-calling-policies` and
+`emergency-call-routing-policies` (list, add, edit, delete, `/:id/give`), `emergency-call-routing-policies/pstn-usages`,
+`planned-policies?siteId=`. Nothing changes in Teams. Tests: `packages/shared/src/e911-policies.test.ts`,
+`tests/db/src/build/build-e911-policies.db.test.ts`.

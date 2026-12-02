@@ -1,5 +1,9 @@
 import { sql, type Kysely } from 'kysely';
 import {
+  isPlannedPolicyId,
+  parsePlannedPolicyId,
+  PLANNED_POLICY_TABLE,
+  type PlannedPolicyKind,
   CALL_QUEUE_NO_AGENT_ACTIONS,
   CALL_QUEUE_NO_AGENT_APPLY_TO,
   CALL_QUEUE_OVERFLOW_ACTIONS,
@@ -40,8 +44,11 @@ export type Scoped = Kysely<DB>;
  * here so a fix only ever needs to land once.
  */
 export async function resolveLivePolicyNames(scoped: Scoped, ids: (string | null | undefined)[]) {
-  const wanted = [...new Set(ids.filter((id): id is string => !!id))];
+  const all = [...new Set(ids.filter((id): id is string => !!id))];
   const out = new Map<string, string>();
+  // A planned policy (E911 C2: `planned:<kind>:<id>`) is named by its Design & Build row; the rest are tenant_policies ids.
+  const wanted = all.filter((id) => !isPlannedPolicyId(id));
+  for (const [id, name] of await resolvePlannedPolicyNames(scoped, all)) out.set(id, name);
   if (wanted.length === 0) return out;
   const rows = await scoped
     .selectFrom('tenant_policies')
@@ -50,6 +57,27 @@ export async function resolveLivePolicyNames(scoped: Scoped, ids: (string | null
     .where('removed_at', 'is', null)
     .execute();
   for (const r of rows) out.set(r.id, r.name);
+  return out;
+}
+
+/** The current name of each planned policy among `ids` (`planned:<kind>:<build row id>`), keyed by the planned id. Missing rows are left out. */
+export async function resolvePlannedPolicyNames(scoped: Scoped, ids: (string | null | undefined)[]) {
+  const out = new Map<string, string>();
+  const byKind = new Map<PlannedPolicyKind, Map<string, string>>();
+  for (const v of ids) {
+    const p = parsePlannedPolicyId(v);
+    if (!p) continue;
+    if (!byKind.has(p.kind)) byKind.set(p.kind, new Map());
+    byKind.get(p.kind)!.set(p.id, v!);
+  }
+  for (const [kind, wanted] of byKind) {
+    const rows = await scoped
+      .selectFrom(PLANNED_POLICY_TABLE[kind])
+      .select(['id', 'name'])
+      .where('id', 'in', [...wanted.keys()])
+      .execute();
+    for (const r of rows) out.set(wanted.get(r.id)!, r.name);
+  }
   return out;
 }
 

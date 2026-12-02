@@ -26,6 +26,7 @@ import { RefreshFromTeamsButton } from './build/refreshFromTeams';
 import { AccessDialog } from './build/accessDialog';
 import { SharedCallingPopulateButton } from './build/sharedCallingPopulate';
 import { E911BuildTab } from './build/e911Tab';
+import { E911PoliciesTab } from './build/e911PoliciesTab';
 
 const useLocalStyles = makeStyles({
   statusWithAction: { display: 'inline-flex', alignItems: 'center', gap: '6px' },
@@ -118,6 +119,11 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
   // from what Discovery actually found. Fetched in pages (the endpoint caps
   // `limit` at 200) and bucketed by type client-side - cheaper than 12
   // separate per-type requests, and correct for tenants with 200+ policies.
+  const plannedQ = useQuery({
+    queryKey: ['build-planned-policies', tid, siteId],
+    enabled: !!tid && !!siteId,
+    queryFn: () => api<{ key: string; value: string; label: string }[]>(`${base}/planned-policies?siteId=${siteId}`),
+  });
   const allPoliciesQ = useQuery({
     queryKey: ['build-all-policies', tid],
     enabled: !!tid,
@@ -144,8 +150,10 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
       const tenantType = POLICY_KIND_TO_TENANT_TYPE[k.key];
       out[k.key] = tenantType ? (byType.get(tenantType) ?? []) : [];
     }
+    // Policies Design & Build will create (E911 C2): chosen now, created by the deployment before it grants them.
+    for (const p of plannedQ.data ?? []) out[p.key] = [...(out[p.key] ?? []), { value: p.value, label: p.label }];
     return out;
-  }, [allPoliciesQ.data]);
+  }, [allPoliciesQ.data, plannedQ.data]);
 
   // Every validation issue on the site, for the Validation issues tab and the count on its label.
   const issuesQ = useQuery({
@@ -376,6 +384,30 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
   if (!site) return <LoadError message="Site not found." />;
 
   // Grouped (Calling, Routing and dialling, ...) so the 17 policies read as sections rather than one long list.
+  // Where each user, common area phone and resource account is for emergency calls (E911 C2), while E911 is on for the site.
+  const e911On = !!e911Q.data?.on;
+  const placesQ = useQuery({
+    queryKey: ['e911-place-choices', tid, siteId],
+    enabled: !!tid && e911On,
+    queryFn: () => api<Choice[]>(`/t/${tid}/discovery/sites/${siteId}/e911/places`),
+  });
+  const emergencyPlaceChoices = (row: Row | null): Choice[] => {
+    const cur = row?.emergency_place ? String(row.emergency_place) : '';
+    const live = cur.startsWith('live:') ? [{ value: cur, label: `A location only in Teams (${cur.slice(5)})` }] : [];
+    return [{ value: 'none', label: 'No emergency location' }, ...(placesQ.data ?? []), ...live];
+  };
+  const emergencyPlaceLabel = (r: Row) => {
+    const v = r.emergency_place ? String(r.emergency_place) : '';
+    if (!v) return 'Site default';
+    if (v === 'none') return 'None';
+    if (v.startsWith('live:')) return 'In Teams only';
+    return placesQ.data?.find((c) => c.value === v)?.label ?? 'Not found';
+  };
+  const e911Columns = e911On ? [{ key: 'emergency_place', label: 'Emergency location', render: emergencyPlaceLabel, sortValue: emergencyPlaceLabel }] : [];
+  const e911Fields: FieldDef[] = e911On
+    ? [{ key: 'emergency_place', label: "Emergency location (empty = the site's default: main address, whole building)", type: 'ref', choices: emergencyPlaceChoices, full: true }]
+    : [];
+
   const policyFields: FieldDef[] = POLICY_KIND_GROUPS.flatMap((g) =>
     POLICY_KINDS.filter((k) => k.group === g).map<FieldDef>((k) => ({
       key: `policy_ids.${k.key}`,
@@ -609,6 +641,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
         <Tab value="call-queues">Call queues</Tab>
         <Tab value="auto-attendants">Auto attendants</Tab>
         {!embedded && e911Q.data?.on && <Tab value="e911">Emergency locations</Tab>}
+        {!embedded && e911Q.data?.on && <Tab value="emergency-calling">Emergency calling</Tab>}
         {!embedded && (
           <Tab value="issues">
             Validation issues
@@ -647,6 +680,10 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
           onOpenIssues={() => setTab('issues')}
           onChanged={() => void qc.invalidateQueries({ queryKey: ['build-issues', tid, siteId] })}
         />
+      )}
+
+      {tab === 'emergency-calling' && !embedded && tid && (
+        <E911PoliciesTab base={base} tid={tid} siteId={siteId} canWrite={canWrite} onChanged={() => void qc.invalidateQueries({ queryKey: ['build-issues', tid, siteId] })} />
       )}
 
       {tab === 'users' && (
@@ -693,6 +730,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
             withSrTags({ key: 'upn', label: 'UPN' }),
             { key: 'display_name', label: 'Name' },
             { key: 'e164', label: 'Number' },
+            ...e911Columns,
             ...policyColumns(),
             {
               key: 'voicemail_target',
@@ -731,7 +769,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
             },
             { key: 'validation', label: 'Validation', render: (r) => <ValidationBadge v={r.validation as BuildRowValidation | null} /> },
           ]}
-          fields={identityFields(policyFields, numberChoicesFor, { unanswered: true })}
+          fields={[...identityFields(policyFields, numberChoicesFor, { unanswered: true }), ...e911Fields]}
         />
       )}
 
@@ -777,6 +815,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
             { key: 'display_name', label: 'Name' },
             { key: 'e164', label: 'Number' },
             { key: 'phone_model', label: 'Model' },
+            ...e911Columns,
             ...policyColumns(),
             {
               key: 'calling_settings',
@@ -801,6 +840,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
           ]}
           fields={[
             ...identityFields(policyFields, numberChoicesFor),
+            ...e911Fields,
             { key: 'display_name', label: 'Display name' },
             { key: 'phone_model', label: 'Phone model' },
             { key: 'device_config_profile', label: 'Device config profile' },
@@ -860,6 +900,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
             { key: 'kind', label: 'Kind' },
             { key: 'upn', label: 'UPN' },
             { key: 'phone_number', label: 'Number' },
+            ...e911Columns,
             {
               key: 'application_id',
               label: 'Status',
@@ -896,7 +937,8 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
             { key: 'upn', label: 'Resource account UPN', placeholder: 'aa-reception@customer.com' },
             { key: 'phone_number_id', label: 'Phone number', type: 'ref', choices: numberChoicesFor },
             { key: 'number_type', label: 'Number type', type: 'select', options: NUMBER_TYPES },
-            { key: 'location_id', label: 'Emergency location ID (for shared calling)' },
+            // With E911 on the place picker replaces the old free-text id (E911 C2); a value already typed stays until a place is chosen.
+            ...(e911On ? e911Fields : [{ key: 'location_id', label: 'Emergency location ID (for shared calling)' } as FieldDef]),
             {
               key: 'voice_routing_policy_id',
               label: 'Voice routing policy',
