@@ -7,6 +7,7 @@ import { Dialog } from '../components/AppDialog';
 import { ArrowLeftRegular } from '@fluentui/react-icons';
 import { CALL_QUEUE_ROUTING_METHODS, NUMBER_TYPES, POLICY_KIND_GROUPS, POLICY_KIND_TO_TENANT_TYPE, POLICY_KINDS, RESOURCE_ACCOUNT_KINDS, type AutoAttendantCallFlow, type BuildIssueRow, type BuildRowValidation, type E911BuildView, type BuildSiteRollup, type CallQueueActionSettings, type FileRow, type Paginated, type TenantPolicySummary } from '@tvmf/shared';
 import { api, apiDownload, ApiError } from '../api';
+import { fetchAvailableNumbers } from '../lib/fetchAllPages';
 import { useAuth } from '../auth';
 import { Page } from '../components/Page';
 import { BulkEditDialog, LoadError, NoTenant, PagedSection, useRecordStyles, type Choice, type FieldDef, type Row } from '../components/records';
@@ -76,13 +77,11 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
 
   // Available numbers for this site's phone-number pickers - same inventory Data
   // Collection uses (phone_numbers is tenant-wide, shared across both modules).
+  // Every page of them: one page of 200 left a bigger range's higher numbers out.
   const avail = useQuery({
     queryKey: ['build-avail-numbers', tid, siteId],
     enabled: !!tid,
-    queryFn: () =>
-      api<Paginated<{ id: string; e164: string }>>(
-        `/t/${tid}/discovery/numbers?siteId=${siteId}&status=available&limit=200`,
-      ),
+    queryFn: () => fetchAvailableNumbers(`/t/${tid}/discovery`, siteId),
   });
   const availableChoices: Choice[] = useMemo(
     () => (avail.data?.items ?? []).map((n) => ({ value: n.id, label: n.e164 })),
@@ -937,7 +936,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
             { key: 'display_name', label: 'Name', required: true },
             { key: 'kind', label: 'Kind', type: 'select', options: RESOURCE_ACCOUNT_KINDS, required: true },
             { key: 'upn', label: 'Resource account UPN', placeholder: 'aa-reception@customer.com' },
-            { key: 'phone_number_id', label: 'Phone number', type: 'ref', choices: numberChoicesFor },
+            { key: 'phone_number_id', label: 'Phone number', type: 'ref', searchable: true, choices: numberChoicesFor },
             { key: 'number_type', label: 'Number type', type: 'select', options: NUMBER_TYPES },
             // With E911 on the place picker replaces the old free-text id (E911 C2); a value already typed stays until a place is chosen.
             ...(e911On ? e911Fields : [{ key: 'location_id', label: 'Emergency location ID (for shared calling)' } as FieldDef]),

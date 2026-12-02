@@ -1247,8 +1247,14 @@ export class TenantDiscoveryService {
    * Site Data's own import never covered these until now. Matched
    * on lower(name), same convention `BuildService.populateResourceAccounts`
    * already uses to correlate a Site Data row to its live match.
+   *
+   * `siteId` is Design & Build's "Link discovered resource account" on that site. Deleting a Design & Build resource account
+   * leaves its Site Data row (by design), so leaving out everything in Site Data hid an account deleted in Design & Build from
+   * being linked again. With `siteId`, an account in Site Data on this site is still offered while no Design & Build row is made
+   * from it; one in Site Data on another site (or on none, which linking treats the same way) is still left out. Without
+   * `siteId` (Site Data's own import), every account already in Site Data is left out, as before.
    */
-  async importResourceAccountsPreview(t: TenantContext) {
+  async importResourceAccountsPreview(t: TenantContext, siteId?: string) {
     const s = this.s(t);
     const [sites, phoneMap] = await Promise.all([this.siteLookup(t), this.telephony.listNumberSiteMap(t)]);
     const phoneSitecodes = new Map(phoneMap.filter((p) => p.sitecode).map((p) => [p.e164, p.sitecode as string]));
@@ -1257,11 +1263,21 @@ export class TenantDiscoveryService {
     const rows = await s
       .selectFrom('tenant_objects as o')
       .select(['o.id', 'o.display_name', 'o.data'])
+      // with siteId, whether it is already in Site Data (on this site, as the filter below leaves no other); never without
+      .select(
+        (siteId
+          ? sql<boolean>`EXISTS (SELECT 1 FROM ${sql.table(`${t.schema}.discovery_resource_accounts`)} d WHERE d.tenant_object_id = o.id)`
+          : sql<boolean>`false`
+        ).as('in_site_data'),
+      )
       .where('o.object_type', '=', 'resource_account')
       .where('o.removed_at', 'is', null)
       .where(
-        // already on a site: by the exact object (names can repeat, so a name never counts)
-        sql<boolean>`NOT EXISTS (SELECT 1 FROM ${sql.table(`${t.schema}.discovery_resource_accounts`)} d WHERE d.tenant_object_id = o.id)`,
+        siteId
+          ? // on another site, or on this one and already in Design & Build: by the exact object, as below
+            sql<boolean>`NOT EXISTS (SELECT 1 FROM ${sql.table(`${t.schema}.discovery_resource_accounts`)} d WHERE d.tenant_object_id = o.id AND (d.site_id IS DISTINCT FROM ${siteId}::uuid OR EXISTS (SELECT 1 FROM ${sql.table(`${t.schema}.build_resource_accounts`)} b WHERE b.discovery_resource_account_id = d.id)))`
+          : // already on a site: by the exact object (names can repeat, so a name never counts)
+            sql<boolean>`NOT EXISTS (SELECT 1 FROM ${sql.table(`${t.schema}.discovery_resource_accounts`)} d WHERE d.tenant_object_id = o.id)`,
       )
       .orderBy('o.display_name')
       .execute();
@@ -1276,6 +1292,7 @@ export class TenantDiscoveryService {
         kind,
         phone,
         suggestedSiteId: this.suggestSiteId(r.display_name, phone, phoneSitecodes, sites),
+        ...(siteId ? { inSiteData: !!r.in_site_data } : {}),
       };
     });
     return { candidates };

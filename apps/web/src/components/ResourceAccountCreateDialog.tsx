@@ -18,8 +18,8 @@ import {
   shorthands,
 } from '@fluentui/react-components';
 import { Dialog } from './AppDialog';
-import type { Paginated } from '@tvmf/shared';
 import { api, ApiError } from '../api';
+import { fetchAvailableNumbers } from '../lib/fetchAllPages';
 import { DangerText } from './ui';
 
 const useLocalStyles = makeStyles({
@@ -75,8 +75,8 @@ export function ResourceAccountCreateDialog({
   const avail = useQuery({
     queryKey: ['site-avail-numbers', tenantId, siteId],
     enabled: open && !!tenantId && !!siteId,
-    queryFn: () =>
-      api<Paginated<{ id: string; e164: string }>>(`${base}/numbers?siteId=${siteId}&status=available&limit=200`),
+    // every page of them (same query key and shape as Site Data's own pickers), not only the first 200
+    queryFn: () => fetchAvailableNumbers(base, siteId),
   });
   const numberChoices = avail.data?.items ?? [];
 
