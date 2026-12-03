@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Checkbox, Combobox, Dropdown, Field, Input, Option, Text, Textarea, makeStyles, shorthands } from '@fluentui/react-components';
-import { externalNumberProblem, type Paginated, type WizardTarget } from '@tvmf/shared';
+import { Button, Checkbox, Combobox, Dropdown, Field, Input, Option, Text, Textarea, makeStyles, shorthands } from '@fluentui/react-components';
+import { externalNumberProblem, suggestInternationalNumber, type Paginated, type WizardTarget } from '@tvmf/shared';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { GroupAutocomplete } from './GroupAutocomplete';
@@ -192,6 +192,11 @@ export function TargetPicker({
           />
         </Field>
       ) : null}
+      {kind === 'external' && suggestInternationalNumber(value?.label) && (
+        <Button size="small" appearance="outline" onClick={() => onChange({ kind: 'external', label: suggestInternationalNumber(value?.label)! })}>
+          Use {suggestInternationalNumber(value?.label)}
+        </Button>
+      )}
       {canCreateCallQueue && (
         <CallQueueWizard
           open={nestedOpen}

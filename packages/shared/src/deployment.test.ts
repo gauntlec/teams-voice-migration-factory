@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   decodeCallQueueEnum,
   externalNumberProblem,
+  suggestInternationalNumber,
   normalizePstnTarget,
   planCallQueueRow,
   planIdentityRow,
@@ -44,6 +45,29 @@ describe('normalizePstnTarget', () => {
 
   it('never guesses a missing +', () => {
     expect(normalizePstnTarget('15555550100')).toBe('tel:15555550100');
+  });
+});
+
+describe('suggestInternationalNumber', () => {
+  it("adds the '+' to a number Teams holds without it", () => {
+    expect(suggestInternationalNumber('tel:15555550100')).toBe('+15555550100');
+    expect(suggestInternationalNumber('15555550100')).toBe('+15555550100');
+    expect(suggestInternationalNumber('1 (555) 555-0100')).toBe('+15555550100');
+  });
+
+  it("turns a leading 00 into '+'", () => {
+    expect(suggestInternationalNumber('0015555550100')).toBe('+15555550100');
+    expect(suggestInternationalNumber('tel:0015555550100')).toBe('+15555550100');
+  });
+
+  it('suggests nothing for a national number, a number already fine, a GUID or text', () => {
+    expect(suggestInternationalNumber('05555550100')).toBeNull();
+    expect(suggestInternationalNumber('+15555550100')).toBeNull();
+    expect(suggestInternationalNumber('tel:+15555550100')).toBeNull();
+    expect(suggestInternationalNumber('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')).toBeNull();
+    expect(suggestInternationalNumber('reception')).toBeNull();
+    expect(suggestInternationalNumber('1234')).toBeNull();
+    expect(suggestInternationalNumber('')).toBeNull();
   });
 });
 

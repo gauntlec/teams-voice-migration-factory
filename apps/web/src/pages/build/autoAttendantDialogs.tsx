@@ -3,7 +3,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Button, Card, Checkbox, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger, Dropdown, Field, Input, Option, Spinner, Text, Textarea, tokens, makeStyles, shorthands, Switch } from '@fluentui/react-components';
 import { Dialog } from '../../components/AppDialog';
 import { DeleteRegular } from '@fluentui/react-icons';
-import { AA_CALLABLE_ENTITY_KINDS, AA_DIRECTORY_SEARCH_METHODS, externalNumberProblem, AA_DTMF_RESPONSES, AA_MENU_OPTION_ACTIONS, AA_SCHEDULE_TYPES, type AutoAttendantCallableEntity, type AutoAttendantCallFlow, type AutoAttendantHolidayCallFlow, type AutoAttendantMenuOption, type AutoAttendantSchedule, type AutoAttendantTimeRange, type Paginated } from '@tvmf/shared';
+import { AA_CALLABLE_ENTITY_KINDS, AA_DIRECTORY_SEARCH_METHODS, externalNumberProblem, suggestInternationalNumber, AA_DTMF_RESPONSES, AA_MENU_OPTION_ACTIONS, AA_SCHEDULE_TYPES, type AutoAttendantCallableEntity, type AutoAttendantCallFlow, type AutoAttendantHolidayCallFlow, type AutoAttendantMenuOption, type AutoAttendantSchedule, type AutoAttendantTimeRange, type Paginated } from '@tvmf/shared';
 import { api, ApiError } from '../../api';
 import { GroupAutocomplete } from '../../components/GroupAutocomplete';
 import { UpnAutocomplete } from '../../components/UpnAutocomplete';
@@ -130,6 +130,12 @@ function CallableEntityEditor({
             className={ls.minW180}
           />
         </Field>
+      )}
+      {kind === 'external' && suggestInternationalNumber(value?.number) && (
+        // A number read from Teams without its '+' (Refresh from Teams, Populate) is kept as Teams has it; this puts it right in one click.
+        <Button size="small" appearance="outline" onClick={() => onChange({ kind: 'external', number: suggestInternationalNumber(value?.number)! })}>
+          Use {suggestInternationalNumber(value?.number)}
+        </Button>
       )}
       {kind === 'shared_voicemail' && (
         <Field
