@@ -888,6 +888,22 @@ export function externalNumberProblem(target: string | null | undefined): string
   return `"${t}" is not in international format - write it as '+', the country code, then the number (for example +15555550100)`;
 }
 
+/**
+ * The international form of an outside number written without its '+', for a one-click fix next to externalNumberProblem's warning
+ * (bug report "Refresh from Teams": Teams itself held tel:49..., so the import showed it that way). Only offered where the number can
+ * only be international: '00' then the country code becomes '+', and a plain run of 8 to 15 digits that does not start with 0 gets a
+ * '+'. A number starting with a single 0 is a national number whose country is unknown, so nothing is suggested. Never applied on its
+ * own: the person sees the suggestion and chooses it. Returned without 'tel:'; deployment adds it.
+ */
+export function suggestInternationalNumber(target: string | null | undefined): string | null {
+  const t = target?.trim();
+  if (!t || GUID_RE.test(t) || !externalNumberProblem(t)) return null;
+  const digits = normalizePstnTarget(t).replace(/^tel:/i, '');
+  if (!/^\d+$/.test(digits)) return null;
+  const international = digits.startsWith('00') ? digits.slice(2) : digits.startsWith('0') ? null : digits;
+  return international && /^[1-9]\d{7,14}$/.test(international) ? `+${international}` : null;
+}
+
 /** Mirrors dto.ts's callQueueActionSchema - Set-CsCallQueue's Overflow/Timeout parameter groups. */
 export interface CallQueueActionSettings {
   action?: string;
