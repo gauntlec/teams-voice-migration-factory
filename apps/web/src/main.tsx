@@ -8,6 +8,7 @@ import { ThemeModeProvider, useThemeMode } from './ThemeMode';
 import { AuthProvider } from './auth';
 import { BrandThemeProvider } from './BrandTheme';
 import { App } from './App';
+import { cellButtonStyleHooks, useCellButtonStyles } from './cellButtons';
 
 
 
@@ -22,8 +23,9 @@ document.body.style.margin = '0';
 // dropdowns, dialogs and tooltips in, so a class here would stretch that layer over the whole page (a white screen) when one opens.
 function Themed() {
   const { resolved } = useThemeMode();
+  useCellButtonStyles();
   return (
-    <FluentProvider theme={resolved === 'dark' ? darkTheme : lightTheme} style={{ minHeight: '100vh' }}>
+    <FluentProvider theme={resolved === 'dark' ? darkTheme : lightTheme} style={{ minHeight: '100vh' }} customStyleHooks_unstable={cellButtonStyleHooks}>
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>
           <AuthProvider>
