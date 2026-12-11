@@ -391,6 +391,14 @@ export interface TenantGroupSummary {
   display_name: string;
   mail: string | null;
   synced_at: string;
+  /** The people in the group, read only for groups the voice apps use. null = not read. */
+  members?: TenantGroupMember[] | null;
+}
+
+/** One person in a Microsoft 365 group. */
+export interface TenantGroupMember {
+  name: string;
+  upn: string | null;
 }
 
 /** `GET .../tenant-discovery/summary` */

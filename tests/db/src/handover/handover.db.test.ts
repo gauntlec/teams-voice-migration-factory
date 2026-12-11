@@ -299,6 +299,79 @@ describe('Service Handover', () => {
     expect((await svc.callFlowGraphs(c5.t)).map((g) => g.name)).toContain('Elsewhere');
   });
 
+  it('names groups rather than printing their ids: agent groups with their members, and the shared voicemail groups in their own section', async () => {
+    const c6 = await seedCustomer(handle);
+    const site = (await seedSite(c6.s, { sitecode: 'GRP01' })).id;
+    const TEAM = 'cccccccc-0000-4000-8000-000000000001';
+    const VM = 'cccccccc-0000-4000-8000-000000000002';
+    const AA_VM = 'cccccccc-0000-4000-8000-000000000003';
+    await c6.s
+      .insertInto('tenant_groups')
+      .values([
+        { object_id: TEAM, display_name: 'Support team', mail: 'team@contoso.test', members: JSON.stringify([{ name: 'Alex Example', upn: 'alex@contoso.test' }, { name: 'Sam Example', upn: 'sam@contoso.test' }]) },
+        { object_id: VM, display_name: 'Support voicemail', mail: 'support-vm@contoso.test', members: JSON.stringify([{ name: 'Alex Example', upn: 'alex@contoso.test' }]) },
+        { object_id: AA_VM, display_name: 'Reception voicemail', mail: null },
+      ] as never)
+      .execute();
+    await c6.s
+      .insertInto('build_call_queues')
+      .values({
+        site_id: site,
+        name: 'Support',
+        agents: '[]',
+        distribution_lists: JSON.stringify([TEAM]),
+        resource_accounts: '[]',
+        overflow: JSON.stringify({ action: 'SharedVoicemail', target: VM.toUpperCase(), threshold: 2 }),
+        timeout: JSON.stringify({ action: 'SharedVoicemail', groupName: 'After hours voicemail' }),
+        routing_method: 'Attendant',
+      } as never)
+      .execute();
+    const afterHours = { menu: { options: [{ dtmf: 'Automatic', action: 'TransferCallToTarget', target: { kind: 'shared_voicemail', groupId: AA_VM } }] }, greetings: [] };
+    await c6.s
+      .insertInto('build_auto_attendants')
+      .values({ site_id: site, name: 'Main Number', resource_accounts: JSON.stringify([]), config: {}, holiday_call_flows: JSON.stringify([]), after_hours_call_flow: JSON.stringify(afterHours) } as never)
+      .execute();
+    await c6.s
+      .insertInto('tenant_objects')
+      .values([
+        {
+          object_type: 'call_queue',
+          object_key: 'q-support',
+          display_name: 'Support',
+          data: JSON.stringify({ Identity: 'q-support', ApplicationInstances: ['ra-q'], Agents: [], DistributionLists: [TEAM], OverflowAction: 'SharedVoicemail', OverflowActionTarget: { Id: VM, Type: 5 } }),
+        },
+        {
+          object_type: 'auto_attendant',
+          object_key: 'aa-main',
+          display_name: 'Main Number',
+          data: JSON.stringify({ Identity: 'aa-main', DefaultCallFlow: { Id: 'cf', Greetings: [], Menu: { MenuOptions: [{ DtmfResponse: 100, Action: 'TransferCallToTarget', CallTarget: { Id: 'ra-q', Type: 'ApplicationEndpoint' } }] } } }),
+        },
+      ] as never)
+      .execute();
+
+    // the diagram: the queue's group with its members, and the voicemail group by name
+    const [graph] = await svc.callFlowGraphs(c6.t, [site]);
+    const queue = graph!.graph.nodes.find((n) => n.label === 'Support')!;
+    expect(queue.agentGroups).toEqual([{ name: 'Support team', members: ['Alex Example', 'Sam Example'] }]);
+    expect(graph!.graph.nodes.find((n) => n.id === `group:${VM}`)?.sublabel).toBe('Support voicemail');
+
+    // the pack: the queue's overflow names its group, and section 13 lists every group the voice apps send calls to
+    const pack = await svc.generate(c6.t, engineer, { siteIds: [site] });
+    const { sections } = await svc.get(c6.t, engineer, pack.id);
+    const blocksOf = (key: string) => (sections.find((x) => x.key === key)!.content as { kind: 'blocks'; blocks: Block[] }).blocks;
+    const cards = blocksOf('call_queues').flatMap((b) => (b.kind === 'cards' ? (b as unknown as { cards: string[][][] }).cards : []));
+    const overflow = JSON.stringify(cards);
+    expect(overflow).toContain('SharedVoicemail → Support voicemail');
+    expect(overflow).not.toContain(VM);
+    expect(overflow).toContain('After hours voicemail (group to be made)');
+    const groups = asRecords(blocksOf('voicemail_groups').find((b): b is Extract<Block, { kind: 'table' }> => b.kind === 'table')!);
+    expect(groups).toEqual([
+      { Name: 'After hours voicemail (still to be made)', Email: '—', Members: '—', 'Used by': 'Support: waited too long' },
+      { Name: 'Reception voicemail', Email: '—', Members: '—', 'Used by': 'Main Number: after hours' },
+      { Name: 'Support voicemail', Email: 'support-vm@contoso.test', Members: 'Alex Example', 'Used by': 'Support: too many calls waiting' },
+    ]);
+  });
+
   it('keeps the call flow diagrams the browser drew with the pack, and prints them for live auto attendants', async () => {
     const c3 = await seedCustomer(handle);
     const site3 = (await seedSite(c3.s, { sitecode: 'HAU02' })).id;
