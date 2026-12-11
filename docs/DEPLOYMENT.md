@@ -15,6 +15,18 @@ The live tenant sign-in itself (`connections`) is **not** site-scoped - one
 sign-in covers every site in the tenant, since it's the same customer admin
 account either way.
 
+## Before deploying: the site's steps
+
+A project site goes through five steps: capture in Site Data, accept, Populate Design & Build, check Validation issues, deploy. The Site
+Data page of a project site shows them as a strip under the site's numbers, with the step it is on and a link to where it is done
+(`SiteNextSteps`, `apps/web/src/pages/site/siteNextSteps.tsx`). The first two come from the site's review; the rest from the Design &
+Build rollup (`GET build/summary`, which counts the site's voice apps too), so someone who can't see Design & Build sees only the first
+two. Deploy counts as done when the last run was live, completed and had no failures. Operations sites don't show the strip.
+
+The Deployment page of a project site whose Site Data hasn't been accepted shows a warning, and "Deploy the whole site?" repeats it:
+deploying now builds from data that may still change, and anything changed later needs Populate and deploying again. It warns only; it
+doesn't stop a deployment. `GET deployments/summary` carries `siteMode` and `siteDataReview` for it.
+
 ## Modes
 
 - **`dry_run`**: every cmdlet is rendered to text and written to

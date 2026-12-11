@@ -216,6 +216,8 @@ describe('a call queue with no language', () => {
     const rows = await build.siteIssues(c.t, langSite);
     expect(rows.map((r) => [r.sheet, r.rowId, r.displayName, r.issue.code, r.issue.severity])).toEqual([['call-queues', cq.id, 'Support', 'call_queue_language_missing', 'warning']]);
     expect((await build.siteRollup(c.t)).find((r) => r.id === langSite)?.validationIssues).toBe(1);
+    // the site's voice apps are counted, so the site page's "next step" strip knows Design & Build is populated
+    expect((await build.siteRollup(c.t)).find((r) => r.id === langSite)?.counts.voiceApps).toBe(1);
 
     await c.s.updateTable('build_call_queues').set({ language_id: 'en-GB' }).where('id', '=', cq.id).execute();
     expect(await build.siteIssues(c.t, langSite)).toEqual([]);
