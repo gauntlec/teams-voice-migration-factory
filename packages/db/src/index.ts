@@ -28,6 +28,7 @@ export * from './number-parking';
 export * from './site-suggestions';
 export * from './site-handsets';
 export * from './voice-audio';
+export * from './voice-app-needs';
 export { migratePlatform, provisionTenant, migrateAllTenants, dropTenantSchema } from './migrate';
 
 export interface DbHandle {

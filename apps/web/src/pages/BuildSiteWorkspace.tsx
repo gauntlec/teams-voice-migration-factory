@@ -23,7 +23,8 @@ import { CallQueueSettingsDialog } from './build/callQueueSettingsDialog';
 import { AutoAttendantSettingsDialog } from './build/autoAttendantDialogs';
 import { DangerText } from '../components/ui';
 import { CopyToSiteDataButton } from './build/copyToSiteData';
-import { RefreshFromTeamsButton } from './build/refreshFromTeams';
+import { RefreshAllVoiceAppsButton, RefreshFromTeamsButton } from './build/refreshFromTeams';
+import { useVoiceAppNeeds, VoiceAppNeedsCell } from './build/voiceAppNeeds';
 import { AccessDialog } from './build/accessDialog';
 import { SharedCallingPopulateButton } from './build/sharedCallingPopulate';
 import { E911BuildTab } from './build/e911Tab';
@@ -61,6 +62,14 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
   const siteTools = canWrite && !embedded;
   // Lists: the whole site, or only a service request's rows.
   const listParams = { siteId, serviceRequestId: embedded?.requestId };
+  // What each auto attendant and call queue needs, and whether it is in Teams (the Needs column on those two tabs).
+  const voiceAppNeeds = useVoiceAppNeeds(base, tid, siteId, tab === 'auto-attendants' || tab === 'call-queues');
+  const canDeployFromHere = !embedded && can('deployment:dryrun');
+  const refreshedVoiceApps = () => {
+    qc.invalidateQueries({ queryKey: ['auto-attendants', tid, siteId] });
+    qc.invalidateQueries({ queryKey: ['call-queues', tid, siteId] });
+    qc.invalidateQueries({ queryKey: ['build-issues', tid, siteId] });
+  };
 
   // E911 (docs/E911-LOCATIONS.md, C1b): the Emergency locations tab shows only while E911 is on for the site.
   const e911Q = useQuery({
@@ -1046,6 +1055,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
               <>
                 <PopulateVoiceButton disabled={populate.isPending} onClick={() => populate.mutate('resource-accounts')} />
                 <CopyToSiteDataButton base={base} kind="call-queues" siteId={siteId} onDone={() => qc.invalidateQueries({ queryKey: ['flows', tid, siteId] })} />
+                <RefreshAllVoiceAppsButton base={base} siteId={siteId} onDone={refreshedVoiceApps} />
               </>
             ) : undefined
           }
@@ -1054,6 +1064,11 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
           emptyText="No call queues yet - add one, or Populate from Site Data."
           columns={[
             withSrTags({ key: 'name', label: 'Name' }),
+            {
+              key: 'needs',
+              label: 'Needs',
+              render: (r) => <VoiceAppNeedsCell name={String(r.name)} needs={voiceAppNeeds.get(String(r.id))} siteId={siteId} canDeploy={canDeployFromHere} />,
+            },
             { key: 'routing_method', label: 'Routing' },
             { key: 'agent_alert_time', label: 'Alert (s)' },
             {
@@ -1176,6 +1191,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
               <>
                 <PopulateVoiceButton disabled={populate.isPending} onClick={() => populate.mutate('resource-accounts')} />
                 <CopyToSiteDataButton base={base} kind="auto-attendants" siteId={siteId} onDone={() => qc.invalidateQueries({ queryKey: ['flows', tid, siteId] })} />
+                <RefreshAllVoiceAppsButton base={base} siteId={siteId} onDone={refreshedVoiceApps} />
               </>
             ) : undefined
           }
@@ -1184,6 +1200,11 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
           emptyText="No auto attendants yet - add one, or Populate from Site Data."
           columns={[
             withSrTags({ key: 'name', label: 'Name' }),
+            {
+              key: 'needs',
+              label: 'Needs',
+              render: (r) => <VoiceAppNeedsCell name={String(r.name)} needs={voiceAppNeeds.get(String(r.id))} siteId={siteId} canDeploy={canDeployFromHere} />,
+            },
             { key: 'language_id', label: 'Language' },
             { key: 'time_zone_id', label: 'Time zone' },
             { key: 'voice_id', label: 'Voice' },

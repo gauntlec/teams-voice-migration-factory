@@ -58,6 +58,16 @@ new one's grant failed on the first run). Within that:
   notice the dependency and select it themselves. A whole-site run (no
   `rowIds` filter) already covers every sheet in full and needs no expansion.
   Purely additive: it never removes or reorders what was already selected.
+- **A selected Call Queue or Auto Attendant, and the voice apps and resource
+  accounts it needs that aren't in Teams yet.** The same expansion also adds
+  every call queue and auto attendant a selected one sends calls to, and every
+  resource account linked to it, when that row isn't in Teams yet - and, through
+  those, what they need in turn (`siteVoiceAppNeeds` in
+  `packages/db/src/voice-app-needs.ts`, `deployRowIds`). A row already in Teams
+  is not followed further. Added rows show "included automatically" on Planned
+  changes and go out in the order above (resource accounts, then call queues,
+  then auto attendants). See "Voice apps: what they need, and Refresh from
+  Teams" below.
 - **A Call Queue created in this run, targeted by an Auto Attendant deployed
   later in the same run** (a menu option or -Operator transferring to that
   queue). Discovery's `tenant_objects` snapshot - what `AutoAttendantCrossRef`
@@ -348,6 +358,40 @@ the path of a call, so they are not drawn; the shared voicemail triage template 
 
 Tests: `packages/shared/src/call-queue-extras.test.ts`, `voice-app-access.test.ts`; `tests/db/src/deployment/redirect-audio.db.test.ts`,
 `voice-app-access.db.test.ts`. Microsoft notes that authorised users cannot edit a queue that uses call priorities.
+
+## Voice apps: what they need, and Refresh from Teams
+
+From a site review where a queue, its auto attendants and the main number went out in three separate runs, and eleven
+Refresh from Teams clicks left no record of what changed.
+
+**Needs column** (Design & Build, Auto attendants and Call queues tabs). Each row lists what it needs, each with whether it is
+ready, in plain words:
+
+- the call queues and auto attendants it sends calls to (menu options and operator, `collectAutoAttendantVoiceAppRefs`): ready
+  when in Teams;
+- the Microsoft 365 groups its shared voicemail goes to: ready once a group is chosen. A group Site Data named that is still to
+  be made, or none chosen, is not ready (Voxshift never makes groups);
+- its resource accounts, and for a queue any resource account of the site it redirects calls to: ready when in Teams.
+
+"In Teams" is decided exactly as the deployment preview decides it: a voice app by its own live object (`resolveLive*State`),
+a resource account by its account in Discovery's user list. Rules: `voiceAppNeeds` in `packages/shared/src/voice-app-needs.ts`
+(pure, unit-tested); data: `siteVoiceAppNeeds` in `packages/db/src/voice-app-needs.ts`; API:
+`GET /t/:id/build/voice-apps/needs?siteId=` (`build:read`). Read again after any change made on the page.
+
+**Deploy with what it needs** (in the Needs list) opens Deployment for the site. Ticking the voice app there brings in what it
+needs that is not in Teams yet ("included automatically", above), all in one run. A new resource account still only goes in the
+exported script (the two-phase gate below). The link also carries the rows as `?select=` for the Deployment page to tick on
+arrival; the Deployment page does not read it yet (a one-line follow-up).
+
+**Refresh from Teams** (one row) and **Refresh all voice apps on this site** (above both tables) re-read auto attendants and call
+queues made from a discovered voice app from what the last Discovery sync stored (`populateStructuredFromLive`), replacing their
+settings. Both ask first, with the same words, and say to run a Discovery sync first if changes were just made in Teams Admin
+Center. Afterwards a dialog shows, for each voice app, every setting that changed with its value before and after, or "No
+changes" (`autoAttendantRefreshChanges` / `callQueueRefreshChanges` in `packages/shared/src/voice-app-refresh.ts`). The same list
+is kept in the audit entry (`build.voice_app_refreshed`, `detail.changes`, at most 100; `allOnSite` for the site-wide refresh).
+The site-wide refresh (`POST /t/:id/build/voice-apps/refresh` `{site_id}`, `build:write`) runs the live pass once for all of
+them and skips, with the reason, a row held by a service request or one not made from a voice app found in Teams. A voice app the
+last Discovery sync no longer found is left as it is and says so.
 
 ## Drift
 
