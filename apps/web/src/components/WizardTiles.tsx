@@ -81,6 +81,7 @@ export function WizardTiles({
   resourceAccountChoices,
   onCreated,
   onCallFlowsPreview,
+  site,
 }: {
   base: string;
   tenantId: string;
@@ -89,6 +90,8 @@ export function WizardTiles({
   onCreated: () => void;
   /** Call Flows (preview), docs/CALL-FLOWS-WIZARD.md: a third tile, shown to engineers only while it is a preview. */
   onCallFlowsPreview?: () => void;
+  /** the site's country and address, for the Auto Attendant wizard's "Add the public holidays" */
+  site?: { country?: string | null; address?: string | null };
 }) {
   const s = useStyles();
   const [open, setOpen] = useState<WizardTileDef['key'] | null>(null);
@@ -120,6 +123,7 @@ export function WizardTiles({
         resourceAccountChoices={resourceAccountChoices}
         teamChoices={teamChoices}
         onCreated={onCreated}
+        site={site}
       />
       <CallQueueWizard
         open={open === 'call-queue'}

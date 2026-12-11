@@ -661,6 +661,7 @@ export function SiteWorkspace() {
             resourceAccountChoices={resourceAccountChoices}
             onCreated={refreshVoiceApps}
             onCallFlowsPreview={canPreview ? () => setPreviewOpen(true) : undefined}
+            site={{ country: (site.country as string | null) ?? null, address: (site.address as string | null) ?? null }}
           />
         )}
         <PagedSection
@@ -904,6 +905,7 @@ export function SiteWorkspace() {
         <AutoAttendantWizard
           key={editingFlow.id}
           open
+          site={{ country: (site.country as string | null) ?? null, address: (site.address as string | null) ?? null }}
           onOpenChange={(o) => !o && setEditingFlow(null)}
           base={base}
           tenantId={tid}
@@ -991,6 +993,7 @@ export function SiteWorkspace() {
         <AutoAttendantWizard
           key={designFor.id}
           open
+          site={{ country: (site.country as string | null) ?? null, address: (site.address as string | null) ?? null }}
           onOpenChange={(o) => !o && setDesignFor(null)}
           base={base}
           tenantId={tid}

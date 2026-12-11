@@ -638,6 +638,26 @@ const COUNTRY_DEFAULTS: [RegExp, string, string][] = [
   [/^(it|italy)$/, 'it-IT', 'W. Europe Standard Time'],
 ];
 
+/** The US state in an address, by its two-letter code ("…, Austin, TX 78701", "…, West Valley City, Utah, 84119"), or null. */
+export function usStateFromAddress(address: string | null | undefined): string | null {
+  // "…, Austin, TX 78701" or "…, Austin, TX": the address in words; a state's two capitals just before a ZIP, else the last ones
+  const words = (address ?? '').split(/[^A-Za-z0-9-]+/).filter(Boolean);
+  const isState = (w: string | undefined): w is string => !!w && w.length === 2 && w === w.toUpperCase() && US_STATES.has(w);
+  let state: string | undefined;
+  for (let i = 1; i < words.length; i++) if (/^\d{5}(-\d{4})?$/.test(words[i]!) && isState(words[i - 1])) state = words[i - 1];
+  state ??= words.filter(isState).at(-1);
+  // else a state written out: the last part of the address that is one ("…, West Virginia, 25301" is not Virginia)
+  if (!state) {
+    const parts = (address ?? '').toLowerCase().split(/[,\n]/).map((x) => x.replace(/[^a-z ]/g, ' ').replace(/ +/g, ' ').trim());
+    for (const part of parts) {
+      const named = Object.keys(US_STATE_NAMES).filter((n) => part === n || part.endsWith(` ${n}`) || part.startsWith(`${n} `));
+      const longest = named.sort((a, b) => b.length - a.length)[0];
+      if (longest) state = US_STATE_NAMES[longest];
+    }
+  }
+  return state ?? null;
+}
+
 /**
  * The language and time zone a new call flow starts with, from the site's country and (in the US) the state in its address. Anything
  * not recognised gets US English and Eastern time, as the classic wizard does; the review screen shows both and they can be changed.
@@ -650,21 +670,7 @@ export function callFlowDefaultsForSite(site: { country?: string | null; address
   });
   for (const [re, lang, tz] of COUNTRY_DEFAULTS) if (re.test(country)) return known(lang, tz);
   if (!country || /^(us|usa|united states|united states of america|america)$/.test(country)) {
-    // "…, Austin, TX 78701" or "…, Austin, TX": the address in words; a state's two capitals just before a ZIP, else the last ones
-    const words = (site.address ?? '').split(/[^A-Za-z0-9-]+/).filter(Boolean);
-    const isState = (w: string | undefined): w is string => !!w && w.length === 2 && w === w.toUpperCase() && US_STATES.has(w);
-    let state: string | undefined;
-    for (let i = 1; i < words.length; i++) if (/^\d{5}(-\d{4})?$/.test(words[i]!) && isState(words[i - 1])) state = words[i - 1];
-    state ??= words.filter(isState).at(-1);
-    // else a state written out: the last part of the address that is one ("…, West Virginia, 25301" is not Virginia)
-    if (!state) {
-      const parts = (site.address ?? '').toLowerCase().split(/[,\n]/).map((x) => x.replace(/[^a-z ]/g, ' ').replace(/ +/g, ' ').trim());
-      for (const part of parts) {
-        const named = Object.keys(US_STATE_NAMES).filter((n) => part === n || part.endsWith(` ${n}`) || part.startsWith(`${n} `));
-        const longest = named.sort((a, b) => b.length - a.length)[0];
-        if (longest) state = US_STATE_NAMES[longest];
-      }
-    }
+    const state = usStateFromAddress(site.address);
     return known('en-US', (state && US_ZONES[state]) || 'Eastern Standard Time');
   }
   return known('en-US', 'Eastern Standard Time');

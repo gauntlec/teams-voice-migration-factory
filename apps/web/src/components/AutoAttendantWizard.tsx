@@ -14,6 +14,7 @@ import {
   Option,
   Radio,
   RadioGroup,
+  Spinner,
   Text,
   Textarea,
   makeStyles,
@@ -30,12 +31,20 @@ import {
   type WizardTarget,
   type WizardWeeklyHours,
   autoAttendantWizardProblem,
+  choosePublicHolidays,
   cleanAutoAttendantWizardAnswers,
+  closedWeekdays,
+  MAX_CALL_FLOW_HOLIDAYS,
+  publicHolidayRanges,
+  publicHolidaysToWizard,
+  visualHolidayDates,
+  wizardHoursAsVisual,
   wizardCallFlowProblem,
   wizardHolidaysProblem,
   wizardUsesOperator,
 } from '@tvmf/shared';
 import { api, ApiError } from '../api';
+import { usePublicHolidays } from '../hooks/usePublicHolidays';
 import { type Choice } from './records';
 import { ResourceAccountCreateDialog } from './ResourceAccountCreateDialog';
 import { TargetPicker, VoicemailGroupField, type TeamChoice } from './TargetPicker';
@@ -57,6 +66,7 @@ const useLocalStyles = makeStyles({
   flexItemsEndGap8: { display: "flex", ...shorthands.gap('8px'), alignItems: "end" },
   minW220: { minWidth: '220px' },
   warningText: { color: tokens.colorStatusWarningForeground1 },
+  muted: { color: tokens.colorNeutralForeground3 },
 });
 
 
@@ -324,6 +334,88 @@ const DEFAULT_ANSWERS: AutoAttendantWizardAnswers = {
   holidays: [],
 };
 
+/**
+ * "Add the public holidays" on the holidays step (R7 of a site review): the site's country's public holidays for the next 12 months,
+ * added to the list below, each doing what happens after hours. Days next to each other are one holiday; the list holds up to 10.
+ */
+function AddPublicHolidays({
+  site,
+  answers,
+  onAdd,
+}: {
+  site: { country?: string | null; address?: string | null };
+  answers: AutoAttendantWizardAnswers;
+  onAdd: (holidays: NonNullable<AutoAttendantWizardAnswers['holidays']>) => void;
+}) {
+  const ls = useLocalStyles();
+  const [region, setRegion] = useState<string | undefined>(undefined);
+  const [done, setDone] = useState<string | null>(null);
+  const state = usePublicHolidays(site, region, true);
+  if (state.status === 'loading') return <Spinner size="tiny" label="Looking up public holidays…" labelPosition="after" />;
+  if (state.status !== 'ready')
+    return (
+      <Text size={200} className={ls.muted}>
+        {state.status === 'no_country'
+          ? 'This site has no country in Site Data, so its public holidays can’t be added for you.'
+          : state.status === 'unknown_country'
+            ? `We don’t have public holidays for "${state.country}", the site’s country in Site Data.`
+            : 'The public holidays couldn’t be loaded just now.'}{' '}
+        Type them in below.
+      </Text>
+    );
+  const { lookup } = state;
+  const regionName = lookup.regions.find((r) => r.code === lookup.region)?.name;
+  const where = regionName ? `${regionName} (${lookup.countryName})` : lookup.countryName;
+  const add = () => {
+    const ranges = publicHolidayRanges(lookup.days, { from: state.from, to: state.to, closedWeekdays: closedWeekdays(wizardHoursAsVisual(answers)) });
+    const existing = answers.holidays ?? [];
+    const { kept, over, already } = choosePublicHolidays(ranges, { existing: existing.map((h) => h.dateRange), room: MAX_CALL_FLOW_HOLIDAYS - existing.length });
+    const flow: WizardCallFlow = answers.hoursType !== 'always' && answers.afterHoursFlow ? answers.afterHoursFlow : { mode: 'voicemail' };
+    onAdd(publicHolidaysToWizard(kept, flow));
+    const names = (rs: typeof ranges) => rs.map((r) => `${r.name} (${visualHolidayDates(r)})`).join(', ');
+    setDone(
+      [
+        kept.length
+          ? `Added ${kept.length} public holiday${kept.length === 1 ? '' : 's'} in ${where}, each doing ${answers.hoursType !== 'always' && answers.afterHoursFlow ? 'what happens after hours' : 'voicemail'}: change any of them below.`
+          : `No public holidays added for ${where}.`,
+        already.length ? `Already in the list: ${names(already)}.` : '',
+        over.length ? `Not added, as a phone menu holds up to ${MAX_CALL_FLOW_HOLIDAYS} holidays: ${names(over)}.` : '',
+      ]
+        .filter(Boolean)
+        .join(' '),
+    );
+  };
+  return (
+    <div className={ls.gridGap6}>
+      <div className={ls.flexWrapItemsEndGap8}>
+        {lookup.regions.length > 0 && (
+          <Field label="Region" hint={lookup.guessed ? 'Found from the site’s address.' : lookup.region ? undefined : 'Only holidays kept everywhere, unless you choose one.'}>
+            <Dropdown className={ls.minW220} value={regionName ?? `All of ${lookup.countryName}`} selectedOptions={[lookup.region ?? '']} onOptionSelect={(_, d) => setRegion(d.optionValue ?? '')}>
+              <Option value="">{`All of ${lookup.countryName}`}</Option>
+              {lookup.regions.map((r) => (
+                <Option key={r.code} value={r.code}>
+                  {r.name}
+                </Option>
+              ))}
+            </Dropdown>
+          </Field>
+        )}
+        <Button size="small" icon={<AddRegular />} disabled={(answers.holidays ?? []).length >= MAX_CALL_FLOW_HOLIDAYS} onClick={add}>
+          Add the public holidays in {lookup.countryName} (next 12 months)
+        </Button>
+      </div>
+      {done && (
+        <Text size={200} role="status">
+          {done}
+        </Text>
+      )}
+      <Text size={200} className={ls.muted}>
+        Holiday dates come from the date-holidays project (CC BY-SA 4.0): check them, as a holiday can be added or moved.
+      </Text>
+    </div>
+  );
+}
+
 /** An existing wizard-captured Call flows row, reopened for editing - see SiteWorkspace.tsx's onEditRow. */
 export interface AutoAttendantWizardEditing {
   id: string;
@@ -343,6 +435,7 @@ export function AutoAttendantWizard({
   onCreated,
   editing,
   forVoiceApp,
+  site,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -356,6 +449,8 @@ export function AutoAttendantWizard({
   editing?: AutoAttendantWizardEditing;
   /** Designing the call flow of an auto attendant or call queue already in Site Data (Design call flow): the flow is saved as its capture, named as it, with its resource account. */
   forVoiceApp?: { id: string; name: string; resourceAccountId: string | null };
+  /** the site's country and address, for "Add the public holidays" on the holidays step */
+  site?: { country?: string | null; address?: string | null };
 }) {
   const ls = useLocalStyles();
   const [name, setName] = useState(editing?.name ?? forVoiceApp?.name ?? '');
@@ -526,6 +621,18 @@ export function AutoAttendantWizard({
             label="Handle public holidays differently"
             onChange={(_, d) => setAnswers((a) => ({ ...a, holidaysEnabled: !!d.checked }))}
           />
+          {answers.hoursType !== 'always' && !answers.holidaysEnabled && (
+            <Text size={200} className={ls.warningText}>
+              Without holidays, public holidays are treated as normal working days.
+            </Text>
+          )}
+          {site && (
+            <AddPublicHolidays
+              site={site}
+              answers={answers}
+              onAdd={(added) => setAnswers((a) => ({ ...a, holidaysEnabled: true, holidays: [...(a.holidays ?? []), ...added] }))}
+            />
+          )}
           {answers.holidaysEnabled && (
             <div className={ls.gridGap10}>
               {(answers.holidays ?? []).map((h, i) => (
