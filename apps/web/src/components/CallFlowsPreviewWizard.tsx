@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactEle
 import { useMutation } from '@tanstack/react-query';
 import {
   AddRegular,
+  CalendarCancelRegular,
+  CalendarCheckmarkRegular,
   CalendarClockRegular,
   CallEndRegular,
   CallForwardRegular,
@@ -16,11 +18,17 @@ import {
   VoicemailRegular,
   WeatherSunnyRegular,
 } from '@fluentui/react-icons';
-import { Badge, Button, Dropdown, Field, Input, MessageBar, MessageBarBody, MessageBarTitle, Option, Switch, Text, Textarea, makeStyles, mergeClasses, shorthands, tokens } from '@fluentui/react-components';
+import { Badge, Button, Checkbox, Dropdown, Field, Input, MessageBar, MessageBarBody, MessageBarTitle, Option, Spinner, Switch, Text, Textarea, makeStyles, mergeClasses, shorthands, tokens } from '@fluentui/react-components';
 import {
   AA_SUPPORTED_LANGUAGES,
   AA_TIME_ZONES,
   callFlowDefaultsForSite,
+  choosePublicHolidays,
+  closedWeekdays,
+  MAX_CALL_FLOW_HOLIDAYS,
+  publicHolidayRanges,
+  publicHolidaysToVisual,
+  type PublicHolidayRange,
   newVisualGroup,
   onlyRingsAGroup,
   visualCallFlowProblem,
@@ -44,6 +52,7 @@ import {
   type WizardWeeklyHours,
 } from '@tvmf/shared';
 import { api, ApiError } from '../api';
+import { usePublicHolidays, type PublicHolidaysState } from '../hooks/usePublicHolidays';
 import { WeeklyHoursEditor } from './AutoAttendantWizard';
 import { CallFlowEditorCanvas } from './CallFlowDiagram';
 import { VoicemailGroupField, type TeamChoice } from './TargetPicker';
@@ -101,6 +110,7 @@ const useStyles = makeStyles({
   muted: { color: tokens.colorNeutralForeground3 },
   warn: { color: tokens.colorPaletteMarigoldForeground1 },
   list: { display: 'grid', ...shorthands.gap('4px'), ...shorthands.margin(0), paddingLeft: '18px' },
+  checks: { display: 'grid', ...shorthands.gap('2px'), maxHeight: '260px', overflowY: 'auto' },
   summary: { whiteSpace: 'pre-wrap', fontFamily: 'inherit', ...shorthands.margin(0), display: 'grid', ...shorthands.gap('2px') },
   two: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', ...shorthands.gap('10px') },
   done: { color: tokens.colorPaletteGreenForeground1 },
@@ -637,6 +647,184 @@ function StepPanel({ step, onChange, ctx, onChangeKind }: { step: VisualStep; on
   );
 }
 
+/* ------------------------------------ public holidays ------------------------------------ */
+
+/**
+ * The answer to "Public holidays" (R7 of a site review): use the country's public holidays, or none. Ticked ones join the flow's holidays,
+ * doing what happens after hours or playing a message; they're worked out from this, not stored, so a change after hours reaches them.
+ */
+interface PublicHolidayChoice {
+  answer: 'add' | 'none';
+  /** a region's code, '' for the country's own holidays only, or undefined to find it from the site */
+  region?: string;
+  /** unticked, by first day */
+  off: string[];
+  /** what callers get on those days: what happens after hours, or a path of their own (a message and hang up, to start with) */
+  what: 'after_hours' | 'own';
+  own: VisualPath;
+}
+const CLOSED_MESSAGE = 'Thank you for calling. We are closed today for a public holiday.';
+const newPublicHolidayChoice = (answer: PublicHolidayChoice['answer']): PublicHolidayChoice => ({ answer, off: [], what: 'after_hours', own: { greeting: CLOSED_MESSAGE, then: { kind: 'hangup' } } });
+
+function PublicHolidaysStep({
+  state,
+  choice,
+  onChoice,
+  ranges,
+  chosen,
+  typed,
+}: {
+  state: PublicHolidaysState;
+  choice: PublicHolidayChoice;
+  onChoice: (c: PublicHolidayChoice) => void;
+  /** every public holiday in the next 12 months, grouped */
+  ranges: PublicHolidayRange[];
+  chosen: ReturnType<typeof choosePublicHolidays>;
+  /** holidays typed in by hand on the diagram */
+  typed: number;
+}) {
+  const s = useStyles();
+  const heading = (
+    <Text weight="semibold" size={400}>
+      What happens on public holidays?
+    </Text>
+  );
+  const byHand = <Text className={s.muted}>Add any holidays or closures by hand on the call flow diagram next, with the + on the front door.</Text>;
+  if (state.status === 'no_country' || state.status === 'unknown_country' || state.status === 'error')
+    return (
+      <>
+        {heading}
+        <MessageBar intent="info" layout="multiline">
+          <MessageBarBody>
+            {state.status === 'no_country'
+              ? 'This site has no country in Site Data, so its public holidays can’t be looked up.'
+              : state.status === 'unknown_country'
+                ? `We don’t have public holidays for "${state.country}", the site’s country in Site Data.`
+                : 'The public holidays couldn’t be loaded just now.'}{' '}
+            Without holidays, public holidays are treated as normal working days.
+          </MessageBarBody>
+        </MessageBar>
+        {byHand}
+      </>
+    );
+  if (state.status === 'loading')
+    return (
+      <>
+        {heading}
+        <Spinner size="small" label="Looking up public holidays…" />
+      </>
+    );
+  const { lookup } = state;
+  const regionName = lookup.regions.find((r) => r.code === lookup.region)?.name;
+  const where = regionName ? `${regionName} (${lookup.countryName})` : lookup.countryName;
+  const kept = new Set(chosen.kept.map((r) => r.start));
+  const already = new Set(chosen.already.map((r) => r.start));
+  const set = (c: Partial<PublicHolidayChoice>) => onChoice({ ...choice, ...c });
+  return (
+    <>
+      {heading}
+      <Text>
+        The business has opening hours, so on a public holiday callers get what happens during business hours unless the call flow knows about
+        the holiday.
+      </Text>
+      <Tiles<PublicHolidayChoice['answer']>
+        big
+        label="Public holidays"
+        tiles={[
+          { key: 'add', icon: <CalendarCheckmarkRegular />, title: `Use the public holidays in ${lookup.countryName}`, desc: 'Callers hear something different on those days.' },
+          { key: 'none', icon: <CalendarCancelRegular />, title: 'No holiday handling', desc: 'Public holidays are treated as normal working days.' },
+        ]}
+        value={choice.answer}
+        onChange={(answer) => set({ answer })}
+      />
+      {choice.answer === 'add' && (
+        <>
+          {lookup.regions.length > 0 && (
+            <Field
+              label="Region"
+              hint={
+                lookup.guessed
+                  ? 'Found from the site’s address. Some holidays are only kept in one region.'
+                  : lookup.region
+                    ? 'Some holidays are only kept in one region.'
+                    : 'No region was found in the site’s address, so only holidays kept everywhere are shown. Choose one to add its own.'
+              }
+            >
+              <Dropdown
+                value={regionName ?? `All of ${lookup.countryName}`}
+                selectedOptions={[lookup.region ?? '']}
+                onOptionSelect={(_, d) => set({ region: d.optionValue ?? '', off: [] })}
+              >
+                <Option value="">{`All of ${lookup.countryName}`}</Option>
+                {lookup.regions.map((r) => (
+                  <Option key={r.code} value={r.code}>
+                    {r.name}
+                  </Option>
+                ))}
+              </Dropdown>
+            </Field>
+          )}
+          <Text weight="semibold">Public holidays in {where}, the next 12 months</Text>
+          {ranges.length === 0 ? (
+            <Text className={s.muted}>None in the next 12 months.</Text>
+          ) : (
+            <div role="group" aria-label="Public holidays to use" className={s.checks}>
+              {ranges.map((r) => (
+                <Checkbox
+                  key={r.start}
+                  checked={!choice.off.includes(r.start) && !already.has(r.start)}
+                  disabled={already.has(r.start)}
+                  onChange={(_, d) => set({ off: d.checked ? choice.off.filter((x) => x !== r.start) : [...choice.off, r.start] })}
+                  label={
+                    <>
+                      {r.name}: {visualHolidayDates(r)}
+                      {already.has(r.start) ? <span className={s.muted}> (already on the diagram)</span> : !kept.has(r.start) && !choice.off.includes(r.start) ? <span className={s.warn}> (doesn’t fit)</span> : null}
+                    </>
+                  }
+                />
+              ))}
+            </div>
+          )}
+          {chosen.over.length > 0 && (
+            <MessageBar intent="warning" layout="multiline">
+              <MessageBarBody>
+                <MessageBarTitle>Not all of them fit</MessageBarTitle>
+                A call flow holds up to {MAX_CALL_FLOW_HOLIDAYS} holidays{typed ? `, and ${typed} ${typed === 1 ? 'is' : 'are'} typed in by hand` : ''}, so the next{' '}
+                {chosen.kept.length} are kept. Left out: {chosen.over.map((r) => `${r.name} (${visualHolidayDates(r)})`).join(', ')}. Untick some to make room for these.
+              </MessageBarBody>
+            </MessageBar>
+          )}
+          <Text weight="semibold">What do callers hear on those days?</Text>
+          <Tiles<PublicHolidayChoice['what']>
+            label="What callers hear on public holidays"
+            tiles={[
+              { key: 'after_hours', icon: <ClockRegular />, title: 'The same as after hours' },
+              { key: 'own', icon: <CallEndRegular />, title: 'A message, then hang up' },
+            ]}
+            value={choice.what}
+            onChange={(what) => set({ what })}
+          />
+          {choice.what === 'own' &&
+            (choice.own.then.kind === 'hangup' ? (
+              <Field label="What callers hear before the call ends" required>
+                <Textarea value={choice.own.greeting ?? ''} resize="vertical" placeholder={CLOSED_MESSAGE} onChange={(_, d) => set({ own: { ...choice.own, greeting: d.value } })} />
+              </Field>
+            ) : (
+              <Text className={s.muted}>
+                Changed on the call flow diagram: {choice.own.then.kind === 'menu' ? 'callers hear a menu' : `the call ${visualStepWords(choice.own.then)}`}.
+              </Text>
+            ))}
+          <Text size={200} className={s.muted}>
+            Days next to each other, or with only closed days between them, are one holiday. They are on the call flow diagram next, where every
+            public holiday does the same thing{choice.what === 'after_hours' ? ' as after hours: a change to one changes after hours too' : ''}. Holiday
+            dates come from the date-holidays project (CC BY-SA 4.0): check them, as a holiday can be added or moved.
+          </Text>
+        </>
+      )}
+    </>
+  );
+}
+
 /* ------------------------------------ hours ------------------------------------ */
 
 type HoursKind = 'always' | 'standard' | 'eight_six' | 'custom';
@@ -710,7 +898,10 @@ export function CallFlowsPreviewWizard({
   const [weekly, setWeekly] = useState<WizardWeeklyHours>(was?.hours.type === 'custom' ? was.hours.weekly : weekdays('09:00', '17:00'));
   const [business, setBusiness] = useState<VisualPath | null>(was?.business ?? null);
   const [afterHours, setAfterHours] = useState<VisualPath | null>(was?.afterHours ?? null);
+  /** holidays typed in by hand (on the diagram); the public holidays are worked out from `ph` */
   const [holidays, setHolidays] = useState<VisualHoliday[]>(was?.holidays ?? []);
+  // a flow reopened keeps the holidays it was saved with (public ones come back as typed in), so it doesn't add them again
+  const [ph, setPh] = useState<PublicHolidayChoice>(() => newPublicHolidayChoice(was ? 'none' : 'add'));
   const [straight, setStraight] = useState(!!editing?.straightToQueue);
   const [languageId, setLanguageId] = useState(was?.languageId || defaults.languageId);
   const [timeZoneId, setTimeZoneId] = useState(was?.timeZoneId || defaults.timeZoneId);
@@ -737,22 +928,45 @@ export function CallFlowsPreviewWizard({
   const always = hours === 'always';
 
   const speech = !!AA_SUPPORTED_LANGUAGES.find((l) => l.code === languageId)?.speechInput;
+  const hoursValue: VisualCallFlow['hours'] | null = useMemo(
+    () => (!hours ? null : hours === 'always' ? { type: 'always' } : hours === 'standard' ? { type: 'standard' } : { type: 'custom', weekly: hours === 'eight_six' ? EIGHT_SIX : weekly }),
+    [hours, weekly],
+  );
+
+  // public holidays (R7): the country's for the next 12 months, looked up only once there are opening hours
+  const phState = usePublicHolidays(site, ph.region, open && !!hours && !always);
+  const phLookup = phState.status === 'ready' ? phState : null;
+  const phRanges = useMemo(
+    () => (phLookup && hoursValue ? publicHolidayRanges(phLookup.lookup.days, { from: phLookup.from, to: phLookup.to, closedWeekdays: closedWeekdays(hoursValue) }) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [phLookup?.lookup, hoursValue],
+  );
+  const phChosen = useMemo(() => choosePublicHolidays(phRanges, { off: ph.off, existing: holidays, room: MAX_CALL_FLOW_HOLIDAYS - holidays.length }), [phRanges, ph.off, holidays]);
+  const publicPath = ph.what === 'own' ? ph.own : afterHours;
+  const publicHolidays: VisualHoliday[] = useMemo(
+    () => (always || ph.answer !== 'add' || !publicPath ? [] : publicHolidaysToVisual(phChosen.kept, publicPath)),
+    [always, ph.answer, publicPath, phChosen],
+  );
+  const publicCount = publicHolidays.length;
+  /** every holiday, as Teams gets them: the public ones, then the ones typed in */
+  const allHolidays = useMemo(() => [...publicHolidays, ...holidays], [publicHolidays, holidays]);
+
   // memoised, so the canvas is only drawn again when the flow itself changes
   const flow: VisualCallFlow | null = useMemo(
     () =>
-      business && hours
+      business && hoursValue
         ? {
             name: name.trim(),
             languageId,
             timeZoneId,
             ...(voiceInputs && speech ? { voiceInputs: true } : {}),
-            hours: hours === 'always' ? { type: 'always' } : hours === 'standard' ? { type: 'standard' } : { type: 'custom', weekly: hours === 'eight_six' ? EIGHT_SIX : weekly },
+            hours: hoursValue,
             business: { ...business, then: withLanguage(business.then, languageId) },
-            ...(hours !== 'always' && afterHours ? { afterHours: { ...afterHours, then: withLanguage(afterHours.then, languageId) } } : {}),
-            ...(holidays.length ? { holidays: holidays.map((h) => ({ ...h, path: { ...h.path, then: withLanguage(h.path.then, languageId) } })) } : {}),
+            ...(hoursValue.type !== 'always' && afterHours ? { afterHours: { ...afterHours, then: withLanguage(afterHours.then, languageId) } } : {}),
+            ...(allHolidays.length ? { holidays: allHolidays.map((h) => ({ ...h, path: { ...h.path, then: withLanguage(h.path.then, languageId) } })) } : {}),
           }
         : null,
-    [business, hours, name, languageId, timeZoneId, voiceInputs, speech, weekly, afterHours, holidays],
+    [business, hoursValue, name, languageId, timeZoneId, voiceInputs, speech, afterHours, allHolidays],
   );
   // straight to the group: the number answers the group's call queue, which can't play a greeting first
   const canGoStraight = !!flow && !!onlyRingsAGroup({ ...flow, business: { then: flow.business.then } });
@@ -762,14 +976,23 @@ export function CallFlowsPreviewWizard({
   const problems = canvas?.problems ?? [];
 
   // the canvas's panels: what the selected box is, and how to change it
+  // holidays on the canvas: h0, h1 ... the public ones first (sharing one path), then the ones typed in
   const holidayIndex = (k: PathKey) => (k.startsWith('h') ? Number(k.slice(1)) : -1);
-  const pathOf = (k: PathKey) => (k === 'business' ? business : k === 'after' ? afterHours : (holidays[holidayIndex(k)]?.path ?? null));
+  const typedIndex = (k: PathKey) => holidayIndex(k) - publicCount;
+  const isPublic = (k: PathKey) => holidayIndex(k) >= 0 && holidayIndex(k) < publicCount;
+  const pathOf = (k: PathKey) => (k === 'business' ? business : k === 'after' ? afterHours : isPublic(k) ? publicPath : (holidays[typedIndex(k)]?.path ?? null));
   const setPath = (k: PathKey, p: VisualPath) =>
-    k === 'business' ? setBusiness(p) : k === 'after' ? setAfterHours(p) : setHolidays((hs) => hs.map((h, i) => (i === holidayIndex(k) ? { ...h, path: p } : h)));
+    k === 'business'
+      ? setBusiness(p)
+      : k === 'after' || (isPublic(k) && ph.what === 'after_hours')
+        ? setAfterHours(p)
+        : isPublic(k)
+          ? setPh((c) => ({ ...c, own: p }))
+          : setHolidays((hs) => hs.map((h, i) => (i === typedIndex(k) ? { ...h, path: p } : h)));
   const addHoliday = () => {
-    if (holidays.length >= 10) return;
+    if (allHolidays.length >= MAX_CALL_FLOW_HOLIDAYS) return;
     setHolidays((hs) => [...hs, { name: '', start: '', end: '', path: { greeting: '', then: { kind: 'hangup' } } }]);
-    choose(`h${holidays.length}`, true);
+    choose(`h${allHolidays.length}`, true);
   };
   const optionNodeId = (k: PathKey, i: number, o: VisualMenuOption) => (o.then.kind === 'group' ? `group:${o.then.id}` : `${k}:o${i}`);
   const addOption = (k: PathKey) => {
@@ -802,7 +1025,7 @@ export function CallFlowsPreviewWizard({
           voiceInputs={voiceInputs}
           onVoiceInputs={setVoiceInputs}
           speech={speech}
-          holidays={holidays}
+          holidays={allHolidays}
           onOpenHoliday={(i) => choose(`h${i}`, true)}
           onAddHoliday={addHoliday}
         />
@@ -810,16 +1033,39 @@ export function CallFlowsPreviewWizard({
     const [k, rest] = address.split('.') as [PathKey, string | undefined];
     const p = pathOf(k);
     const hi = holidayIndex(k);
-    const title = hi >= 0 ? (holidays[hi]?.name.trim() ? `Holiday: ${holidays[hi]!.name.trim()}` : `Holiday ${hi + 1}`) : always ? 'When someone calls' : k === 'business' ? 'During business hours' : 'After hours';
+    const ti = typedIndex(k);
+    const holiday = hi >= 0 ? allHolidays[hi] : undefined;
+    const title = holiday ? (holiday.name.trim() ? `Holiday: ${holiday.name.trim()}` : `Holiday ${hi + 1}`) : always ? 'When someone calls' : k === 'business' ? 'During business hours' : 'After hours';
     const pathPanel = (
       <PathPanel
         before={
-          hi >= 0 && holidays[hi] ? (
+          holiday && isPublic(k) ? (
+            <>
+              <Text>{visualHolidayDates(holiday)}</Text>
+              <Text size={200} className={s.muted}>
+                A public holiday, from the Public holidays step. Every public holiday does the same thing
+                {ph.what === 'after_hours' ? ' as after hours, so a change here changes after hours too.' : ', so a change here changes them all.'}
+              </Text>
+              <div>
+                <Button
+                  size="small"
+                  appearance="subtle"
+                  icon={<DeleteRegular />}
+                  onClick={() => {
+                    setPh((c) => ({ ...c, off: [...c.off, holiday.start] }));
+                    setSelected('front');
+                  }}
+                >
+                  Leave this day out
+                </Button>
+              </div>
+            </>
+          ) : holiday && holidays[ti] ? (
             <HolidayFields
-              holiday={holidays[hi]!}
-              onChange={(h) => setHolidays((hs) => hs.map((x, i) => (i === hi ? h : x)))}
+              holiday={holidays[ti]!}
+              onChange={(h) => setHolidays((hs) => hs.map((x, i) => (i === ti ? h : x)))}
               onRemove={() => {
-                setHolidays((hs) => hs.filter((_, i) => i !== hi));
+                setHolidays((hs) => hs.filter((_, i) => i !== ti));
                 setSelected('front');
               }}
             />
@@ -872,6 +1118,7 @@ export function CallFlowsPreviewWizard({
     setBusiness(null);
     setAfterHours(null);
     setHolidays([]);
+    setPh(newPublicHolidayChoice('add'));
     setStraight(false);
     setLanguageId(defaults.languageId);
     setTimeZoneId(defaults.timeZoneId);
@@ -1023,7 +1270,7 @@ export function CallFlowsPreviewWizard({
                 }}
               />
               <Text size={200} className={s.muted}>
-                Public holidays and closures are added on the call flow diagram, with the + on the front door.
+                Public holidays come after the next steps. Other closures are added on the call flow diagram, with the + on the front door.
               </Text>
               {hours === 'custom' && <WeeklyHoursEditor value={weekly} onChange={(w) => (isEightSix(w) ? (setWeekly(w), setHours('eight_six')) : setWeekly(w))} />}
             </>
@@ -1070,6 +1317,13 @@ export function CallFlowsPreviewWizard({
                 <PathTiles label="What should happen after hours" path={afterHours} onChange={setAfterHours} languageId={languageId} />
               </>
             ),
+          } satisfies WizardStep,
+          {
+            key: 'public-holidays',
+            title: 'Public holidays',
+            validate: () =>
+              phLookup && ph.answer === 'add' && ph.what === 'own' && ph.own.then.kind === 'hangup' && !ph.own.greeting?.trim() ? 'Type what callers hear on a public holiday.' : null,
+            content: <PublicHolidaysStep state={phState} choice={ph} onChoice={setPh} ranges={phRanges} chosen={phChosen} typed={holidays.length} />,
           } satisfies WizardStep,
         ]),
     {
@@ -1154,6 +1408,9 @@ export function CallFlowsPreviewWizard({
             Check it over
           </Text>
           {(goStraight || editing?.straightToQueue) && straightWarning}
+          {!always && !allHolidays.length && (
+            <Text className={s.warn}>No holidays: on a public holiday, callers get what happens during business hours.</Text>
+          )}
           <div className={s.summary}>
             {visualFlowSummary(sent, number?.e164 ?? null).map((l, i) => (
               <Text key={i} block>
