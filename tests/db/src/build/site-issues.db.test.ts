@@ -236,12 +236,15 @@ describe('voice app problems from the design', () => {
       .values({ site_id: site, name: 'Reception', default_call_flow: hangUp, schedule: NINE_TO_FIVE, operator: { kind: 'external', number: '15555550100' } } as never)
       .returning('id')
       .executeTakeFirstOrThrow();
-    const empty = await c.s.insertInto('build_call_queues').values({ site_id: site, name: 'Empty queue', language_id: 'en-GB' } as never).returning('id').executeTakeFirstOrThrow();
+    const empty = await c.s.insertInto('build_call_queues').values({ site_id: site, name: 'Empty queue', language_id: 'en-GB', distribution_lists: JSON.stringify([]) } as never).returning('id').executeTakeFirstOrThrow();
     const cutOff = await c.s
       .insertInto('build_call_queues')
       .values({ site_id: site, name: 'Cut-off queue', language_id: 'en-GB', distribution_lists: JSON.stringify([]), no_agent_action: { action: 'Disconnect' } } as never)
       .returning('id')
       .executeTakeFirstOrThrow();
+
+    // groups never read from Teams or chosen here (null) are unknown, so this queue is not flagged
+    await c.s.insertInto('build_call_queues').values({ site_id: site, name: 'Unmanaged groups', language_id: 'en-GB', no_agent_action: { action: 'Disconnect' } } as never).execute();
 
     const rows = await build.siteIssues(c.t, site);
     expect(rows.map((r) => [r.sheet, r.rowId, r.displayName, r.issue.code, r.issue.severity])).toEqual([

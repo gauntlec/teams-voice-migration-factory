@@ -115,18 +115,23 @@ describe('autoAttendantOutsideNumberIssues', () => {
 
 describe('callQueueNoAgentsIssue and callQueueHangsUpIssue', () => {
   it('flags a queue with no agents and no agent group', () => {
-    expect(callQueueNoAgentsIssue(cq({ agents: [] }))).toMatchObject({ code: 'call_queue_no_agents', severity: 'warning', label: 'No agents' });
-    expect(callQueueNoAgentsIssue(cq({ agents: [], distribution_lists: [] }))).not.toBeNull();
-    expect(callQueueHangsUpIssue(cq({ agents: [] }))).toBeNull();
+    expect(callQueueNoAgentsIssue(cq({ agents: [], distribution_lists: [] }))).toMatchObject({ code: 'call_queue_no_agents', severity: 'warning', label: 'No agents' });
+    expect(callQueueHangsUpIssue(cq({ agents: [], distribution_lists: [] }))).toBeNull();
+  });
+
+  it('says nothing when the groups are not managed by Voxshift (null): they are unknown, not none', () => {
+    expect(callQueueNoAgentsIssue(cq({ agents: [], distribution_lists: null }))).toBeNull();
+    expect(callQueueNoAgentsIssue(cq({ agents: [], distribution_lists: undefined }))).toBeNull();
+    expect(callQueueHangsUpIssue(cq({ agents: [], distribution_lists: null, no_agent_action: { action: 'Disconnect' } }))).toBeNull();
   });
 
   it('says callers are hung up, and not also "No agents", when a setting hangs up on a queue nobody answers', () => {
-    const row = cq({ agents: [], no_agent_action: { action: 'Disconnect' }, overflow: { action: 'DisconnectWithBusy' }, timeout: { action: 'Forward', target: GROUP } });
+    const row = cq({ agents: [], distribution_lists: [], no_agent_action: { action: 'Disconnect' }, overflow: { action: 'DisconnectWithBusy' }, timeout: { action: 'Forward', target: GROUP } });
     const issue = callQueueHangsUpIssue(row);
     expect(issue).toMatchObject({ code: 'call_queue_hangs_up', severity: 'warning', label: 'Callers hung up' });
     expect(issue?.detail).toContain('"When too many calls are waiting" and "When nobody is available" are set to hang up');
     expect(callQueueNoAgentsIssue(row)).toBeNull();
-    expect(callQueueHangsUpIssue(cq({ agents: [], timeout: { action: 'Disconnect' } }))?.detail).toContain('"When someone waits too long" is set to hang up');
+    expect(callQueueHangsUpIssue(cq({ agents: [], distribution_lists: [], timeout: { action: 'Disconnect' } }))?.detail).toContain('"When someone waits too long" is set to hang up');
   });
 
   it('has nothing to say when people or a group answer, even if a setting hangs up', () => {
@@ -161,7 +166,7 @@ describe('the one list for each voice app', () => {
   });
 
   it('gathers every call queue issue, the existing language, group and voicemail ones included', () => {
-    const row = cq({ agents: [], language_id: null, distribution_lists: null, overflow: { action: 'SharedVoicemail' }, timeout: { action: 'Forward', target: '15555550100' } });
+    const row = cq({ agents: [], language_id: null, distribution_lists: [], overflow: { action: 'SharedVoicemail' }, timeout: { action: 'Forward', target: '15555550100' } });
     expect(callQueueIssues(row, undefined).map((i) => i.code)).toEqual(['call_queue_no_agents', 'voicemail_group_missing', 'call_queue_language_missing', 'outside_number_format']);
     expect(callQueueIssues(cq({ distribution_lists: ['not-a-group'] }), undefined).map((i) => i.code)).toEqual(['call_queue_group_unknown']);
     expect(callQueueIssues(cq(), new Set())).toEqual([]);

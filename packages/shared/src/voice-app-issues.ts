@@ -120,10 +120,14 @@ export function autoAttendantOutsideNumberIssues(row: Pick<AaRow, 'operator' | '
   return out;
 }
 
-/** True when the queue has nobody to answer it: no people as agents and no agent group. (No group chosen here counts as none.) */
+/**
+ * True when the queue has nobody to answer it: no people as agents and an empty agent group list. Groups that Voxshift doesn't manage
+ * (`distribution_lists` null: never read from Teams or chosen here) are unknown, not none, so such a queue is never flagged.
+ */
 function hasNoAgents(row: Pick<CqRow, 'agents' | 'distribution_lists'>): boolean {
+  if (!Array.isArray(row.distribution_lists)) return false;
   const people = Array.isArray(row.agents) ? row.agents.filter((a) => typeof a === 'string' && a.trim()) : [];
-  const groups = Array.isArray(row.distribution_lists) ? row.distribution_lists.filter((g) => typeof g === 'string' && g.trim()) : [];
+  const groups = row.distribution_lists.filter((g) => typeof g === 'string' && g.trim());
   return !people.length && !groups.length;
 }
 

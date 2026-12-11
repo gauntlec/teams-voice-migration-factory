@@ -288,8 +288,9 @@ alone in `packages/shared/src/voice-app-issues.ts`:
 | `outside_number_format` | Number without '+' | an outside number on the operator, a menu key, or a call queue "Forward" that isn't `+`, country code, number (`externalNumberProblem`); the `+` form is offered when it can only be that number (`suggestInternationalNumber`) |
 
 All are **warnings**: the voice app still deploys (a blocking issue means a deployment leaves the row out, and these aren't). Like every
-warning, they hold the site back from **Validated** until they are fixed. A queue's agent group "chosen here" means `distribution_lists`
-has a group in it; null (groups not managed by Voxshift) counts as none.
+warning, they hold the site back from **Validated** until they are fixed. "No agent group" means `distribution_lists` is an empty
+list. When it is null (groups not managed by Voxshift: never read from Teams or chosen here) the groups are unknown, so neither
+`call_queue_no_agents` nor `call_queue_hangs_up` is shown.
 
 `autoAttendantIssues` and `callQueueIssues` are the one list for each voice app, with the shared voicemail, language and agent group
 issues too. `BuildService.siteIssues` lists what they return and `siteRollup` counts each voice app with any of them once, so the tab and
