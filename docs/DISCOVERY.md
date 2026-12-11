@@ -117,6 +117,15 @@ The step → cmdlet → key/name mapping is data in
 `apps/worker/src/discovery/cmdlets.ts`; adding an object type is one entry there plus
 a label in `packages/shared/src/domain.ts`.
 
+## Microsoft 365 groups
+
+With the optional Microsoft Graph sign-in (read-only `Group.Read.All`), every run refreshes the tenant's group list (`tenant_groups`), so Design &
+Build can pick a group by name and every screen and document shows a group's name rather than its id. The same run then reads the **members** of
+the groups the voice apps use - call queue agent groups and shared voicemail groups, in the design and in what Teams has - (`syncUsedGroupMembers`,
+`apps/worker/src/discovery/run.ts`; at most 300 groups and 500 people each). Only people are kept, by name and sign-in address; a nested group
+is left out. The call flow diagrams list a queue's groups with their members, and the Service Handover pack's Voicemail Groups section lists
+each group's members. A group that couldn't be read (deleted meanwhile, no permission) keeps no members and the rest carry on.
+
 ## Why PowerShell, not Graph
 
 Microsoft Graph now has Teams-admin endpoints (`/admin/teams/userConfigurations`,

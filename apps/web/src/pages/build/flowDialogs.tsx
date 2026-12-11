@@ -2,12 +2,12 @@ import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Button, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Spinner, Text, makeStyles, mergeClasses } from '@fluentui/react-components';
 import { Dialog } from '../../components/AppDialog';
-import { buildAutoAttendantFlowGraphFromDesign, buildCallQueueFlowGraphFromDesign, type LiveVoiceApps, type TenantObject, type TenantUserSummary, type AutoAttendantCallableEntity, type AutoAttendantCallFlow, type AutoAttendantHolidayCallFlow, type AutoAttendantSchedule, type CallFlowResourceAccount, type CallQueueActionSettings, type DesignAutoAttendantInput, type DesignCallQueueInput, type Paginated } from '@tvmf/shared';
+import { buildAutoAttendantFlowGraphFromDesign, buildCallQueueFlowGraphFromDesign, type LiveVoiceApps, type TenantObject, type TenantUserSummary, type AutoAttendantCallableEntity, type AutoAttendantCallFlow, type AutoAttendantHolidayCallFlow, type AutoAttendantSchedule, type CallFlowAgentGroup, type CallFlowResourceAccount, type CallQueueActionSettings, type DesignAutoAttendantInput, type DesignCallQueueInput, type Paginated } from '@tvmf/shared';
 import { api } from '../../api';
 import { CallFlowDiagram } from '../../components/CallFlowDiagram';
 import { LoadError, useRecordStyles, type Row } from '../../components/records';
 import { fetchAllPages } from '../discovery/discoveryShared';
-import { useGroupNames } from '../../hooks/useGroupNames';
+import { useGroups } from '../../hooks/useGroupNames';
 
 const useLocalStyles = makeStyles({
   w95vwMaxW95vw: { maxWidth: "95vw", width: "95vw" },
@@ -18,9 +18,9 @@ const useLocalStyles = makeStyles({
 /** A Design & Build call queue row's group agents (-DistributionLists object ids). */
 const groupIdsOf = (r: Row): string[] => (Array.isArray(r.distribution_lists) ? (r.distribution_lists as unknown[]).filter((g): g is string => typeof g === 'string' && !!g.trim()) : []);
 
-/** Maps a Design & Build Call Queue row to the shape buildCallQueueFlowGraphFromDesign/buildAutoAttendantFlowGraphFromDesign need. `groupNames` (useGroupNames) names its group agents; one not found shows its id. */
-function toDesignCqInput(r: Row, resourceAccountById?: Map<string, CallFlowResourceAccount>, groupNames: Record<string, string> = {}): DesignCallQueueInput {
-  const groups = groupIdsOf(r);
+/** Maps a Design & Build Call Queue row to the shape buildCallQueueFlowGraphFromDesign/buildAutoAttendantFlowGraphFromDesign need. `groups` (useGroups) names its group agents and lists their members; one not found shows its id. */
+function toDesignCqInput(r: Row, resourceAccountById?: Map<string, CallFlowResourceAccount>, groups: Record<string, CallFlowAgentGroup> = {}): DesignCallQueueInput {
+  const groupIds = groupIdsOf(r);
   return {
     buildId: String(r.id),
     name: String(r.name),
@@ -31,7 +31,7 @@ function toDesignCqInput(r: Row, resourceAccountById?: Map<string, CallFlowResou
     agentAlertTime: typeof r.agent_alert_time === 'number' ? r.agent_alert_time : undefined,
     agentCount: Array.isArray(r.agents) ? (r.agents as string[]).length : undefined,
     agents: Array.isArray(r.agents) ? (r.agents as string[]) : undefined,
-    agentGroups: groups.length ? groups.map((id) => groupNames[id.trim().toLowerCase()] ?? id) : undefined,
+    agentGroups: groupIds.length ? groupIds.map((id) => groups[id.trim().toLowerCase()] ?? { name: id }) : undefined,
     // a number that rings the queue directly is flagged on the diagram
     resourceAccounts: (Array.isArray(r.resource_accounts) ? (r.resource_accounts as string[]) : []).map((id) => resourceAccountById?.get(id)).filter((x): x is CallFlowResourceAccount => !!x),
   };
@@ -79,8 +79,8 @@ function toDesignAaInput(
 export function CallQueueFlowDialog({ tid, row, onClose }: { tid?: string; row: Row; onClose: () => void }) {
   const ls = useLocalStyles();
   const s = useRecordStyles();
-  const groupNames = useGroupNames(tid, groupIdsOf(row));
-  const graph = useMemo(() => buildCallQueueFlowGraphFromDesign(toDesignCqInput(row, undefined, groupNames)), [row, groupNames]);
+  const groups = useGroups(tid, groupIdsOf(row));
+  const graph = useMemo(() => buildCallQueueFlowGraphFromDesign(toDesignCqInput(row, undefined, groups)), [row, groups]);
 
   return (
     <Dialog open onOpenChange={(_, d) => !d.open && onClose()}>
@@ -174,17 +174,17 @@ export function AutoAttendantFlowDialog({ tid, base, siteId, row, onClose }: { t
     };
   }, [needsLive, liveAaQ.data, liveCqQ.data, liveSchedQ.data, liveUsersQ.data]);
 
-  // The site's queues' group agents, named for their boxes.
-  const groupNames = useGroupNames(tid, (cqQ.data?.items ?? []).flatMap(groupIdsOf));
+  // The site's queues' group agents, named and with their members, for their boxes.
+  const groups = useGroups(tid, (cqQ.data?.items ?? []).flatMap(groupIdsOf));
   const graph = useMemo(() => {
     if (!aaQ.data || !cqQ.data) return null;
     return buildAutoAttendantFlowGraphFromDesign(
       toDesignAaInput(row, hasPhoneNumberById, resourceAccountById),
       aaQ.data.items.map((r) => toDesignAaInput(r, hasPhoneNumberById, resourceAccountById)),
-      cqQ.data.items.map((r) => toDesignCqInput(r, resourceAccountById, groupNames)),
+      cqQ.data.items.map((r) => toDesignCqInput(r, resourceAccountById, groups)),
       live,
     );
-  }, [aaQ.data, cqQ.data, row, hasPhoneNumberById, resourceAccountById, live, groupNames]);
+  }, [aaQ.data, cqQ.data, row, hasPhoneNumberById, resourceAccountById, live, groups]);
 
   return (
     <Dialog open onOpenChange={(_, d) => !d.open && onClose()}>

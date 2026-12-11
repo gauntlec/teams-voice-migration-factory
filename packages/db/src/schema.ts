@@ -1354,6 +1354,14 @@ export interface TenantGroupsTable {
   display_name: string;
   mail: string | null;
   synced_at: Ts;
+  /** The group's members, for groups the voice apps use (0110): [{ name, upn }]. NULL = not read. */
+  members: ColumnType<TenantGroupMember[] | null, TenantGroupMember[] | null | undefined, TenantGroupMember[] | null>;
+}
+
+/** One member of a Microsoft 365 group (tenant_groups.members). */
+export interface TenantGroupMember {
+  name: string;
+  upn: string | null;
 }
 
 /* ------------- Discovery: live customer-tenant inventory (docs/DISCOVERY.md) ------------- */

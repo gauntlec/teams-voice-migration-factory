@@ -72,3 +72,59 @@ export function voicemailGroupIssue(gap: VoicemailGroupGap, on: 'auto-attendant'
     detail: `${gap.where} sends calls to shared voicemail, but no Microsoft 365 group is chosen. ${ask} ${effect}`,
   };
 }
+
+/** One place a voice app sends calls to a shared voicemail group: by the group's id when one is chosen, else the name Site Data asked for. */
+export interface VoicemailGroupUse {
+  /** the group's object id (lower case), when a group is chosen */
+  groupId?: string;
+  /** the group Site Data asked for, when none is chosen yet */
+  groupName?: string;
+  /** the voice app and where in it: "Main number: after hours" */
+  usedBy: string;
+}
+
+function entityUse(entity: AutoAttendantCallableEntity | null | undefined, usedBy: string): VoicemailGroupUse | null {
+  if (entity?.kind !== 'shared_voicemail') return null;
+  if (entity.groupId && GUID_RE.test(entity.groupId)) return { groupId: entity.groupId.toLowerCase(), usedBy };
+  const groupName = entity.groupName?.trim();
+  return groupName ? { groupName, usedBy } : null;
+}
+
+/**
+ * Every shared voicemail group the voice apps use, one entry per place: an auto attendant's operator and menu options in each call flow, and a
+ * call queue's overflow, timeout and no-agent actions. The handover pack lists the groups from this, so a group shows up because a voice app
+ * really sends calls to it.
+ */
+export function voicemailGroupUses(
+  autoAttendants: (Pick<BuildAutoAttendantRow, 'operator' | 'default_call_flow' | 'after_hours_call_flow' | 'holiday_call_flows'> & { name: string })[],
+  callQueues: (Pick<BuildCallQueueRow, 'overflow' | 'timeout' | 'no_agent_action'> & { name: string })[],
+): VoicemailGroupUse[] {
+  const out: VoicemailGroupUse[] = [];
+  const push = (u: VoicemailGroupUse | null) => {
+    if (u) out.push(u);
+  };
+  for (const aa of autoAttendants) {
+    push(entityUse(aa.operator, `${aa.name}: the operator`));
+    const flow = (cf: AutoAttendantCallFlow | null | undefined, label: string) => {
+      for (const opt of cf?.menu.options ?? []) {
+        if (opt.action !== 'TransferCallToTarget') continue;
+        push(entityUse(opt.target, opt.dtmf === 'Automatic' ? `${aa.name}: ${label}` : `${aa.name}: ${label}, key ${opt.dtmf.replace(/^Tone/, '')}`));
+      }
+    };
+    flow(aa.default_call_flow, 'business hours');
+    flow(aa.after_hours_call_flow, 'after hours');
+    for (const h of aa.holiday_call_flows ?? []) flow(h.callFlow, `holiday "${h.name}"`);
+  }
+  for (const cq of callQueues) {
+    const action = (a: CallQueueActionSettings | null | undefined, label: string) => {
+      if (a?.action !== 'SharedVoicemail') return;
+      const target = a.target?.trim();
+      if (target && GUID_RE.test(target)) out.push({ groupId: target.toLowerCase(), usedBy: `${cq.name}: ${label}` });
+      else if (a.groupName?.trim()) out.push({ groupName: a.groupName.trim(), usedBy: `${cq.name}: ${label}` });
+    };
+    action(cq.overflow, 'too many calls waiting');
+    action(cq.timeout, 'waited too long');
+    action(cq.no_agent_action, 'nobody available');
+  }
+  return out;
+}
