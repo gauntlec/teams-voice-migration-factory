@@ -2069,7 +2069,7 @@ function buildMenuOption(ctx: AaBuildCtx, opt: AutoAttendantMenuOption, crossRef
  * exact fix first shipped.
  */
 const SYNTHESIZED_DISCONNECT_OPTION: AutoAttendantMenuOption = { dtmf: 'Automatic', action: 'DisconnectCall' };
-function effectiveMenuOptions(menu: AutoAttendantMenu): AutoAttendantMenuOption[] {
+export function effectiveMenuOptions(menu: AutoAttendantMenu): AutoAttendantMenuOption[] {
   return menu.options.length || menu.enableDialByName || menu.directorySearchMethod ? menu.options : [SYNTHESIZED_DISCONNECT_OPTION];
 }
 

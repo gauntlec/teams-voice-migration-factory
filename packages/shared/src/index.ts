@@ -52,6 +52,7 @@ export * from './validation-issues';
 export * from './voicemail-groups';
 export * from './common-area-phone';
 export * from './voice-app-summary';
+export * from './voice-app-plain';
 export * from './voice-app-wizard';
 
 import type { CmdletInvocation } from './deployment';
@@ -593,6 +594,13 @@ export interface DeploymentPreviewRow {
   drift?: import('./drift').DriftState;
   /** A live run has just sent this row and Teams hasn't been read back yet, so its planned changes may already be done. */
   activity?: DeploymentRowActivity;
+  /**
+   * Call queues and auto attendants: what callers will meet once this is deployed, one plain line each (voice-app-plain.ts), such as
+   * "Every call: hang up" or "Business hours: menu — 1: transfer to call queue Sales". Shown above the PowerShell.
+   */
+  plain?: string[];
+  /** Auto attendants: true when it would hang up on every call in business hours. Deploy asks to confirm first. */
+  hangsUpOnEveryCall?: boolean;
   /**
    * True when this row wasn't in the caller's own `rowIds` selection but was
    * pulled in by DeploymentService.expandScopeWithDependencies - a Call

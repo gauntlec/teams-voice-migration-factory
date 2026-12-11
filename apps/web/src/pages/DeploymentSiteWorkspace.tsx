@@ -36,12 +36,17 @@ import {
   E911_DEPLOY_OBJECT_TYPES,
   DRIFT_ACCEPTABLE,
   groupDeploymentRows,
+  heldBackItems,
   isRunActive,
   runMessage,
   runsSignature,
+  runsToShow,
   runStage,
+  runStatusLabel,
   verificationHeadline,
+  verificationOutcome,
   VERIFY_STALE_MS,
+  type HeldBackItem,
   type DeploymentGroupBy,
   type DeploymentPreviewRow,
   type DeploymentSiteRollup,
@@ -56,7 +61,7 @@ import { DataTable } from '../components/DataTable';
 import { Page } from '../components/Page';
 import { LoadError, NoTenant, useRecordStyles } from '../components/records';
 import { DangerText } from '../components/ui';
-import { DeploymentRunBanners } from '../components/DeploymentRunBanners';
+import { DeploymentRunBanners, HeldBackList } from '../components/DeploymentRunBanners';
 import { useNotify } from '../hooks/useNotify';
 
 const useLocalStyles = makeStyles({
@@ -125,6 +130,19 @@ const useStyles = makeStyles({
     marginTop: '4px',
   },
   verifyList: { margin: '4px 0 0', paddingLeft: '16px', fontSize: '12px', lineHeight: '16px' },
+  // What callers will meet once a call queue or auto attendant is deployed: the first thing in its row, above the script.
+  plainList: { margin: 0, paddingLeft: '16px', fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300 },
+  hangUpLine: { color: tokens.colorPaletteRedForeground1, fontWeight: tokens.fontWeightSemibold },
+  // The run's own list of what it held back, above its change audit.
+  heldBack: {
+    display: 'flex',
+    flexDirection: 'column',
+    ...shorthands.gap('4px'),
+    ...shorthands.borderRadius('4px'),
+    ...shorthands.padding('8px', '12px'),
+    backgroundColor: tokens.colorPaletteYellowBackground1,
+    ...shorthands.border('1px', 'solid', tokens.colorPaletteYellowBorder1),
+  },
   verifyDetail: { margin: 0, paddingLeft: '16px', color: tokens.colorNeutralForeground2 },
   verifyNote: { marginTop: '4px', color: tokens.colorNeutralForeground3 },
 });
@@ -160,24 +178,16 @@ interface Change {
   object_type: string;
   result: string;
   message: string | null;
+  parameters?: Record<string, unknown>;
 }
 
 /**
- * A run's own `status` only ever tracks the pwsh session lifecycle (queued/
- * running/completed/failed) - it says nothing about whether the individual
- * cmdlets inside a "completed" run actually succeeded. A run where every
- * cmdlet failed still shows `status: 'completed'` (the session finished
- * cleanly, it just failed to change anything), so the badge has to look at
- * `summary.failed` too or a 100%-failed run reads as a success at a glance.
+ * A run's own `status` only says whether the run finished, not whether every change in it went out. The badge names failures and
+ * anything not deployed (runStatusLabel), so a run with either never reads as a clean "completed" at a glance.
  */
-function runStatusBadge(d: Deployment): { label: string; color: 'success' | 'danger' | 'informative'; icon?: boolean } {
-  const failed = d.summary?.failed ?? 0;
-  if (d.status === 'failed') return { label: 'failed', color: 'danger', icon: true };
-  if (d.status === 'completed' && failed > 0) return { label: `completed - ${failed} failed`, color: 'danger', icon: true };
-  if (d.status === 'completed' && d.mode === 'execute' && (d.summary?.applied ?? 0) === 0) return { label: 'nothing to change', color: 'informative' };
-  if (d.status === 'completed') return { label: 'completed', color: 'success' };
-  if (d.status === 'queued' && d.run_at) return { label: 'scheduled', color: 'informative' };
-  return { label: d.status, color: 'informative' };
+function runStatusBadge(d: Deployment): { label: string; color: 'success' | 'danger' | 'warning' | 'informative'; icon?: boolean } {
+  const { label, tone } = runStatusLabel(d);
+  return { label, color: tone, icon: tone === 'danger' || tone === 'warning' };
 }
 
 const VERIFY_OBJECT_LABEL: Record<string, string> = { user: 'User', cap: 'Common Area Phone', resource_account: 'Resource Account', call_queue: 'Call Queue', auto_attendant: 'Auto Attendant' };
@@ -209,13 +219,15 @@ function VerificationCell({ v }: { v: DeploymentVerification }) {
     );
   }
   const differ = v.differing.length;
+  // Only "Verified" when everything checked matches: anything else is amber "Differs", or not verified at all.
+  const outcome = verificationOutcome(v);
   const shown = showAll ? v.differing : v.differing.slice(0, 3);
   return (
     <div>
       <Badge
         appearance="tint"
-        color={differ ? 'warning' : 'success'}
-        icon={differ ? <WarningRegular /> : <CheckmarkCircleRegular />}
+        color={outcome === 'matches' ? 'success' : outcome === 'differs' ? 'warning' : 'informative'}
+        icon={outcome === 'matches' ? <CheckmarkCircleRegular /> : <WarningRegular />}
         title={`Re-read from Teams ${new Date(v.checkedAt).toLocaleString()}`}
       >
         {headline}
@@ -468,6 +480,17 @@ export function DeploymentSiteWorkspace() {
     enabled: !!tid && !!selectedDeployment,
     queryFn: () => api<Change[]>(`${base}/${selectedDeployment}/changes`),
   });
+  // The finished run at the top of the page, when it held something back: its changes say what and why, listed on its banner.
+  const bannerRun = runsToShow(siteDeployments, dismissedRuns).find((d) => !isRunActive(d) && (d.summary?.skipped ?? 0) > 0);
+  const bannerChanges = useQuery({
+    queryKey: ['changes', tid, bannerRun?.id ?? null],
+    enabled: !!tid && !!bannerRun,
+    queryFn: () => api<Change[]>(`${base}/${bannerRun!.id}/changes`),
+  });
+  const bannerHeldBack = new Map<string, HeldBackItem[]>(bannerRun && bannerChanges.data ? [[bannerRun.id, heldBackItems(bannerChanges.data)]] : []);
+  // Auto attendants the next live run would send that hang up on every call in business hours: Deploy asks first, naming them.
+  const [expandedScripts, setExpandedScripts] = useState<Set<string>>(new Set());
+  const [confirmHangUp, setConfirmHangUp] = useState(false);
 
   const sheetsFor = (rowIds: Set<string> | undefined) => {
     if (!rowIds || rowIds.size === 0) return [...DEPLOYMENT_SHEETS];
@@ -576,6 +599,27 @@ export function DeploymentSiteWorkspace() {
     });
   // The groups the table shows, in order: object types in deployment order, or waves in name order (rows keep their type order inside a wave).
   const groups = groupDeploymentRows(rows, groupBy, GROUP_ORDER, OBJECT_TYPE_LABEL);
+  // What the next live run would send, when it would hang up on every call (a row held back sends nothing, so isn't asked about).
+  const hangUpNames = rows
+    .filter((r) => r.hangsUpOnEveryCall && !r.skipReasons?.length && (selectedRowIds.size === 0 || selectedRowIds.has(r.rowId)))
+    .map((r) => r.upn);
+  const hangUpList = hangUpNames.length > 1 ? `${hangUpNames.slice(0, -1).join(', ')} and ${hangUpNames[hangUpNames.length - 1]}` : (hangUpNames[0] ?? '');
+  const hangUpWarning = hangUpNames.length > 0 && (
+    <div className={cs.wholeSiteBanner}>
+      <WarningRegular />
+      <Text size={200}>
+        <b>{hangUpList}</b> {hangUpNames.length === 1 ? 'hangs' : 'hang'} up on every call in business hours: callers hear the greeting, if there is one, and are
+        cut off. Check the call flow in Design &amp; Build unless that is what the customer wants.
+      </Text>
+    </div>
+  );
+  const toggleScript = (rowId: string) =>
+    setExpandedScripts((prev) => {
+      const next = new Set(prev);
+      if (next.has(rowId)) next.delete(rowId);
+      else next.add(rowId);
+      return next;
+    });
 
   return (
     <Page
@@ -621,6 +665,8 @@ export function DeploymentSiteWorkspace() {
 
       <DeploymentRunBanners
         runs={siteDeployments}
+        heldBack={bannerHeldBack}
+        typeLabel={(t) => OBJECT_TYPE_LABEL[t as DeploymentPreviewRow['objectType']] ?? t}
         dismissed={dismissedRuns}
         onDismiss={(id) => setDismissedRuns((prev) => new Set(prev).add(id))}
         onOpen={(id) => {
@@ -667,6 +713,7 @@ export function DeploymentSiteWorkspace() {
                 }
                 onClick={() => {
                   if (selectedRowIds.size === 0) setConfirmWholeSiteDeploy(true);
+                  else if (hangUpNames.length > 0) setConfirmHangUp(true);
                   else run.mutate({ mode: 'execute', everyone: false });
                 }}
               >
@@ -713,6 +760,7 @@ export function DeploymentSiteWorkspace() {
                   <Text block className={ls.mt8}>
                     Select specific rows first if you meant to deploy only some of them.
                   </Text>
+                  {hangUpWarning && <div className={ls.mt8}>{hangUpWarning}</div>}
                 </DialogContent>
                 <DialogActions>
                   <DialogTrigger disableButtonEnhancement>
@@ -732,6 +780,34 @@ export function DeploymentSiteWorkspace() {
               </DialogBody>
             </DialogSurface>
           </Dialog>
+          <Dialog open={confirmHangUp} onOpenChange={(_, d) => setConfirmHangUp(d.open)}>
+            <DialogSurface>
+              <DialogBody>
+                <DialogTitle>Hang up on every call?</DialogTitle>
+                <DialogContent>
+                  {hangUpWarning}
+                  <Text block className={ls.mt8}>
+                    The plain-language lines on Planned changes show where each call goes. Deploy anyway only if this is the design the customer agreed.
+                  </Text>
+                </DialogContent>
+                <DialogActions>
+                  <DialogTrigger disableButtonEnhancement>
+                    <Button appearance="secondary">Cancel</Button>
+                  </DialogTrigger>
+                  <Button
+                    appearance="primary"
+                    disabled={run.isPending}
+                    onClick={() => {
+                      run.mutate({ mode: 'execute', everyone: false });
+                      setConfirmHangUp(false);
+                    }}
+                  >
+                    Deploy anyway
+                  </Button>
+                </DialogActions>
+              </DialogBody>
+            </DialogSurface>
+          </Dialog>
           <Dialog open={scheduleOpen} onOpenChange={(_, d) => setScheduleOpen(d.open)}>
             <DialogSurface>
               <DialogBody>
@@ -745,6 +821,7 @@ export function DeploymentSiteWorkspace() {
                   <Field label="Start at (your local time)" className={ls.mt8}>
                     <input type="datetime-local" value={scheduleAt} onChange={(e) => setScheduleAt(e.target.value)} />
                   </Field>
+                  {hangUpWarning && <div className={ls.mt8}>{hangUpWarning}</div>}
                   {run.isError && <Text size={200} className={ls.colored} block>{run.error instanceof ApiError ? run.error.message : 'Could not schedule the run.'}</Text>}
                 </DialogContent>
                 <DialogActions>
@@ -889,6 +966,24 @@ export function DeploymentSiteWorkspace() {
                                 </div>
                               ))}
                               <RouterLink to={`/build/sites/${siteId}?tab=issues`}>Fix in Design &amp; Build</RouterLink>
+                            </>
+                          ) : (r.plain?.length ?? 0) > 0 ? (
+                            <>
+                              <ul className={cs.plainList}>
+                                {r.plain!.map((line) => (
+                                  <li key={line} className={r.hangsUpOnEveryCall && /^(Every call|All other times|Business hours):/.test(line) ? cs.hangUpLine : undefined}>
+                                    {line}
+                                  </li>
+                                ))}
+                              </ul>
+                              {r.renderedCommands.length > 0 && (
+                                <>
+                                  <Link onClick={() => toggleScript(r.rowId)}>
+                                    {expandedScripts.has(r.rowId) ? 'Hide PowerShell' : `Show PowerShell (${r.renderedCommands.length} command${r.renderedCommands.length === 1 ? '' : 's'})`}
+                                  </Link>
+                                  {expandedScripts.has(r.rowId) && <pre className={cs.commands}>{r.renderedCommands.join('\n')}</pre>}
+                                </>
+                              )}
                             </>
                           ) : (
                             r.renderedCommands.length > 0 && <pre className={cs.commands}>{r.renderedCommands.join('\n')}</pre>
@@ -1111,6 +1206,20 @@ export function DeploymentSiteWorkspace() {
           {selectedDeployment && (
             <Card className={s.card}>
               <Text weight="semibold">Change audit · deployment {selectedDeployment.slice(0, 8)}</Text>
+              {(() => {
+                const held = heldBackItems(changes.data ?? []);
+                if (!held.length) return null;
+                const dry = siteDeployments.find((d) => d.id === selectedDeployment)?.mode === 'dry_run';
+                return (
+                  <div className={cs.heldBack}>
+                    <Text weight="semibold">
+                      {held.length} {dry ? 'would not be deployed' : 'not deployed'}: held back, and why
+                    </Text>
+                    <HeldBackList items={held} all typeLabel={(t) => OBJECT_TYPE_LABEL[t as DeploymentPreviewRow['objectType']] ?? t} />
+                    <RouterLink to={`/build/sites/${siteId}?tab=issues`}>Fix in Design &amp; Build</RouterLink>
+                  </div>
+                );
+              })()}
               {changes.isLoading ? (
                 <Spinner size="tiny" />
               ) : (
