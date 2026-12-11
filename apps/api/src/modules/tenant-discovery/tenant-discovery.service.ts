@@ -1735,7 +1735,7 @@ export class TenantDiscoveryService {
         const created =
           as === 'user'
             ? await s.insertInto('discovery_users').values({ site_id: siteId, upn: row.upn, display_name: row.display_name, tenant_user_id: row.id }).returning('id').executeTakeFirstOrThrow()
-            : await s.insertInto('discovery_caps').values({ site_id: siteId, display_name: row.display_name ?? row.upn, upn: row.upn }).returning('id').executeTakeFirstOrThrow();
+            : await s.insertInto('discovery_caps').values({ site_id: siteId, display_name: row.display_name ?? row.upn, upn: row.upn, tenant_user_id: row.id }).returning('id').executeTakeFirstOrThrow();
         dcIds.set(id, created.id);
         added.set(`${as}:${siteId}`, (added.get(`${as}:${siteId}`) ?? 0) + 1);
         results.push({ id, label, key: row.upn, as, dataCollection: 'added', designAndBuild: off });
