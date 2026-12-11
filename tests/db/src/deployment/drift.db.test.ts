@@ -87,6 +87,8 @@ describe('drift', () => {
     expect(d.lastSyncAt).toBeTruthy();
     const rollup = await deployments.siteRollup(c.t);
     expect(rollup.find((r) => r.id === siteId)?.drift).toMatchObject({ drifted: 1, awaitingSync: 0 });
+    // a project site whose Site Data isn't accepted: the Deployment page warns
+    expect(rollup.find((r) => r.id === siteId)).toMatchObject({ siteMode: 'project', siteDataReview: { status: 'draft', acceptedAt: null } });
     const preview = await deployments.previewChanges(c.t, { siteId, sheets: ['users'] } as never);
     expect(preview[0].drift).toBe('drift');
   });
