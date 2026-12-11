@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { BadRequestException, ConflictException, Injectable, Optional, NotFoundException } from '@nestjs/common';
 import { sql, type Kysely, type Selectable } from 'kysely';
-import { computeSiteDrift, coolingUntil, knownCallQueueGroupIds, makeAutoAttendantTargetResolver, refreshNumberConflict, releasedNumber, resolveLiveNumberTypes, resolvePlannedPolicyNames, tenantDb, type DB } from '@tvmf/db';
+import { computeSiteDrift, coolingUntil, knownCallQueueGroupIds, makeAutoAttendantTargetResolver, refreshNumberConflict, releasedNumber, resolveLiveNumberTypes, resolvePlannedPolicyNames, siteVoiceAppNeeds, tenantDb, type DB } from '@tvmf/db';
 import {
   isPlannedPolicyId,
   parsePlannedPolicyId,
@@ -89,6 +89,12 @@ import {
   buildAutoAttendantToWizard,
   buildCallQueueToWizard,
   needsHandset,
+  autoAttendantRefreshChanges,
+  callQueueRefreshChanges,
+  type AutoAttendantRefreshFields,
+  type CallQueueRefreshFields,
+  type VoiceAppNeeds,
+  type VoiceAppRefreshResult,
 } from '@tvmf/shared';
 import { AuditService } from '../../common/audit.service';
 import { applyBulkPatch, auditBulkPatch } from '../../common/bulk-patch';
@@ -2305,9 +2311,11 @@ export class BuildService {
   /**
    * Re-reads an auto attendant or call queue that was made from a discovered voice app from what Teams has now, replacing its
    * settings (call flows, schedules, targets, agents...). For a row imported before an import fix, or one whose live settings have
-   * changed since. Anything edited in Design & Build on the row is overwritten, which the button says before it runs.
+   * changed since. Anything edited in Design & Build on the row is overwritten, which the button says before it runs. Answers what
+   * changed, before and after (also kept in the audit entry), so a refresh is never a silent overwrite. It reads what the last
+   * Discovery sync stored, not Teams itself.
    */
-  async refreshVoiceAppFromLive(t: TenantContext, u: AuthedUser, kind: 'auto_attendant' | 'call_queue', id: string) {
+  async refreshVoiceAppFromLive(t: TenantContext, u: AuthedUser, kind: 'auto_attendant' | 'call_queue', id: string): Promise<VoiceAppRefreshResult> {
     await this.assertNotSrLocked(t, [id]);
     const s = this.s(t);
     const table = kind === 'auto_attendant' ? 'build_auto_attendants' : 'build_call_queues';
@@ -2316,9 +2324,138 @@ export class BuildService {
     if (!row.discovery_voice_app_id) throw new BadRequestException('This row was not made from a discovered voice app, so there is nothing to refresh it from. Add the discovered one to the site first.');
     const app = await s.selectFrom('discovery_voice_apps').select('tenant_object_id').where('id', '=', row.discovery_voice_app_id).executeTakeFirst();
     if (!app?.tenant_object_id) throw new BadRequestException('Its Site Data voice app is not linked to a discovered object, so there is nothing to refresh it from.');
-    await this.populateStructuredFromLive(s, row.site_id, [row.discovery_voice_app_id]);
-    await this.audit.tenant(t.schema, 'build.voice_app_refreshed', { actor: actorOf(u), targetType: table, targetId: id, detail: { name: row.name } });
-    return { ok: true };
+    const [result] = await this.refreshVoiceAppRows(t, u, row.site_id, [{ kind, id: row.id, name: row.name, discovery_voice_app_id: row.discovery_voice_app_id }], false);
+    return result!;
+  }
+
+  /**
+   * "Refresh all voice apps on this site": every auto attendant and call queue of the site that was made from a discovered voice
+   * app is re-read at once, from the last Discovery sync, and each one's changes are answered (and audited) as a single refresh's
+   * are. A row held by a service request, or with no discovered voice app behind it, is listed as not refreshed, with why.
+   */
+  async refreshSiteVoiceApps(t: TenantContext, u: AuthedUser, siteId: string): Promise<VoiceAppRefreshResult[]> {
+    assertSiteInScope(t, siteId);
+    const s = this.s(t);
+    const [aas, cqs] = await Promise.all([
+      s.selectFrom('build_auto_attendants').select(['id', 'name', 'discovery_voice_app_id']).where('site_id', '=', siteId).orderBy('name').execute(),
+      s.selectFrom('build_call_queues').select(['id', 'name', 'discovery_voice_app_id']).where('site_id', '=', siteId).orderBy('name').execute(),
+    ]);
+    const all = [...aas.map((r) => ({ ...r, kind: 'auto_attendant' as const })), ...cqs.map((r) => ({ ...r, kind: 'call_queue' as const }))];
+    if (all.length === 0) return [];
+    const appIds = [...new Set(all.map((r) => r.discovery_voice_app_id).filter((v): v is string => !!v))];
+    const [linked, locked] = await Promise.all([
+      appIds.length ? s.selectFrom('discovery_voice_apps').select('id').where('id', 'in', appIds).where('tenant_object_id', 'is not', null).execute() : Promise.resolve([]),
+      s
+        .selectFrom('service_request_items as i')
+        .innerJoin('service_requests as r', 'r.id', 'i.request_id')
+        .select(['i.row_id', 'r.number', 'r.status'])
+        .where('i.row_id', 'in', all.map((r) => r.id))
+        .where('r.status', 'in', SR_STATUSES.filter(srDesignLocksRows))
+        .execute(),
+    ]);
+    const linkedIds = new Set(linked.map((a) => a.id));
+    const lockedBy = new Map(locked.map((l) => [l.row_id, srDesignLockedMessage(l.number, l.status)]));
+    const results: VoiceAppRefreshResult[] = [];
+    const todo: { kind: 'auto_attendant' | 'call_queue'; id: string; name: string; discovery_voice_app_id: string }[] = [];
+    for (const r of all) {
+      const skipped = lockedBy.get(r.id) ?? (!r.discovery_voice_app_id || !linkedIds.has(r.discovery_voice_app_id) ? 'Not made from a voice app found in Teams, so there is nothing to refresh it from.' : undefined);
+      if (skipped) results.push({ kind: r.kind, rowId: r.id, name: r.name, refreshed: false, reason: skipped, changes: [] });
+      else todo.push({ kind: r.kind, id: r.id, name: r.name, discovery_voice_app_id: r.discovery_voice_app_id! });
+    }
+    const done = await this.refreshVoiceAppRows(t, u, siteId, todo, true);
+    // In the order the tabs show them: auto attendants, then call queues, by name; the ones not refreshed last.
+    return [...done, ...results];
+  }
+
+  /**
+   * The refresh itself, for one row or many: the rows' settings are read, Populate's live pass (populateStructuredFromLive) runs once
+   * for all of them, and each row is read again and compared (voiceAppRefreshChanges, packages/shared). A row whose voice app the
+   * last Discovery sync no longer found is left as it is, and says so.
+   */
+  private async refreshVoiceAppRows(
+    t: TenantContext,
+    u: AuthedUser,
+    siteId: string,
+    rows: { kind: 'auto_attendant' | 'call_queue'; id: string; name: string; discovery_voice_app_id: string }[],
+    allOnSite: boolean,
+  ): Promise<VoiceAppRefreshResult[]> {
+    if (rows.length === 0) return [];
+    const s = this.s(t);
+    const aaIds = rows.filter((r) => r.kind === 'auto_attendant').map((r) => r.id);
+    const cqIds = rows.filter((r) => r.kind === 'call_queue').map((r) => r.id);
+    const AA_FIELDS = ['id', 'language_id', 'time_zone_id', 'voice_id', 'voice_response_enabled', 'operator', 'default_call_flow', 'after_hours_call_flow', 'holiday_call_flows', 'schedule', 'authorized_users', 'hide_authorized_users', 'user_name_extension'] as const;
+    const CQ_FIELDS = ['id', 'language_id', 'routing_method', 'agent_alert_time', 'presence_based_routing', 'agents', 'distribution_lists', 'overflow', 'timeout', 'no_agent_action', 'no_agent_apply_to', 'authorized_users', 'hide_authorized_users', 'voicemail_triage_template_id'] as const;
+    const read = async () => {
+      const [aa, cq] = await Promise.all([
+        aaIds.length ? s.selectFrom('build_auto_attendants').select(AA_FIELDS).where('id', 'in', aaIds).execute() : Promise.resolve([]),
+        cqIds.length ? s.selectFrom('build_call_queues').select(CQ_FIELDS).where('id', 'in', cqIds).execute() : Promise.resolve([]),
+      ]);
+      return new Map<string, Record<string, unknown>>([...aa, ...cq].map((r) => [r.id, r as Record<string, unknown>]));
+    };
+
+    // Which voice apps the last Discovery sync still found in Teams: the others are not touched by the refresh.
+    const apps = await s
+      .selectFrom('discovery_voice_apps as v')
+      .innerJoin('tenant_objects as o', 'o.id', 'v.tenant_object_id')
+      .select('v.id')
+      .where('v.id', 'in', rows.map((r) => r.discovery_voice_app_id))
+      .where('o.removed_at', 'is', null)
+      .execute();
+    const found = new Set(apps.map((a) => a.id));
+
+    const before = await read();
+    await this.populateStructuredFromLive(s, siteId, [...new Set(rows.map((r) => r.discovery_voice_app_id))]);
+    const after = await read();
+
+    // Names for what the settings point at: this site's voice apps, and the Microsoft 365 groups Discovery knows.
+    const [siteAas, siteCqs] = await Promise.all([
+      s.selectFrom('build_auto_attendants').select(['id', 'name']).where('site_id', '=', siteId).execute(),
+      s.selectFrom('build_call_queues').select(['id', 'name']).where('site_id', '=', siteId).execute(),
+    ]);
+    const groupIds = new Set<string>();
+    const collect = (v: unknown) => {
+      if (typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v.trim())) groupIds.add(v.trim().toLowerCase());
+      else if (Array.isArray(v)) v.forEach(collect);
+      else if (v && typeof v === 'object') Object.values(v).forEach(collect);
+    };
+    for (const m of [before, after]) for (const r of m.values()) collect([r.overflow, r.timeout, r.no_agent_action, r.distribution_lists, r.operator, r.default_call_flow, r.after_hours_call_flow, r.holiday_call_flows]);
+    const groups = groupIds.size ? await s.selectFrom('tenant_groups').select(['object_id', 'display_name']).where('object_id', 'in', [...groupIds]).execute() : [];
+    const names = {
+      voiceApps: new Map([...siteAas, ...siteCqs].map((r) => [r.id, r.name])),
+      groups: new Map(groups.map((g) => [g.object_id.toLowerCase(), g.display_name])),
+    };
+
+    const out: VoiceAppRefreshResult[] = [];
+    for (const r of rows) {
+      const table = r.kind === 'auto_attendant' ? 'build_auto_attendants' : 'build_call_queues';
+      if (!found.has(r.discovery_voice_app_id)) {
+        out.push({ kind: r.kind, rowId: r.id, name: r.name, refreshed: false, reason: 'The last Discovery sync did not find this voice app in Teams, so nothing was changed. Run Discovery again if it should be there.', changes: [] });
+        continue;
+      }
+      const b = before.get(r.id);
+      const a = after.get(r.id);
+      const changes =
+        !a || !b
+          ? []
+          : r.kind === 'auto_attendant'
+            ? autoAttendantRefreshChanges(b as unknown as AutoAttendantRefreshFields, a as unknown as AutoAttendantRefreshFields, names)
+            : callQueueRefreshChanges(b as unknown as CallQueueRefreshFields, a as unknown as CallQueueRefreshFields, names);
+      // The audit keeps what changed (capped, so one entry stays a sensible size).
+      await this.audit.tenant(t.schema, 'build.voice_app_refreshed', {
+        actor: actorOf(u),
+        targetType: table,
+        targetId: r.id,
+        detail: { name: r.name, changes: changes.slice(0, 100), ...(changes.length > 100 ? { moreChanges: changes.length - 100 } : {}), ...(allOnSite ? { allOnSite: true } : {}) },
+      });
+      out.push({ kind: r.kind, rowId: r.id, name: r.name, refreshed: true, changes });
+    }
+    return out;
+  }
+
+  /** What each auto attendant and call queue of the site needs, and whether it is in Teams (the Needs column). */
+  async voiceAppNeeds(t: TenantContext, siteId: string): Promise<VoiceAppNeeds[]> {
+    assertSiteInScope(t, siteId);
+    return siteVoiceAppNeeds(this.s(t), siteId);
   }
 
   async updateAutoAttendant(t: TenantContext, u: AuthedUser, id: string, body: BuildAutoAttendantPatchInput) {

@@ -46,21 +46,22 @@ import {
 import { identitySkipReasons, rejectedNumberChanges } from './validate-rows';
 import { audioImportMap } from './voice-audio';
 import { e911RowLocations, planE911SiteCalls } from './e911-deploy';
+import { siteVoiceAppNeeds } from './voice-app-needs';
 
 export type DeploymentSheetName = 'emergency' | 'users' | 'caps' | 'resource_accounts' | 'shared_calling_policies' | 'call_queues' | 'auto_attendants';
 type SheetName = DeploymentSheetName;
 
 /**
- * Silently pulls in any build_users row a selected Call Queue's agents or
- * a selected Auto Attendant's -Operator/menu-option targets reference, so
- * that user's own Enterprise Voice/number/policy config deploys - in this
- * same run, before the queue/attendant that relies on it - without the
- * operator having to notice the dependency and select it separately. Only
- * applies when `rowIds` is a specific subset: a whole-site run (no rowIds
- * filter) already deploys every build_users row for any included sheet, so
- * there's nothing to add. Used by both previewChanges (so "Planned
- * changes" shows exactly what a real run would do) and createDeployment
- * (so it actually does). See collectDependencyUserRowIds.
+ * Silently pulls in what a selected Call Queue or Auto Attendant needs, so it deploys in this same run, in the right order, without
+ * the operator having to notice the dependency and select it separately:
+ * - the call queues and auto attendants it sends calls to, and its resource accounts, when they are not in Teams yet - and, through
+ *   those, what they need in turn (siteVoiceAppNeeds' deployRowIds). The worker already deploys resource accounts, then call queues,
+ *   then auto attendants (ordered by orderAutoAttendantRowsByDependency), so a target goes out before the voice app that uses it.
+ * - any build_users row a queue's agents or an attendant's -Operator/menu-option targets reference (collectDependencyUserRowIds),
+ *   so that user's own Enterprise Voice/number/policy config deploys first.
+ * Only applies when `rowIds` is a specific subset: a whole-site run (no rowIds filter) already deploys every row of each included
+ * sheet, so there's nothing to add. Used by both previewChanges (so "Planned changes" shows exactly what a real run would do) and
+ * createDeployment (so it actually does). Each added row is listed in autoIncludedRowIds ("included automatically").
  */
 export async function expandScopeWithDependencies(
   s: Scoped,
@@ -69,20 +70,51 @@ export async function expandScopeWithDependencies(
   rowIds: string[] | undefined,
 ): Promise<{ sheets: SheetName[]; rowIds: string[] | undefined; autoIncludedRowIds: string[] }> {
   if (!rowIds?.length) return { sheets, rowIds, autoIncludedRowIds: [] };
-  const needsCq = sheets.includes('call_queues');
-  const needsAa = sheets.includes('auto_attendants');
-  if (!needsCq && !needsAa) return { sheets, rowIds, autoIncludedRowIds: [] };
+  if (!sheets.includes('call_queues') && !sheets.includes('auto_attendants')) return { sheets, rowIds, autoIncludedRowIds: [] };
 
+  const outSheets = [...sheets];
+  const addSheet = (sheet: SheetName) => {
+    if (!outSheets.includes(sheet)) outSheets.push(sheet);
+  };
+  const chosen = new Set(rowIds);
+  const added: string[] = [];
+  const add = (id: string) => {
+    if (chosen.has(id)) return;
+    chosen.add(id);
+    added.push(id);
+  };
+
+  // Voice apps and resource accounts not in Teams yet, that a selected voice app needs.
+  const needs = await siteVoiceAppNeeds(s, siteId);
+  const kindOf = new Map<string, 'auto_attendant' | 'call_queue' | 'resource_account'>();
+  for (const n of needs) {
+    kindOf.set(n.rowId, n.kind);
+    for (const d of n.needs) if (d.rowId && d.kind !== 'voicemail_group') kindOf.set(d.rowId, d.kind);
+  }
+  for (const n of needs) {
+    const selected = rowIds.includes(n.rowId) && sheets.includes(n.kind === 'auto_attendant' ? 'auto_attendants' : 'call_queues');
+    if (!selected) continue;
+    for (const id of n.deployRowIds) {
+      if (id === n.rowId || chosen.has(id)) continue;
+      const kind = kindOf.get(id);
+      if (!kind) continue;
+      add(id);
+      addSheet(kind === 'auto_attendant' ? 'auto_attendants' : kind === 'call_queue' ? 'call_queues' : 'resource_accounts');
+    }
+  }
+
+  // The people those voice apps (selected or just added) send calls to or have as agents.
+  const voiceAppIds = [...chosen];
   const [cqRows, aaRows, siteUsers] = await Promise.all([
-    needsCq
-      ? s.selectFrom('build_call_queues').select('agents').where('site_id', '=', siteId).where('id', 'in', rowIds).execute()
+    outSheets.includes('call_queues')
+      ? s.selectFrom('build_call_queues').select('agents').where('site_id', '=', siteId).where('id', 'in', voiceAppIds).execute()
       : Promise.resolve([]),
-    needsAa
+    outSheets.includes('auto_attendants')
       ? s
           .selectFrom('build_auto_attendants')
           .select(['operator', 'default_call_flow', 'after_hours_call_flow', 'holiday_call_flows'])
           .where('site_id', '=', siteId)
-          .where('id', 'in', rowIds)
+          .where('id', 'in', voiceAppIds)
           .execute()
       : Promise.resolve([]),
     s.selectFrom('build_users').select(['id', 'upn']).where('site_id', '=', siteId).where('hidden', '=', false).execute(),
@@ -98,13 +130,13 @@ export async function expandScopeWithDependencies(
     })),
     siteUsers,
   );
-  const missing = depIds.filter((id) => !rowIds.includes(id));
-  if (missing.length === 0) return { sheets, rowIds, autoIncludedRowIds: [] };
-  return {
-    sheets: sheets.includes('users') ? sheets : [...sheets, 'users'],
-    rowIds: [...rowIds, ...missing],
-    autoIncludedRowIds: missing,
-  };
+  for (const id of depIds) {
+    if (chosen.has(id)) continue;
+    add(id);
+    addSheet('users');
+  }
+  if (added.length === 0) return { sheets, rowIds, autoIncludedRowIds: [] };
+  return { sheets: outSheets, rowIds: [...rowIds, ...added], autoIncludedRowIds: added };
 }
 
 /**
@@ -259,6 +291,7 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
         calls,
         renderedCommands: calls.map(renderCommand),
         warnings,
+        autoIncluded: autoIncluded.has(row.id),
       });
     }
   }
@@ -364,7 +397,7 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
       };
       const live: CallQueueLiveState | undefined = liveQueues.get(row.id);
       if (!live && namesInUse.has(row.name.trim().toLowerCase())) {
-        out.push({ rowId: row.id, objectType: 'call_queue', upn: row.name, calls: [], renderedCommands: [], warnings: [], skipReasons: [nameTakenInTeamsReason('call_queue', row.name)] });
+        out.push({ rowId: row.id, objectType: 'call_queue', upn: row.name, calls: [], renderedCommands: [], warnings: [], skipReasons: [nameTakenInTeamsReason('call_queue', row.name)], autoIncluded: autoIncluded.has(row.id) });
         continue;
       }
       const calls = planCallQueueRow(planRow, agentObjectIds, raObjectIds, live, audio);
@@ -380,6 +413,7 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
         calls,
         renderedCommands: calls.map(renderCommand),
         warnings,
+        autoIncluded: autoIncluded.has(row.id),
       });
     }
   }
@@ -438,7 +472,7 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
     for (const planRow of planRows) {
       const live: AutoAttendantLiveState | undefined = liveAutoAttendants.get(planRow.id);
       if (!live && namesInUse.has(planRow.name.trim().toLowerCase())) {
-        out.push({ rowId: planRow.id, objectType: 'auto_attendant', upn: planRow.name, calls: [], renderedCommands: [], warnings: [], skipReasons: [nameTakenInTeamsReason('auto_attendant', planRow.name)] });
+        out.push({ rowId: planRow.id, objectType: 'auto_attendant', upn: planRow.name, calls: [], renderedCommands: [], warnings: [], skipReasons: [nameTakenInTeamsReason('auto_attendant', planRow.name)], autoIncluded: autoIncluded.has(planRow.id) });
         continue;
       }
       const calls = planAutoAttendantRow(planRow, crossRef, raObjectIds, userObjectIds, live, targetNames);
@@ -456,6 +490,7 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
         calls,
         renderedCommands: calls.map(renderCommand),
         warnings,
+        autoIncluded: autoIncluded.has(planRow.id),
       });
     }
   }

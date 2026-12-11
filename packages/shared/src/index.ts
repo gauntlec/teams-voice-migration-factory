@@ -50,6 +50,8 @@ export * from './site-contacts';
 export * from './trim-char';
 export * from './validation-issues';
 export * from './voicemail-groups';
+export * from './voice-app-needs';
+export * from './voice-app-refresh';
 export * from './common-area-phone';
 export * from './voice-app-summary';
 export * from './voice-app-wizard';
