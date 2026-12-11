@@ -22,6 +22,7 @@ import {
   type DiscoveryUserBulkPatchInput,
   type DiscoveryUserInput,
   type ImportUserRow,
+  type ImportCapRow,
   type NumberHolderType,
   type DiscoveryBulkDeleteInput,
   coolingMessage,
@@ -262,6 +263,31 @@ export class TelephonyService {
           .execute()
       : [];
     return { upns, freeNumbers: free.map((r) => r.e164) };
+  }
+
+  /**
+   * What the common-area-phone import preview needs: the UPNs already in Site Data (as phones, and as users - a UPN can't be
+   * both), the names of the phones already on this site (a phone with no UPN is matched by name) and this site's free numbers.
+   */
+  async capImportContext(t: TenantContext, siteId: string) {
+    const { freeNumbers } = await this.userImportContext(t, siteId);
+    const s = this.s(t);
+    const sites = this.siteIdFilter(t, undefined);
+    let caps = s.selectFrom('discovery_caps').select('upn').where('upn', 'is not', null);
+    if (sites) caps = caps.where('site_id', 'in', sites);
+    let users = s.selectFrom('discovery_users').select('upn');
+    if (sites) users = users.where('site_id', 'in', sites);
+    const [capUpns, userUpns, names] = await Promise.all([
+      caps.execute(),
+      users.execute(),
+      s.selectFrom('discovery_caps').select('display_name').where('site_id', '=', siteId).execute(),
+    ]);
+    return {
+      upns: capUpns.map((r) => (r.upn ?? '').trim().toLowerCase()).filter(Boolean),
+      userUpns: userUpns.map((r) => r.upn.trim().toLowerCase()),
+      names: names.map((r) => r.display_name.trim().toLowerCase()),
+      freeNumbers,
+    };
   }
 
   async listUsers(t: TenantContext, q: DiscoveryListQuery) {
@@ -1321,21 +1347,36 @@ export class TelephonyService {
    * has none recorded.
    */
   async relinkUsers(t: TenantContext, u: AuthedUser, siteId: string, canReview: boolean) {
+    return this.relinkToTenant(t, u, 'discovery_users', siteId);
+  }
+
+  /** "Link to tenant" on the Common area phones tab: as relinkUsers. A phone with no UPN is left alone and counted in `noUpn`. */
+  async relinkCaps(t: TenantContext, u: AuthedUser, siteId: string, canReview: boolean) {
+    return this.relinkToTenant(t, u, 'discovery_caps', siteId);
+  }
+
+  /** The one "Link to tenant" for users and common area phones (both have upn, display_name and tenant_user_id). */
+  private async relinkToTenant(t: TenantContext, u: AuthedUser, table: 'discovery_users' | 'discovery_caps', siteId: string) {
     assertSiteInScope(t, siteId);
     const s = this.s(t);
     const tenantUsersRef = sql.table(`${t.schema}.tenant_users`);
+    // Both tables have the columns used here; Kysely is given one name so the column names type-check.
+    const tbl = table as 'discovery_users';
+    const upnRef = sql.ref(`${table}.upn`);
+    const linkRef = sql.ref(`${table}.tenant_user_id`);
+    const nameRef = sql.ref(`${table}.display_name`);
 
     const res = await s
-      .updateTable('discovery_users')
+      .updateTable(tbl)
       .set({
         tenant_user_id: sql`(SELECT tu.id FROM ${tenantUsersRef} tu
-                              WHERE lower(tu.upn) = lower(${sql.ref('discovery_users.upn')})
+                              WHERE lower(tu.upn) = lower(${upnRef})
                                 AND tu.removed_at IS NULL LIMIT 1)`,
         display_name: sql`COALESCE(
                               (SELECT tu.display_name FROM ${tenantUsersRef} tu
-                               WHERE lower(tu.upn) = lower(${sql.ref('discovery_users.upn')})
+                               WHERE lower(tu.upn) = lower(${upnRef})
                                  AND tu.removed_at IS NULL LIMIT 1),
-                              ${sql.ref('discovery_users.display_name')}
+                              ${nameRef}
                             )`,
         updated_at: new Date().toISOString(),
       })
@@ -1343,22 +1384,22 @@ export class TelephonyService {
       .where('tenant_user_id', 'is', null)
       .where(
         sql<boolean>`EXISTS (SELECT 1 FROM ${tenantUsersRef} tu
-                     WHERE lower(tu.upn) = lower(${sql.ref('discovery_users.upn')})
+                     WHERE lower(tu.upn) = lower(${upnRef})
                        AND tu.removed_at IS NULL)`,
       )
       .executeTakeFirst();
     const linked = Number(res.numUpdatedRows ?? 0);
 
-    // Already-linked users: re-sync the name from their linked tenant user
+    // Already-linked rows: re-sync the name from their linked tenant user
     // (not a UPN re-match - the link itself doesn't change here).
     await s
-      .updateTable('discovery_users')
+      .updateTable(tbl)
       .set({
         display_name: sql`COALESCE(
                               (SELECT tu.display_name FROM ${tenantUsersRef} tu
-                               WHERE tu.id = ${sql.ref('discovery_users.tenant_user_id')}
+                               WHERE tu.id = ${linkRef}
                                  AND tu.removed_at IS NULL),
-                              ${sql.ref('discovery_users.display_name')}
+                              ${nameRef}
                             )`,
         updated_at: new Date().toISOString(),
       })
@@ -1366,21 +1407,26 @@ export class TelephonyService {
       .where('tenant_user_id', 'is not', null)
       .executeTakeFirst();
 
-    const [{ n }] = await s
-      .selectFrom('discovery_users')
-      .select((eb) => eb.fn.countAll<number>().as('n'))
+    // Still not linked: with a UPN Discovery doesn't know (`unmatched`), or with no UPN at all (`noUpn`, common area phones only).
+    const counts = await s
+      .selectFrom(tbl)
+      .select([
+        sql<string>`count(*) filter (where coalesce(btrim(${upnRef}), '') <> '')`.as('unmatched'),
+        sql<string>`count(*) filter (where coalesce(btrim(${upnRef}), '') = '')`.as('no_upn'),
+      ])
       .where('site_id', '=', siteId)
       .where('tenant_user_id', 'is', null)
-      .execute();
-    const unmatched = Number(n);
+      .executeTakeFirstOrThrow();
+    const unmatched = Number(counts.unmatched);
+    const noUpn = Number(counts.no_upn);
 
-    await this.audit.tenant(t.schema, 'discovery.users_relinked', {
+    await this.audit.tenant(t.schema, table === 'discovery_users' ? 'discovery.users_relinked' : 'discovery.caps_relinked', {
       actor: actorOf(u),
       targetType: 'discovery_site',
       targetId: siteId,
-      detail: { linked, unmatched },
+      detail: { linked, unmatched, noUpn },
     });
-    return { linked, unmatched };
+    return { linked, unmatched, noUpn };
   }
 
   /**
@@ -1501,6 +1547,7 @@ export class TelephonyService {
         site_id: siteId,
         display_name: i.display_name,
         upn: nz(i.upn),
+        tenant_user_id: await this.tenantUserIdFor(t, nz(i.upn)),
         device_model: nz(i.device_model),
         calling_policy_id: nz(i.calling_policy_id),
         caller_id: nz(i.caller_id),
@@ -1541,6 +1588,8 @@ export class TelephonyService {
     ] as const) {
       if (k in patch) set[k] = nz(patch[k] as string);
     }
+    // a changed UPN re-resolves the Discovery link (as for users)
+    if ('upn' in patch) set.tenant_user_id = await this.tenantUserIdFor(t, nz(patch.upn ?? null));
     if ('site_id' in patch) set.site_id = await this.resolveHolderSite(t, patch.site_id);
     if ('phone_number_id' in patch && nz(patch.phone_number_id ?? null)) {
       await this.assertNumberInScope(t, nz(patch.phone_number_id ?? null)!);
@@ -1579,6 +1628,99 @@ export class TelephonyService {
     });
     await this.trackRows(t, u, tracked, 'Common area phone', 'changed', Object.keys(appliedPatch).join(', '));
     return { updated };
+  }
+
+  /**
+   * Bulk-create common area phones for one site from parsed spreadsheet rows (Import from Excel on the Common area phones tab).
+   * Per row: skip a phone already in Site Data (same UPN anywhere, or - with no UPN - the same name on this site), refuse a UPN
+   * that is already a Site Data user, resolve the calling-policy *name*, link the tenant account by UPN, and give the phone
+   * number only when it is free on the site (`numbersNotGiven` counts the rest). Not transactional, like importUsers: a partial
+   * import can be run again.
+   */
+  async importCaps(t: TenantContext, u: AuthedUser, siteId: string, rows: ImportCapRow[], canReview: boolean) {
+    assertSiteInScope(t, siteId);
+    const s = this.s(t);
+    const site = await s.selectFrom('discovery_sites').select(['id', 'sitecode']).where('id', '=', siteId).executeTakeFirst();
+    if (!site) throw new BadRequestException('Unknown site for this customer.');
+
+    const policies = await s.selectFrom('discovery_calling_policies').select(['id', 'name']).execute();
+    const policyByName = new Map(policies.map((p) => [p.name.trim().toLowerCase(), p.id]));
+    const freeNums = site.sitecode
+      ? await s
+          .selectFrom('phone_numbers as n')
+          .innerJoin('discovery_number_ranges as r', 'r.id', 'n.range_id')
+          .select(['n.id as id', 'n.e164 as e164'])
+          .where('r.sitecode', '=', site.sitecode)
+          .where('n.status', '=', 'available')
+          .execute()
+      : [];
+    const numById = new Map(freeNums.map((n) => [numKey(n.e164), n.id]));
+    const [caps, users] = await Promise.all([
+      s.selectFrom('discovery_caps').select(['upn', 'display_name', 'site_id']).execute(),
+      s.selectFrom('discovery_users').select('upn').execute(),
+    ]);
+    const capUpns = new Set(caps.map((c) => (c.upn ?? '').trim().toLowerCase()).filter(Boolean));
+    const userUpns = new Set(users.map((r) => r.upn.trim().toLowerCase()));
+    const namesOnSite = new Set(caps.filter((c) => c.site_id === siteId).map((c) => c.display_name.trim().toLowerCase()));
+
+    let created = 0;
+    let skipped = 0;
+    let numbersNotGiven = 0;
+    const errors: { row: number; name: string; message: string }[] = [];
+
+    for (let idx = 0; idx < rows.length; idx++) {
+      const row = rows[idx];
+      const name = row.display_name.trim();
+      const upn = nz(row.upn)?.trim().toLowerCase() || null;
+      if (upn ? capUpns.has(upn) : namesOnSite.has(name.toLowerCase())) {
+        skipped += 1;
+        continue;
+      }
+      if (upn && userUpns.has(upn)) {
+        errors.push({ row: idx + 1, name, message: 'Already in Site Data as a user. Remove it there first to add it as a common area phone.' });
+        continue;
+      }
+      const reqNum = nz(row.phone_number) ?? null;
+      const numId = reqNum ? (numById.get(numKey(reqNum)) ?? null) : null;
+      const policyId = row.calling_policy ? (policyByName.get(row.calling_policy.trim().toLowerCase()) ?? null) : null;
+      try {
+        const rec = await s
+          .insertInto('discovery_caps')
+          .values({
+            site_id: siteId,
+            display_name: name,
+            upn,
+            tenant_user_id: await this.tenantUserIdFor(t, upn),
+            device_model: nz(row.device_model),
+            calling_policy_id: policyId,
+            caller_id: row.caller_id ?? null,
+            access_port_id: nz(row.access_port_id),
+            comments: nz(row.comments),
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        if (numId) {
+          await this.setSingleNumber(t, 'cap', rec.id, numId);
+          numById.delete(numKey(reqNum!)); // never hand the same number to two rows
+        } else if (reqNum) {
+          numbersNotGiven += 1;
+        }
+        if (upn) capUpns.add(upn);
+        namesOnSite.add(name.toLowerCase());
+        created += 1;
+      } catch (e) {
+        errors.push({ row: idx + 1, name, message: (e as Error).message });
+      }
+    }
+
+    await this.audit.tenant(t.schema, 'discovery.caps_imported', {
+      actor: actorOf(u),
+      targetType: 'discovery_site',
+      targetId: siteId,
+      detail: { created, skipped, numbersNotGiven, errors: errors.length },
+    });
+    if (created > 0) await this.base.trackChange(t, u, { siteId, entity: 'Common area phone', action: 'added', label: `${created} common area phone${created === 1 ? '' : 's'} imported` });
+    return { created, skipped, numbersNotGiven, errors };
   }
 
   async deleteCap(t: TenantContext, u: AuthedUser, id: string, canReview: boolean) {

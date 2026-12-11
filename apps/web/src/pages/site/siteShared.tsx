@@ -75,15 +75,18 @@ export const TAB_LABEL: Record<TabKey, string> = {
 };
 
 /**
- * "Link to tenant" — matches every unlinked Site Data user for this site
- * to the tenant user with the same UPN (from the last Discovery run).
+ * "Link to tenant" — matches every unlinked Site Data user (or, with kind
+ * 'caps', common area phone with a UPN) for this site to the tenant user with
+ * the same UPN (from the last Discovery run).
  */
 export function RelinkUsersButton({
+  kind = 'users',
   base,
   siteId,
   disabled,
   onDone,
 }: {
+  kind?: 'users' | 'caps';
   base: string;
   siteId: string;
   disabled: boolean;
@@ -92,14 +95,15 @@ export function RelinkUsersButton({
   const [msg, setMsg] = useState<string | null>(null);
   const relink = useMutation({
     mutationFn: () =>
-      api<{ linked: number; unmatched: number }>(`${base}/users/relink`, {
+      api<{ linked: number; unmatched: number; noUpn?: number }>(`${base}/${kind}/relink`, {
         method: 'POST',
         body: JSON.stringify({ site_id: siteId }),
       }),
     onSuccess: (r) => {
       setMsg(
         `Linked ${r.linked}` +
-          (r.unmatched ? ` · ${r.unmatched} with no match in the last Discovery run` : ''),
+          (r.unmatched ? ` · ${r.unmatched} with no match in the last Discovery run` : '') +
+          (r.noUpn ? ` · ${r.noUpn} with no UPN` : ''),
       );
       onDone();
       setTimeout(() => setMsg(null), 6000);
@@ -116,7 +120,7 @@ export function RelinkUsersButton({
           setMsg(null);
           relink.mutate();
         }}
-        title="Link users to the matching tenant user by UPN"
+        title={kind === 'caps' ? 'Link common area phones to the matching tenant account by UPN' : 'Link users to the matching tenant user by UPN'}
       >
         {relink.isPending ? 'Linking…' : 'Link to tenant'}
       </Button>

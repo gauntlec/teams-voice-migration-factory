@@ -865,6 +865,8 @@ export interface DiscoveryCapsTable {
   caller_id: 'user' | 'anonymous' | 'main_number' | null;
   access_port_id: string | null;
   comments: string | null;
+  /** FK -> tenant_users.id (migration 0111): the real tenant account this phone was matched to (by lower(upn)). null = no UPN or no match. */
+  tenant_user_id: string | null;
   created_at: Ts;
   updated_at: Ts;
 }
