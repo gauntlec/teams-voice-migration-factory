@@ -241,6 +241,7 @@ export class BuildService {
           users: countOf(users, site.id),
           caps: countOf(caps, site.id),
           resourceAccounts: countOf(ras, site.id),
+          voiceApps: aas.filter((r) => r.site_id === site.id).length + cqs.filter((r) => r.site_id === site.id).length,
         },
         validationIssues: issuesBySite.get(site.id) ?? 0,
         lastDeployment: last

@@ -22,6 +22,7 @@ import { OverviewTab, NetworkDiagramCard } from './site/siteOverview';
 import { HandsetCell, HandsetListFilterDropdown, HandsetTrackerCard, type HandsetListFilter } from './site/siteHandsets';
 import { SiteSuggestionsCard } from './discovery/siteSuggestions';
 import { SiteChangesCard, SiteReviewBar } from './site/siteReview';
+import { SiteNextSteps } from './site/siteNextSteps';
 import { goLiveQueryKey, SiteGoLive } from './site/siteGoLive';
 import { SiteE911Card } from './site/siteE911';
 import { EmergencyLocationsTab } from './site/siteEmergencyLocations';
@@ -266,6 +267,8 @@ export function SiteWorkspace() {
         </Text>
         {tid && <SiteGoLive tenantId={tid} siteId={siteId} onChange={canManageOverview && tab !== 'overview' ? () => setTab('overview') : undefined} />}
       </div>
+
+      {site.mode === 'project' && tid && <SiteNextSteps tenantId={tid} siteId={siteId} review={review.status} canSeeBuild={can('build:read')} />}
 
       <SiteReviewBar
         base={base}

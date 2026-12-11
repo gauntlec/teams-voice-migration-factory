@@ -538,7 +538,8 @@ export interface BuildSiteRollup {
   id: string;
   sitecode: string;
   name: string | null;
-  counts: { users: number; caps: number; resourceAccounts: number };
+  /** `voiceApps`: the site's auto attendants and call queues in Design & Build. */
+  counts: { users: number; caps: number; resourceAccounts: number; voiceApps: number };
   /** rows whose computed BuildRowValidation has any issue (missing/mismatch/unknown/conflict) */
   validationIssues: number;
   /** `failed` mirrors deployments.summary.failed - a `completed` run with failed > 0 finished cleanly but changed nothing for those rows, so callers must check this alongside `status` rather than treating `completed` alone as success (see DeploymentSiteWorkspace's own runStatusBadge). */
@@ -555,6 +556,10 @@ export interface DeploymentSiteRollup {
   lastDeployment: { id: string; mode: 'dry_run' | 'execute'; status: string; createdAt: string; failed: number } | null;
   /** Rows that no longer match live, as worked out after the latest Discovery sync (see drift.ts); null until a check has run. */
   drift: { drifted: number; awaitingSync: number; computedAt: string } | null;
+  /** The site's mode: a project site is still being migrated; an operations site is live and changed through service requests. */
+  siteMode: 'project' | 'operations';
+  /** Where the site's Site Data review is: deploying a project site before it is accepted builds from data that may still change. */
+  siteDataReview: { status: 'draft' | 'submitted' | 'accepted'; acceptedAt: string | null };
 }
 
 /**

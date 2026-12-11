@@ -15,6 +15,9 @@ import {
   DialogTrigger,
   Field,
   Link,
+  MessageBar,
+  MessageBarBody,
+  MessageBarTitle,
   Spinner,
   Tab,
   TabList,
@@ -550,6 +553,8 @@ export function DeploymentSiteWorkspace() {
   if (!site) return <LoadError message="Site not found." />;
 
   const rows = preview.data ?? [];
+  // A project site whose Site Data isn't accepted yet: deploying now builds from data that may still change.
+  const siteDataNotAccepted = site.siteMode === 'project' && site.siteDataReview.status !== 'accepted';
   // Rows just sent to Teams can't be selected until they have been read back: sending them again would repeat every change.
   const isSettling = (r: DeploymentPreviewRow) => r.activity === 'deploying' || r.activity === 'checking';
   const selectable = rows.filter((r) => !isSettling(r));
@@ -611,6 +616,8 @@ export function DeploymentSiteWorkspace() {
           </Text>
         )}
       </div>
+
+      {siteDataNotAccepted && <SiteDataNotAcceptedBar siteId={site.id} status={site.siteDataReview.status} />}
 
       <TabList selectedValue={tab} onTabSelect={(_, d) => setTab(d.value as typeof tab)}>
         <Tab value="changes">Planned changes</Tab>
@@ -713,6 +720,11 @@ export function DeploymentSiteWorkspace() {
                   <Text block className={ls.mt8}>
                     Select specific rows first if you meant to deploy only some of them.
                   </Text>
+                  {siteDataNotAccepted && (
+                    <Text block className={ls.mt8}>
+                      <b>This site's Site Data hasn't been accepted yet.</b> Anything still changed there will need deploying again.
+                    </Text>
+                  )}
                 </DialogContent>
                 <DialogActions>
                   <DialogTrigger disableButtonEnhancement>
@@ -1155,5 +1167,22 @@ export function DeploymentSiteWorkspace() {
         </>
       )}
     </Page>
+  );
+}
+
+/**
+ * On a project site whose Site Data review isn't finished: deploying now builds from data that may still change, so the engineer is
+ * told before they run anything, with the way back to the site page. It warns only; it doesn't stop a deployment.
+ */
+function SiteDataNotAcceptedBar({ siteId, status }: { siteId: string; status: 'draft' | 'submitted' | 'accepted' }) {
+  return (
+    <MessageBar intent="warning">
+      <MessageBarBody>
+        <MessageBarTitle>Site Data not accepted yet</MessageBarTitle>
+        {status === 'draft' ? "This site's Site Data hasn't been submitted for review." : "This site's Site Data was submitted but hasn't been accepted."} Deploying now
+        builds from data that may still change, and anything changed later will need Populate and deploying again.{' '}
+        <RouterLink to={`/data-collection/sites/${siteId}`}>Open the site's Site Data</RouterLink> to finish the review first.
+      </MessageBarBody>
+    </MessageBar>
   );
 }
