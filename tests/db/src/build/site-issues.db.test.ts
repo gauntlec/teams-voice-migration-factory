@@ -186,7 +186,7 @@ describe('shared voicemail with no group chosen', () => {
       .executeTakeFirstOrThrow();
     const cq = await c.s
       .insertInto('build_call_queues')
-      .values({ site_id: vmSite, name: 'Sales', language_id: 'en-GB', overflow: { action: 'SharedVoicemail' }, timeout: { action: 'SharedVoicemail', target: GROUP } } as never)
+      .values({ site_id: vmSite, name: 'Sales', language_id: 'en-GB', agents: JSON.stringify(['fine@contoso.test']), overflow: { action: 'SharedVoicemail' }, timeout: { action: 'SharedVoicemail', target: GROUP } } as never)
       .returning('id')
       .executeTakeFirstOrThrow();
 
@@ -212,7 +212,7 @@ describe('shared voicemail with no group chosen', () => {
 describe('a call queue with no language', () => {
   it('is listed as a warning, counted on the site, and clears once a language is chosen', async () => {
     const langSite = (await seedSite(c.s, { sitecode: 'CQL01' })).id;
-    const cq = await c.s.insertInto('build_call_queues').values({ site_id: langSite, name: 'Support' } as never).returning('id').executeTakeFirstOrThrow();
+    const cq = await c.s.insertInto('build_call_queues').values({ site_id: langSite, name: 'Support', agents: JSON.stringify(['fine@contoso.test']) } as never).returning('id').executeTakeFirstOrThrow();
     const rows = await build.siteIssues(c.t, langSite);
     expect(rows.map((r) => [r.sheet, r.rowId, r.displayName, r.issue.code, r.issue.severity])).toEqual([['call-queues', cq.id, 'Support', 'call_queue_language_missing', 'warning']]);
     expect((await build.siteRollup(c.t)).find((r) => r.id === langSite)?.validationIssues).toBe(1);
@@ -220,5 +220,49 @@ describe('a call queue with no language', () => {
     await c.s.updateTable('build_call_queues').set({ language_id: 'en-GB' }).where('id', '=', cq.id).execute();
     expect(await build.siteIssues(c.t, langSite)).toEqual([]);
     expect((await build.siteRollup(c.t)).find((r) => r.id === langSite)?.validationIssues).toBe(0);
+  });
+});
+
+// Site review recommendation R1: voice app problems the deployment preview knew about are listed here, so they are seen before deploying.
+describe('voice app problems from the design', () => {
+  const straightTo = (target: unknown) => ({ greetings: [], menu: { options: [{ dtmf: 'Automatic', action: 'TransferCallToTarget', target }] } });
+  const hangUp = { greetings: [], menu: { options: [{ dtmf: 'Automatic', action: 'DisconnectCall' }] } };
+  const NINE_TO_FIVE = { type: 'weekly', weekly: { monday: [{ start: '09:00', end: '17:00' }], tuesday: [], wednesday: [], thursday: [], friday: [], saturday: [], sunday: [], complement: true } };
+
+  it('lists each one, counts each voice app once on the site, and clears once the design is fixed', async () => {
+    const site = (await seedSite(c.s, { sitecode: 'VAP01' })).id;
+    const reception = await c.s
+      .insertInto('build_auto_attendants')
+      .values({ site_id: site, name: 'Reception', default_call_flow: hangUp, schedule: NINE_TO_FIVE, operator: { kind: 'external', number: '15555550100' } } as never)
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const empty = await c.s.insertInto('build_call_queues').values({ site_id: site, name: 'Empty queue', language_id: 'en-GB' } as never).returning('id').executeTakeFirstOrThrow();
+    const cutOff = await c.s
+      .insertInto('build_call_queues')
+      .values({ site_id: site, name: 'Cut-off queue', language_id: 'en-GB', distribution_lists: JSON.stringify([]), no_agent_action: { action: 'Disconnect' } } as never)
+      .returning('id')
+      .executeTakeFirstOrThrow();
+
+    const rows = await build.siteIssues(c.t, site);
+    expect(rows.map((r) => [r.sheet, r.rowId, r.displayName, r.issue.code, r.issue.severity])).toEqual([
+      ['call-queues', cutOff.id, 'Cut-off queue', 'call_queue_hangs_up', 'warning'],
+      ['call-queues', empty.id, 'Empty queue', 'call_queue_no_agents', 'warning'],
+      ['auto-attendants', reception.id, 'Reception', 'auto_attendant_hangs_up', 'warning'],
+      ['auto-attendants', reception.id, 'Reception', 'auto_attendant_after_hours_missing', 'warning'],
+      ['auto-attendants', reception.id, 'Reception', 'outside_number_format', 'warning'],
+    ]);
+    expect(rows.find((r) => r.issue.code === 'outside_number_format')?.issue.detail).toContain('It is probably +15555550100.');
+    // one per voice app, like a user row with two issues counts once
+    expect((await build.siteRollup(c.t)).find((r) => r.id === site)?.validationIssues).toBe(3);
+
+    await c.s
+      .updateTable('build_auto_attendants')
+      .set({ default_call_flow: straightTo({ kind: 'user', upn: 'fine@contoso.test' }), after_hours_call_flow: straightTo({ kind: 'call_queue', buildId: empty.id }), operator: { kind: 'external', number: '+15555550100' } } as never)
+      .where('id', '=', reception.id)
+      .execute();
+    await c.s.updateTable('build_call_queues').set({ agents: JSON.stringify(['fine@contoso.test']) } as never).where('id', '=', empty.id).execute();
+    await c.s.updateTable('build_call_queues').set({ no_agent_action: { action: 'Forward', target: '+15555550101' } } as never).where('id', '=', cutOff.id).execute();
+    expect((await build.siteIssues(c.t, site)).map((r) => `${r.displayName}:${r.issue.code}`)).toEqual(['Cut-off queue:call_queue_no_agents']);
+    expect((await build.siteRollup(c.t)).find((r) => r.id === site)?.validationIssues).toBe(1);
   });
 });

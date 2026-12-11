@@ -273,6 +273,28 @@ A menu option's transfer needs a target Teams can reach (`New-CsAutoAttendantMen
 - **Preview and What-If:** a queue or attendant of the site not in Teams yet is looked up by its exact name, so the commands show where the call goes. A Shared Voicemail with no group, or a person not found, shows that in the command.
 - **Live run:** queues deploy before auto attendants. A target created in the same run counts, and Voxshift asks Teams before deciding one is missing. If a transfer still can't be sent, that auto attendant is left out with the reason on the run, and nothing about it changes in Teams.
 
+### Voice app problems shown before deploying
+
+Some voice app designs deploy without an error but don't work for callers. These used to show only in the deployment preview or the
+run result. They are now Validation issues in Design & Build (the tab, the issues email and the handover pack), worked out from the design
+alone in `packages/shared/src/voice-app-issues.ts`:
+
+| Code | Label | When |
+| --- | --- | --- |
+| `auto_attendant_hangs_up` | Every call hangs up | business hours only hang up: an empty menu, or every option is `DisconnectCall` (with no name search) |
+| `call_queue_hangs_up` | Callers hung up | a queue with no agents and no agent group whose overflow, time-out or no-agent action is `Disconnect` or `DisconnectWithBusy` |
+| `call_queue_no_agents` | No agents | a queue with no agents and no agent group (not listed when `call_queue_hangs_up` already is) |
+| `auto_attendant_after_hours_missing` | No after-hours destination | business hours are set but there is no after-hours call flow, or after hours hangs up with no message, or an after-hours key has no target (or goes to the operator when there is none) |
+| `outside_number_format` | Number without '+' | an outside number on the operator, a menu key, or a call queue "Forward" that isn't `+`, country code, number (`externalNumberProblem`); the `+` form is offered when it can only be that number (`suggestInternationalNumber`) |
+
+All are **warnings**: the voice app still deploys (a blocking issue means a deployment leaves the row out, and these aren't). Like every
+warning, they hold the site back from **Validated** until they are fixed. A queue's agent group "chosen here" means `distribution_lists`
+has a group in it; null (groups not managed by Voxshift) counts as none.
+
+`autoAttendantIssues` and `callQueueIssues` are the one list for each voice app, with the shared voicemail, language and agent group
+issues too. `BuildService.siteIssues` lists what they return and `siteRollup` counts each voice app with any of them once, so the tab and
+the site's count can't disagree.
+
 ### Voicemail and unanswered calls
 
 Teams leaves a user's unanswered calls set to "Do nothing", even with voicemail on, so callers never reach voicemail. Voxshift's default for a user with voicemail on is Microsoft's documented one: `Set-CsUserCallingSettings -IsUnansweredEnabled $true -UnansweredTargetType Voicemail -UnansweredDelay 00:00:20`.
