@@ -144,6 +144,16 @@ export function ReplyCount({ cardId, count, lastAt, lastBy, meId }: { cardId: st
 const fileSize = (n: number) => (n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
+const replyBoxId = (cardId: string) => `card-reply-${cardId}`;
+
+/** Scroll a card's open reply box into view and put the cursor in it. */
+export function focusReplyBox(cardId: string): void {
+  const el = document.getElementById(replyBoxId(cardId));
+  if (!el) return;
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  el.focus({ preventScroll: true });
+}
+
 /** The thread in a card's details: every reply oldest first, then a box to add one. */
 export function CardReplies({
   path,
@@ -151,6 +161,7 @@ export function CardReplies({
   meId,
   canManage,
   listKey,
+  focusComposer = false,
 }: {
   path: BoardPath;
   cardId: string;
@@ -159,6 +170,8 @@ export function CardReplies({
   canManage: boolean;
   /** The board's own query key, refreshed so the card's reply count moves. */
   listKey: readonly unknown[];
+  /** Opened from a card's Reply button: bring the reply box into view and put the cursor in it. */
+  focusComposer?: boolean;
 }) {
   const s = useStyles();
   const qc = useQueryClient();
@@ -167,9 +180,19 @@ export function CardReplies({
   const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
   const list = useQuery({ queryKey: key, queryFn: () => api<BoardReply[]>(`${path}/${cardId}/replies`) });
   const replies = list.data ?? [];
   const latest = replies.length ? replies[replies.length - 1].created_at : null;
+
+  // Wait for the thread first, so the box does not move down again as the replies arrive.
+  useEffect(() => {
+    if (!focusComposer || list.isLoading) return;
+    const el = composer.current;
+    if (!el) return;
+    el.scrollIntoView({ block: 'center' });
+    el.focus({ preventScroll: true });
+  }, [focusComposer, list.isLoading]);
 
   // Opening the card counts as reading its replies.
   useEffect(() => {
@@ -246,6 +269,8 @@ export function CardReplies({
       ))}
       <div className={s.composer}>
         <Textarea
+          ref={composer}
+          id={replyBoxId(cardId)}
           aria-label="Write a reply"
           placeholder="Answer a question or add something for the people working this card"
           resize="vertical"
