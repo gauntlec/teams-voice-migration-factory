@@ -50,7 +50,7 @@ Aligned to `Overland Park - ATTC MS Teams Telephony Discovery Template`.
 | `discovery_number_ranges` | **`sitecode`** FK -> `discovery_sites.sitecode` (ON UPDATE CASCADE / ON DELETE SET NULL), range_start, range_end, kind (`new`/`port`/`retain`), carrier, loa_sent, loa_completed, comments. Adding a range generates the `phone_numbers` inventory |
 | `phone_numbers` | one row per E.164 (`e164` unique). status (`available`/`reserved`/`assigned`/`parked`; parked_at, parked_by - tenant `0082`), holder_type (`user`/`cap`/`resource_account`/`analogue`) + holder_id — **at most one holder**; unique per holder except resource accounts (which may hold several). Assignment is atomic |
 | `discovery_users` | **`site_id`** FK -> `discovery_sites.id` (ON DELETE SET NULL), upn (unique), display_name, calling_policy_id, caller_id (`user`/`anonymous`/`main_number`), voicemail_enabled + language, requires_handset + model, access_port_id, comments, `requested_number` (free text — the number the customer asked for via the Excel import; reconciled against inventory in Design & Build, flagged on the Users tab when it differs from the assigned one). Assigned number tracked on `phone_numbers` |
-| `discovery_caps` | **`site_id`**, display_name, upn, device_model, calling_policy_id, caller_id, access_port_id, comments |
+| `discovery_caps` | **`site_id`**, display_name, upn, device_model, calling_policy_id, caller_id, access_port_id, comments, `tenant_user_id` (tenant `0111`: the real tenant account, matched on `lower(upn)`; null = no UPN or no match) |
 | `discovery_voice_apps` | **`site_id`**, name (the voice app's own name), kind (`auto_attendant`/`call_queue`), `tenant_object_id` (the exact discovered voice app, GUID), directory_entry, business_hours, who_answers, ooh_action, exception_conditions/action, holiday, advanced_features, comments. Its Call flow and Design & Build row point at it. Site Data shows a voice app and its Call flow as **one row** (Site Data › Auto attendants & call queues, 2026.11.9): deleting either deletes both (its resource accounts stay, unlinked), and Populate from Site Data first gives back a voice app to any auto attendant or call queue Call flow that lost it (`repairFlowVoiceApps`; tenant migration `0087` repaired existing ones). Call flows of kind `other` (free-text routing notes) are listed apart, as Other call routing |
 | `discovery_resource_accounts` | **`site_id`**, `voice_app_id` (the voice app it answers for; null = none yet), name, kind, `upn`, `tenant_object_id` (the exact discovered account), comments. Holds 0..n numbers (`phone_numbers.holder_type = 'resource_account'`). A voice app has 0..n of them; a nested voice app has none |
 | `discovery_flows` | free-form notes: **`site_id`**, `kind`, `name`, `description` + optional `diagram_attachment_id`; `editor` = `'call-flows'` when Call Flows (preview) made it (0101), else null |
@@ -65,6 +65,12 @@ Aligned to `Overland Park - ATTC MS Teams Telephony Discovery Template`.
 | `attachments` | id, filename, content_type, bytes (bytea) or object key, uploaded_by |
 
 `discovery_users.tenant_user_id` links a captured user to the real tenant user found by Discovery (matched on `lower(upn)`).
+`discovery_caps.tenant_user_id` (tenant `0111`) does the same for a common area phone that has a UPN. Both are set when a
+row is added, imported from Excel or given a new UPN, and by **Link to tenant** on the Users and Common area phones tabs
+(`POST .../users/relink`, `.../caps/relink` with `{ site_id }`; it also takes the name Teams has for each linked row).
+Both tabs have **Import from Excel** (`GET .../{users|caps}/import-context?siteId=`, `POST .../{users|caps}/import`):
+the browser reads the sheet and sends checked rows. A common area phone is skipped when its UPN is already in Site Data
+(or, with no UPN, its display name is already on the site); its phone number is given only when it is free on the site.
 
 **Bulk delete.** The Users, Common area phones and Resource accounts tabs have
 "Delete selected (N)" and "Delete all…" (typed DELETE to confirm) -

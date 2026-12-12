@@ -815,6 +815,30 @@ export const usersImportSchema = z
   .strict();
 export type UsersImportInput = z.infer<typeof usersImportSchema>;
 
+/** One parsed spreadsheet row for a common area phone - the same fields as the Common area phones form. `calling_policy` is a
+ * policy *name* (resolved server-side); `phone_number` is given only when it is free on the site. */
+export const importCapRowSchema = z
+  .object({
+    display_name: str(160).min(1),
+    upn: optStr(320),
+    phone_number: optStr(40),
+    device_model: optStr(120),
+    calling_policy: optStr(120),
+    caller_id: callerIdLoose,
+    access_port_id: optStr(80),
+    comments: optStr(2000),
+  })
+  .strict();
+export type ImportCapRow = z.infer<typeof importCapRowSchema>;
+
+export const capsImportSchema = z
+  .object({
+    site_id: z.guid(),
+    rows: z.array(importCapRowSchema).min(1).max(2000),
+  })
+  .strict();
+export type CapsImportInput = z.infer<typeof capsImportSchema>;
+
 export const discoveryCapSchema = z
   .object({
     site_id: siteIdRef,
@@ -901,8 +925,9 @@ export const numberPolicyPatchSchema = z.object({ cooloff_days: z.number().int()
 export type NumberPolicyPatchInput = z.infer<typeof numberPolicyPatchSchema>;
 
 /**
- * Link every not-yet-linked Site Data user for a site to the tenant user
- * with the same UPN (from the last Discovery run). Idempotent.
+ * Link every not-yet-linked Site Data user (or common area phone) for a site to
+ * the tenant user with the same UPN (from the last Discovery run). Idempotent.
+ * Used by `users/relink` and `caps/relink`.
  */
 export const relinkUsersSchema = z.object({ site_id: z.guid() }).strict();
 export type RelinkUsersInput = z.infer<typeof relinkUsersSchema>;

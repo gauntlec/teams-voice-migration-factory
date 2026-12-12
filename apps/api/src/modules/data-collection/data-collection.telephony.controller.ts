@@ -2,6 +2,8 @@ import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put, Query
 import {
   callingPolicySchema,
   can,
+  capsImportSchema,
+  type CapsImportInput,
   discoveryBulkDeleteSchema,
   discoveryCapBulkPatchSchema,
   type DiscoveryBulkDeleteInput,
@@ -64,6 +66,13 @@ export class TelephonyController {
   @RequirePermission('discovery:write')
   userImportContext(@TenantCtx() t: TenantContext, @Query('siteId') siteId?: string) {
     return this.svc.userImportContext(t, siteId ?? '');
+  }
+
+  /** Common area phones already in Site Data and this site's free numbers, read fresh for the CAP import preview. */
+  @Get('caps/import-context')
+  @RequirePermission('discovery:write')
+  capImportContext(@TenantCtx() t: TenantContext, @Query('siteId') siteId?: string) {
+    return this.svc.capImportContext(t, siteId ?? '');
   }
 
   @Get('users')
@@ -334,6 +343,28 @@ export class TelephonyController {
     @Body(new ZodBody(discoveryCapSchema)) body: DiscoveryCapInput,
   ) {
     return this.svc.addCap(t, u, body, this.review(u));
+  }
+
+  /** Link every unlinked common area phone for a site that has a UPN to the tenant account with that UPN. */
+  @Post('caps/relink')
+  @RequirePermission('discovery:write')
+  relinkCaps(
+    @TenantCtx() t: TenantContext,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ZodBody(relinkUsersSchema)) body: RelinkUsersInput,
+  ) {
+    return this.svc.relinkCaps(t, u, body.site_id, this.review(u));
+  }
+
+  /** Bulk-create common area phones for a site from parsed spreadsheet rows. */
+  @Post('caps/import')
+  @RequirePermission('discovery:write')
+  importCaps(
+    @TenantCtx() t: TenantContext,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ZodBody(capsImportSchema)) body: CapsImportInput,
+  ) {
+    return this.svc.importCaps(t, u, body.site_id, body.rows, this.review(u));
   }
 
   /** Select many CAPs, set a handful of fields once, apply to all of them. */

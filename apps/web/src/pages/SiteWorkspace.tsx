@@ -47,6 +47,7 @@ export function SiteWorkspace() {
   const wantedTab = searchParams.get('tab') === 'flows' ? 'voice-apps' : searchParams.get('tab');
   const [tab, setTab] = useState<TabKey>((TABS as readonly string[]).includes(wantedTab ?? '') ? (wantedTab as TabKey) : 'overview');
   const [importOpen, setImportOpen] = useState(false);
+  const [importCapsOpen, setImportCapsOpen] = useState(false);
   const [importRangesOpen, setImportRangesOpen] = useState(false);
   // ranges ticked for "Change selected" (bug report "Number Range Import from Excel")
   const [rangesSelected, setRangesSelected] = useState<Set<string>>(new Set());
@@ -606,6 +607,21 @@ export function SiteWorkspace() {
         />
       )}
 
+      {importCapsOpen && (
+        <ImportUsersDialog
+          kind="caps"
+          base={base}
+          siteId={siteId}
+          siteCode={site.sitecode}
+          policyNames={callingPolicies.map((p) => p.name)}
+          onClose={() => setImportCapsOpen(false)}
+          onDone={() => {
+            qc.invalidateQueries({ queryKey: ['caps', tid, siteId] });
+            refreshSummary();
+          }}
+        />
+      )}
+
       {tab === 'caps' && (
         <PagedSection
           title="Common area phones"
@@ -621,11 +637,28 @@ export function SiteWorkspace() {
           selected={capsSelected}
           onSelectedChange={setCapsSelected}
           headerActions={
-            !locked && (
-              <Button size="small" disabled={capsSelected.size === 0} onClick={() => setBulkOpen('caps')}>
-                Bulk edit ({capsSelected.size} selected)
-              </Button>
-            )
+            <>
+              <RelinkUsersButton
+                kind="caps"
+                base={base}
+                siteId={siteId}
+                disabled={locked}
+                onDone={() => {
+                  qc.invalidateQueries({ queryKey: ['caps', tid, siteId] });
+                  refreshSummary();
+                }}
+              />
+              {!locked && (
+                <Button size="small" icon={<ArrowUploadRegular />} onClick={() => setImportCapsOpen(true)}>
+                  Import from Excel…
+                </Button>
+              )}
+              {!locked && (
+                <Button size="small" disabled={capsSelected.size === 0} onClick={() => setBulkOpen('caps')}>
+                  Bulk edit ({capsSelected.size} selected)
+                </Button>
+              )}
+            </>
           }
           columns={[
             { key: 'display_name', label: 'Display name' },
@@ -637,6 +670,18 @@ export function SiteWorkspace() {
               render: (r) => policyName(r.calling_policy_id),
             },
             { key: 'caller_id', label: 'Caller ID' },
+            {
+              key: 'tenant_user_id',
+              label: 'Tenant',
+              render: (r) =>
+                r.tenant_user_id ? (
+                  <Badge appearance="tint" color="success" size="small">
+                    Linked
+                  </Badge>
+                ) : (
+                  '—'
+                ),
+            },
           ]}
           fields={[
             { key: 'display_name', label: 'Display name', required: true },
