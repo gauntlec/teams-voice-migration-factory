@@ -465,6 +465,19 @@ export class BuildController {
   refreshCallQueue(@TenantCtx() t: TenantContext, @CurrentUser() user: AuthedUser, @Param('id') id: string) {
     return this.svc.refreshVoiceAppFromLive(t, user, 'call_queue', id);
   }
+  /** Refresh all voice apps on this site: every auto attendant and call queue made from a discovered voice app, from the last Discovery sync. */
+  @Post('voice-apps/refresh')
+  @RequirePermission('build:write')
+  refreshSiteVoiceApps(@TenantCtx() t: TenantContext, @CurrentUser() user: AuthedUser, @Body(new ZodBody(buildPopulateSchema)) body: BuildPopulateInput) {
+    return this.svc.refreshSiteVoiceApps(t, user, body.site_id);
+  }
+
+  /** What each auto attendant and call queue of a site needs (its queues, voicemail groups and resource accounts) and whether each is in Teams. */
+  @Get('voice-apps/needs')
+  @RequirePermission('build:read')
+  voiceAppNeeds(@TenantCtx() t: TenantContext, @Query('siteId', new ParseUUIDPipe()) siteId: string) {
+    return this.svc.voiceAppNeeds(t, siteId);
+  }
 
   /* wizard import - Site Data's Call flows tab, "Import to Design & Build" */
 
