@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { isRunActive, NOTHING_CHANGED_REASON, runMessage, runsSignature, runsToShow, runStage, VERIFY_STALE_MS, type DeploymentRunStatus } from './deployment-status';
+import { heldBackItems, isRunActive, NOTHING_CHANGED_REASON, runMessage, runsSignature, runStatusLabel, runsToShow, runStage, verificationOutcome, VERIFY_STALE_MS, type DeploymentRunStatus } from './deployment-status';
+import { NOT_DEPLOYED_CMDLET } from './deployment';
 
 const now = Date.parse('2026-11-06T15:36:00Z');
 const ago = (ms: number) => new Date(now - ms).toISOString();
@@ -32,7 +33,7 @@ describe('a run on the deployment screen', () => {
   it('only calls a live run complete once Teams has confirmed it', () => {
     expect(runMessage(run({ verification: verified }), now)).toMatchObject({ tone: 'success', title: 'Deployment complete', detail: '6 changes applied and confirmed in Teams (1 of 1 checked matches).' });
     const differs = { ...verified, matched: 0, differing: [{ objectType: 'user' as const, objectId: 'a', upn: 'a', differences: ['x'] }] };
-    expect(runMessage(run({ verification: differs }), now)).toMatchObject({ tone: 'warning', title: 'Deployed, but 1 item still differs in Teams' });
+    expect(runMessage(run({ verification: differs }), now)).toMatchObject({ tone: 'warning', title: 'Completed, but 1 differs in Teams', detail: expect.stringContaining('0 of 1 matches in Teams') });
     expect(runMessage(run({ verification: { status: 'skipped', checkedAt: ago(0), reason: 'Why.' } }), now)).toMatchObject({ tone: 'warning', title: 'Deployed, but not confirmed in Teams', detail: '6 changes applied. Why.' });
   });
 
@@ -41,14 +42,70 @@ describe('a run on the deployment screen', () => {
     expect(runMessage(run({ summary: {}, verification: { status: 'skipped', checkedAt: ago(0), reason: NOTHING_CHANGED_REASON } }), now)).toMatchObject({ tone: 'info', title: 'Nothing to deploy' });
   });
 
-  it('says when something was left out, rather than calling it complete', () => {
-    expect(runMessage(run({ summary: { applied: 12, skipped: 1 }, verification: verified }), now)).toMatchObject({ tone: 'warning', title: 'Deployed, but 1 left out' });
-    expect(runMessage(run({ summary: { applied: 0, skipped: 1 } }), now)).toMatchObject({ tone: 'warning', title: 'Nothing deployed: 1 left out' });
+  it('says when something was not deployed, rather than calling it complete', () => {
+    expect(runMessage(run({ summary: { applied: 12, skipped: 1 }, verification: verified }), now)).toMatchObject({
+      tone: 'warning',
+      title: 'Completed, 1 not deployed',
+      detail: '12 changes applied. 1 held back: the run lists what and why. Confirmed in Teams: 1 of 1 matches.',
+    });
+    expect(runMessage(run({ summary: { applied: 0, skipped: 1 } }), now)).toMatchObject({ tone: 'warning', title: 'Nothing deployed: 1 held back' });
   });
 
-  it('reports failures ahead of anything else', () => {
-    expect(runMessage(run({ summary: { applied: 5, failed: 1 }, verification: verified }), now)).toMatchObject({ tone: 'error', title: 'Deployment finished with 1 failed' });
+  it('the site review run: one attendant held back and nothing matched in Teams', () => {
+    const differs = { ...verified, checked: 3, matched: 0, differing: [1, 2, 3].map((i) => ({ objectType: 'auto_attendant' as const, objectId: `a${i}`, upn: `a${i}`, differences: ['x'] })) };
+    const m = runMessage(run({ summary: { applied: 9, skipped: 1 }, verification: differs }), now);
+    expect(m).toMatchObject({ tone: 'warning', title: 'Completed, 1 not deployed' });
+    expect(m.detail).toContain('Differs in Teams: 0 of 3 match.');
+    expect(m.detail).not.toMatch(/verified|confirmed/i);
+  });
+
+  it('reports failures ahead of anything else, and keeps them apart from what was not deployed', () => {
+    expect(runMessage(run({ summary: { applied: 5, failed: 1 }, verification: verified }), now)).toMatchObject({ tone: 'error', title: 'Completed, 1 failed' });
+    expect(runMessage(run({ summary: { applied: 5, failed: 2, skipped: 1 } }), now)).toMatchObject({ tone: 'error', title: 'Completed, 2 failed, 1 not deployed', detail: expect.stringContaining('5 changes applied, 2 failed, 1 not deployed.') });
     expect(runMessage(run({ status: 'failed' }), now)).toMatchObject({ tone: 'error', title: 'The deployment did not finish' });
+  });
+
+  it('says what a What-If would hold back', () => {
+    expect(runMessage(run({ mode: 'dry_run', summary: { whatif: 20, skipped: 2 } }), now)).toMatchObject({ tone: 'warning', title: 'What-If complete, 2 would not be deployed' });
+  });
+});
+
+describe('the re-check verdict', () => {
+  it('only matches when everything checked matches', () => {
+    expect(verificationOutcome(verified)).toBe('matches');
+    expect(verificationOutcome({ ...verified, checked: 3, matched: 0, differing: [{ objectType: 'user', objectId: 'a', upn: 'a', differences: ['x'] }] })).toBe('differs');
+    expect(verificationOutcome({ ...verified, checked: 3, matched: 2 })).toBe('differs');
+    expect(verificationOutcome({ ...verified, checked: 0, matched: 0 })).toBe('not_checked');
+    expect(verificationOutcome({ status: 'skipped', checkedAt: ago(0), reason: 'Why.' })).toBe('not_checked');
+    expect(verificationOutcome({ status: 'failed', checkedAt: ago(0), reason: 'Why.' })).toBe('failed');
+    expect(verificationOutcome({ status: 'pending', startedAt: ago(0) })).toBe('checking');
+  });
+});
+
+describe('the Run history status', () => {
+  it('names failures and what was not deployed', () => {
+    expect(runStatusLabel(run())).toEqual({ label: 'completed', tone: 'success' });
+    expect(runStatusLabel(run({ summary: { applied: 4, skipped: 1 } }))).toEqual({ label: 'completed, 1 not deployed', tone: 'warning' });
+    expect(runStatusLabel(run({ summary: { applied: 4, failed: 2, skipped: 1 } }))).toEqual({ label: 'completed, 2 failed, 1 not deployed', tone: 'danger' });
+    expect(runStatusLabel(run({ summary: { applied: 0 } }))).toEqual({ label: 'nothing to change', tone: 'informative' });
+    expect(runStatusLabel(run({ status: 'failed' }))).toEqual({ label: 'failed', tone: 'danger' });
+    expect(runStatusLabel(run({ status: 'queued', run_at: ago(-60_000) }))).toEqual({ label: 'scheduled', tone: 'informative' });
+  });
+});
+
+describe('what a run held back', () => {
+  it('lists each skipped change with its name and why', () => {
+    const rows = [
+      { cmdlet: 'Set-CsPhoneNumberAssignment', object_type: 'user', result: 'applied', message: null, parameters: {} },
+      { cmdlet: NOT_DEPLOYED_CMDLET, object_type: 'auto_attendant', result: 'skipped', message: "Not deployed, so callers aren't disconnected: Business hours key Tone1 has no transfer target set.", parameters: { upn: 'Main line' } },
+      { cmdlet: 'New-CsOnlineApplicationInstanceAssociation', object_type: 'auto_attendant', result: 'skipped', message: 'Not linked: the auto attendant was not created.', parameters: {} },
+      { cmdlet: NOT_DEPLOYED_CMDLET, object_type: 'user', result: 'skipped', message: null, parameters: { upn: 'alex@contoso.test' } },
+    ];
+    expect(heldBackItems(rows)).toEqual([
+      { objectType: 'auto_attendant', name: 'Main line', reason: "Not deployed, so callers aren't disconnected: Business hours key Tone1 has no transfer target set." },
+      { objectType: 'auto_attendant', name: 'New-CsOnlineApplicationInstanceAssociation', reason: 'Not linked: the auto attendant was not created.' },
+      { objectType: 'user', name: 'alex@contoso.test', reason: 'No reason was recorded.' },
+    ]);
   });
 });
 

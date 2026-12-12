@@ -227,10 +227,49 @@ remember to re-run Discovery.
    becomes a `failed` verdict - it never changes the deployment's own status.
    A worker restart mid-check marks a `pending` verdict failed.
 
-The Deployment site workspace's **Run history** shows it in a Verification
-column: "Verified: 48/50 match - 2 still differ", with the differing rows and
-what differs underneath. Teams can lag; if a difference looks wrong, run
-Validate against tenant later to re-check.
+The stored `verified` status only means the re-check ran. Whether it matched is worked out on the way to the screen
+(`verificationOutcome`, `packages/shared/src/deployment-status.ts`), so runs saved before this wording read the same way:
+
+- **Verified** (green): every account or voice app checked matches the design, as in "Verified: 50 of 50 match".
+- **Differs** (amber): anything checked differs, or fewer matched than were checked, as in "Differs: 48 of 50 match". A run is
+  never called verified when something differs, even "0 of 3".
+- **Not verified**: the check was skipped, failed, or had nothing it could re-read.
+
+The Deployment site workspace's **Run history** shows this in a Verification column, with the differing rows and what differs
+underneath. Teams can lag; if a difference looks wrong, run Validate against tenant later to re-check. An assistant's deployment
+is only marked done when the outcome is Verified.
+
+### How a run's result reads
+
+The banner at the top of the page, the message when a run finishes, and the Run history status all come from
+`runMessage` and `runStatusLabel` (`packages/shared/src/deployment-status.ts`):
+
+- Something left out of the run (a `skipped` change) is counted in the headline: **"Completed, 1 not deployed"**. Failures
+  stay separate and come first: "Completed, 2 failed, 1 not deployed". A run that sent nothing and held something back
+  reads "Nothing deployed: 1 held back". A What-If reads "What-If complete, 1 would not be deployed".
+- The banner and the top of the run's change audit list **what was held back and why**, one line each, from the skipped
+  changes' reasons (`heldBackItems`), with a link to fix them in Design & Build.
+- The message also says how the re-check came out: "Confirmed in Teams: 3 of 3 match." or "Differs in Teams: 0 of 3 match."
+  A run with nothing held back whose re-check differs reads "Completed, but 1 differs in Teams".
+- The Run history status badge is amber "completed, 1 not deployed" (red when anything failed), never a plain "completed".
+
+### Plain-language preview of voice apps
+
+Each call queue and auto attendant on Planned changes shows, before its PowerShell, what callers will meet once it is
+deployed: one line per call flow, built from the design row (`autoAttendantPlainSummary` and `callQueuePlainSummary`,
+`packages/shared/src/voice-app-plain.ts`; the preview row's `plain` field). The script is behind **Show PowerShell**.
+
+- Auto attendants: "Every call: hang up", "Every call: forward to +44 20 7946 0001", or with hours,
+  "Hours: Mon–Fri 09:00–17:00", "Business hours: menu — 1: transfer to call queue Sales, 0: transfer to the operator (…)",
+  "After hours: play the greeting, then voicemail to group Reception". Holidays get a line each. A transfer with no target, an
+  announcement with no text, or a menu with nothing in it is described as the hang-up Teams is actually sent.
+- Call queues: "Rings 3 agents and 1 group, longest idle first", then a line for each exception that is set: "Too many waiting
+  (2): voicemail to group …", "Waits longer than 120 seconds: forward to …", "No agents signed in: hang up". Group names come from
+  Discovery's group list; a group not found there is "a Microsoft 365 group".
+- **Hang-up check:** when an auto attendant would hang up on every call in business hours (or at every hour, when it has no
+  after-hours flow), the preview row sets `hangsUpOnEveryCall` and the line is shown in red. Deploy then asks to confirm,
+  naming the attendants: in its own dialog for a selection, and inside the "Deploy the whole site?" and Schedule dialogs.
+  Hanging up after hours is a normal design and isn't asked about. An attendant held back by the run isn't asked about either.
 
 Call queues and auto attendants a run changed are re-checked the same way: read back by exact name (`Get-CsCallQueue` / `Get-CsAutoAttendant -NameFilter`), with an auto attendant's schedules (`Get-CsOnlineSchedule -Id`), then re-planned against what Teams now has. Anything still planned is listed as a difference. Up to 100 are re-read per run. Shared Calling policies aren't re-checked: re-run Discovery to see them.
 

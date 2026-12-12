@@ -1,6 +1,6 @@
 import { Button, Link, ProgressBar, Spinner, Text, makeStyles, shorthands, tokens } from '@fluentui/react-components';
 import { CheckmarkCircleRegular, DismissRegular, ErrorCircleRegular, InfoRegular, WarningRegular } from '@fluentui/react-icons';
-import { isRunActive, runMessage, runsToShow, type DeploymentRunStatus, type RunMessage } from '@tvmf/shared';
+import { isRunActive, runMessage, runsToShow, type DeploymentRunStatus, type HeldBackItem, type RunMessage } from '@tvmf/shared';
 
 const useStyles = makeStyles({
   stack: { display: 'flex', flexDirection: 'column', ...shorthands.gap('8px') },
@@ -14,7 +14,26 @@ const useStyles = makeStyles({
   info: { backgroundColor: tokens.colorNeutralBackground3, ...shorthands.borderColor(tokens.colorNeutralStroke1) },
   warning: { backgroundColor: tokens.colorPaletteYellowBackground1, ...shorthands.borderColor(tokens.colorPaletteYellowBorder1) },
   error: { backgroundColor: tokens.colorPaletteRedBackground1, ...shorthands.borderColor(tokens.colorPaletteRedBorder1) },
+  heldList: { margin: '4px 0 0', paddingLeft: '18px', fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200 },
 });
+
+const HELD_BACK_SHOWN = 5;
+
+/** What a run held back and why, one line each: on the run's banner and at the top of its change audit. */
+export function HeldBackList({ items, typeLabel = (t) => t, all = false }: { items: HeldBackItem[]; typeLabel?: (objectType: string) => string; all?: boolean }) {
+  const cs = useStyles();
+  const shown = all ? items : items.slice(0, HELD_BACK_SHOWN);
+  return (
+    <ul className={cs.heldList}>
+      {shown.map((h, i) => (
+        <li key={`${h.objectType}:${h.name}:${i}`}>
+          <b>{h.name}</b> ({typeLabel(h.objectType)}): {h.reason}
+        </li>
+      ))}
+      {shown.length < items.length && <li>and {items.length - shown.length} more: see View changes</li>}
+    </ul>
+  );
+}
 
 const ICON: Record<Exclude<RunMessage['tone'], 'progress'>, JSX.Element> = {
   success: <CheckmarkCircleRegular color={tokens.colorPaletteGreenForeground1} />,
@@ -27,7 +46,22 @@ const ICON: Record<Exclude<RunMessage['tone'], 'progress'>, JSX.Element> = {
  * The top of a site's deployment page, on every tab: what is running right now and how the last run ended. Before this, a click on
  * Deploy or What-If showed nothing unless Run history happened to be open.
  */
-export function DeploymentRunBanners({ runs, dismissed, onDismiss, onOpen }: { runs: DeploymentRunStatus[]; dismissed: ReadonlySet<string>; onDismiss: (id: string) => void; onOpen: (id: string) => void }) {
+export function DeploymentRunBanners({
+  runs,
+  dismissed,
+  onDismiss,
+  onOpen,
+  heldBack,
+  typeLabel,
+}: {
+  runs: DeploymentRunStatus[];
+  dismissed: ReadonlySet<string>;
+  onDismiss: (id: string) => void;
+  onOpen: (id: string) => void;
+  /** run id -> what it held back and why, for a finished run that left something out */
+  heldBack?: ReadonlyMap<string, HeldBackItem[]>;
+  typeLabel?: (objectType: string) => string;
+}) {
   const cs = useStyles();
   const shown = runsToShow(runs, dismissed);
   if (shown.length === 0) return null;
@@ -43,6 +77,7 @@ export function DeploymentRunBanners({ runs, dismissed, onDismiss, onOpen }: { r
               <div className={cs.text}>
                 <Text weight="semibold">{m.title}</Text>
                 <Text size={200}>{m.detail}</Text>
+                {!active && (heldBack?.get(r.id)?.length ?? 0) > 0 && <HeldBackList items={heldBack!.get(r.id)!} typeLabel={typeLabel} />}
               </div>
               <div className={cs.actions}>
                 <Link onClick={() => onOpen(r.id)}>View changes</Link>

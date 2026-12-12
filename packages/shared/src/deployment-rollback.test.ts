@@ -200,7 +200,13 @@ describe('identityBeforeState + verification', () => {
 
   it('headline', () => {
     const base = { status: 'verified' as const, checkedAt: '', discoveryRunId: 'r', notChecked: 0, unverifiableSettings: 0 };
-    expect(verificationHeadline({ ...base, checked: 50, matched: 48, differing: [{}, {}] as never })).toBe('Verified: 48/50 match - 2 still differ');
-    expect(verificationHeadline({ ...base, checked: 3, matched: 3, differing: [] })).toBe('Verified: 3/3 match');
+    expect(verificationHeadline({ ...base, checked: 50, matched: 48, differing: [{}, {}] as never })).toBe('Differs: 48 of 50 match');
+    expect(verificationHeadline({ ...base, checked: 3, matched: 3, differing: [] })).toBe('Verified: 3 of 3 match');
+    expect(verificationHeadline({ ...base, checked: 1, matched: 1, differing: [] })).toBe('Verified: 1 of 1 matches');
+    // the site review's run: nothing matched, so it must never say verified
+    expect(verificationHeadline({ ...base, checked: 3, matched: 0, differing: [{}, {}, {}] as never })).toBe('Differs: 0 of 3 match');
+    // fewer matched than checked counts as differing even with no rows listed
+    expect(verificationHeadline({ ...base, checked: 3, matched: 2, differing: [] })).toBe('Differs: 2 of 3 match');
+    expect(verificationHeadline({ ...base, checked: 0, matched: 0, differing: [] })).toBe('Not verified: nothing could be re-read from Teams');
   });
 });

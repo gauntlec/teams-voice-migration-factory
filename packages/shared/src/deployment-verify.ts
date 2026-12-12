@@ -1,6 +1,6 @@
 import { POLICY_KINDS, POLICY_KIND_TO_TENANT_TYPE } from './domain';
 import type { CmdletInvocation, LiveIdentityState } from './deployment';
-import { NOTHING_CHANGED_REASON } from './deployment-status';
+import { NOTHING_CHANGED_REASON, verificationMatchText, verificationOutcome } from './deployment-status';
 
 /* ========================================================================
  * After a live deployment: what was there before each change (for the
@@ -100,6 +100,10 @@ export interface DeploymentVerificationRow {
 /** Stored on deployments.verification once an execute run's re-check finishes (or couldn't run). */
 export type DeploymentVerification =
   | {
+      /**
+       * The re-check ran. It does not mean everything matched: `differing` says what didn't, and verificationOutcome turns that
+       * into "matches" or "differs" for the screen. Kept as it is so runs saved before that wording still read correctly.
+       */
       status: 'verified';
       checkedAt: string;
       /** the targeted Discovery run (kind 'targeted') that read the live state */
@@ -171,11 +175,15 @@ export function verificationRowDifferences(calls: CmdletInvocation[], live: Live
   return calls.filter((c) => !UNVERIFIABLE_CMDLETS.has(c.cmdlet) && !isLocationOnlyCall(c)).map((c) => describeRemainingCall(c, live));
 }
 
-/** "Verified: 48/50 match - 2 still differ" - the one-line summary the Run history shows. */
+/**
+ * The one-line verdict the Run history shows: "Verified: 50 of 50 match" only when everything checked matches the design, otherwise
+ * "Differs: 48 of 50 match". A finished check is stored as status 'verified' either way (see verificationOutcome).
+ */
 export function verificationHeadline(v: DeploymentVerification): string {
   if (v.status === 'pending') return 'Checking the live tenant…';
   if (v.status === 'skipped' && v.reason === NOTHING_CHANGED_REASON) return 'Nothing changed, so nothing to check';
   if (v.status !== 'verified') return v.status === 'skipped' ? `Not verified: ${v.reason}` : `Verification failed: ${v.reason}`;
-  const differ = v.differing.length;
-  return `Verified: ${v.matched}/${v.checked} match${differ ? ` - ${differ} still differ` : ''}`;
+  const outcome = verificationOutcome(v);
+  if (outcome === 'not_checked') return 'Not verified: nothing could be re-read from Teams';
+  return `${outcome === 'differs' ? 'Differs' : 'Verified'}: ${verificationMatchText(v)}`;
 }

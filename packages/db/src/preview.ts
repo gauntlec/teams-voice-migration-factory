@@ -15,6 +15,10 @@ import {
   renderCommand,
   resourceAccountRowWarnings,
   sharedCallingPolicyRowWarnings,
+  autoAttendantHangsUpOnEveryCall,
+  autoAttendantPlainSummary,
+  callQueuePlainSummary,
+  voiceAppPlainGroupIds,
   type AutoAttendantCallableEntity,
   type AutoAttendantCallFlow,
   type AutoAttendantHolidayCallFlow,
@@ -118,6 +122,13 @@ export async function knownCallQueueGroupIds(s: Scoped, ids: string[]): Promise<
   if (!any) return undefined;
   const found = await s.selectFrom('tenant_groups').select('object_id').where('object_id', 'in', wanted).execute();
   return new Set(found.map((g) => g.object_id.toLowerCase()));
+}
+
+/** Microsoft 365 group object id (lower case) -> display name, from Discovery's group list, for the preview's plain lines. */
+async function groupDisplayNames(s: Scoped, ids: string[]): Promise<Map<string, string>> {
+  if (!ids.length) return new Map();
+  const rows = await s.selectFrom('tenant_groups').select(['object_id', 'display_name']).where('object_id', 'in', ids).execute();
+  return new Map(rows.map((g) => [g.object_id.toLowerCase(), g.display_name]));
 }
 
 /**
@@ -340,6 +351,13 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
       if (oid) raObjectIds.set(ra.id, oid);
     }
     const knownGroupIds = await knownCallQueueGroupIds(s, rows.flatMap((r) => (r.distribution_lists as string[] | null) ?? []));
+    const cqGroups = await groupDisplayNames(
+      s,
+      voiceAppPlainGroupIds(
+        [],
+        rows.map((r) => ({ overflow: r.overflow as CallQueueActionSettings | null, timeout: r.timeout as CallQueueActionSettings | null, no_agent_action: r.no_agent_action as CallQueueActionSettings | null })),
+      ),
+    );
 
     for (const row of rows) {
       const agents = (row.agents as string[] | null) ?? [];
@@ -380,6 +398,7 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
         calls,
         renderedCommands: calls.map(renderCommand),
         warnings,
+        plain: callQueuePlainSummary(planRow, { groups: cqGroups }),
       });
     }
   }
@@ -434,6 +453,7 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
     const userLiveIdentity = await resolveLiveIdentityState(s, collectAutoAttendantUserUpns(planRows));
     const userObjectIds = new Map<string, string>();
     for (const [upn, v] of userLiveIdentity) if (v.objectId) userObjectIds.set(upn, v.objectId);
+    const aaGroups = await groupDisplayNames(s, voiceAppPlainGroupIds(planRows, []));
 
     for (const planRow of planRows) {
       const live: AutoAttendantLiveState | undefined = liveAutoAttendants.get(planRow.id);
@@ -456,6 +476,8 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
         calls,
         renderedCommands: calls.map(renderCommand),
         warnings,
+        plain: autoAttendantPlainSummary(planRow, { voiceApps: targetNames, groups: aaGroups }),
+        hangsUpOnEveryCall: autoAttendantHangsUpOnEveryCall(planRow),
       });
     }
   }

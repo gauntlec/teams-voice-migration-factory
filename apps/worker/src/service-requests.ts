@@ -10,12 +10,13 @@ import {
   srEffectiveTargets,
   srReference,
   srSla,
+  verificationOutcome,
+  type DeploymentVerification,
   type ServiceRequestActivityContext,
   type ServiceRequestMessageContext,
   type SrSettings,
   type ServiceRequestStatusChangedContext,
 } from '@tvmf/shared';
-import type { DeploymentVerification } from '@tvmf/shared';
 import type { MailEnqueuer } from './mail/enqueue';
 import { emailRequestTeam, emitRequestEvent } from './sr-agents';
 
@@ -214,7 +215,7 @@ export async function finishAgentDeployment(
   if (prop?.state !== 'done') return 'skipped';
   const v = args.verification;
   const agent = await platformDb(db).selectFrom('agents').select('name').where('id', '=', args.agentId).executeTakeFirst();
-  if (v && v.status === 'verified' && v.differing.length === 0 && v.checked > 0) {
+  if (v && verificationOutcome(v) === 'matches') {
     const approver = await platformDb(db).selectFrom('users').select('display_name').where('id', '=', args.operatorUserId).executeTakeFirst();
     const note = `Deployed to Microsoft Teams by ${agentLabel(agent?.name ?? 'an assistant')}${approver ? `, as approved by ${approver.display_name}` : ''}. The live tenant was re-read and matches the design.`;
     await markRequestDeployed(db, enqueueMail, sr, { tenantId: args.tenantId, schema: args.schema, operatorUserId: args.operatorUserId, note, author: { id: args.agentId, type: 'agent' } });

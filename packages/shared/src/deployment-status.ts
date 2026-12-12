@@ -1,3 +1,4 @@
+import { NOT_DEPLOYED_CMDLET } from './deployment';
 import type { DeploymentVerification } from './deployment-verify';
 
 /**
@@ -44,6 +45,44 @@ export interface RunMessage {
   detail: string;
 }
 
+/**
+ * How a live run's re-check in Teams came out. A finished re-check is stored with status 'verified' whatever it found (that status
+ * means "the check ran"), so the verdict is worked out here: 'matches' only when every account or voice app checked matches the
+ * design, 'differs' when any of them doesn't. Old runs read the same way, as nothing stored has changed.
+ */
+export type VerificationOutcome = 'checking' | 'matches' | 'differs' | 'not_checked' | 'failed';
+
+export function verificationOutcome(v: DeploymentVerification): VerificationOutcome {
+  if (v.status === 'pending') return 'checking';
+  if (v.status !== 'verified') return v.status === 'failed' ? 'failed' : 'not_checked';
+  if (!(v.checked > 0)) return 'not_checked';
+  return v.differing.length > 0 || v.matched < v.checked ? 'differs' : 'matches';
+}
+
+/** "2 of 3 match" / "1 of 1 matches". */
+export function verificationMatchText(v: { matched: number; checked: number }): string {
+  return `${v.matched} of ${v.checked} ${v.checked === 1 ? 'matches' : 'match'}`;
+}
+
+/** How many checked items differ: the rows listed, or the gap between checked and matched if that is bigger. */
+const differCount = (v: { matched: number; checked: number; differing: unknown[] }) => Math.max(v.differing.length, v.checked - v.matched);
+
+/** One sentence on the re-check, added to a headline's detail. Empty when there is nothing to say yet. */
+function verificationSentence(v: DeploymentVerification | null | undefined): string {
+  if (!v) return '';
+  const outcome = verificationOutcome(v);
+  if (outcome === 'checking') return 'Checking Teams now.';
+  if (outcome === 'matches' && v.status === 'verified') return `Confirmed in Teams: ${verificationMatchText(v)}.`;
+  if (outcome === 'differs' && v.status === 'verified') return `Differs in Teams: ${verificationMatchText(v)}.`;
+  if (v.status === 'skipped' || v.status === 'failed') return v.reason === NOTHING_CHANGED_REASON ? '' : `Not confirmed in Teams: ${v.reason}`;
+  return 'Not confirmed in Teams.';
+}
+
+const withSentence = (detail: string, v: DeploymentVerification | null | undefined) => {
+  const extra = verificationSentence(v);
+  return extra ? `${detail} ${extra}` : detail;
+};
+
 export function runMessage(r: DeploymentRunStatus, now = Date.now()): RunMessage {
   const live = r.mode === 'execute';
   const applied = r.summary?.applied ?? 0;
@@ -61,26 +100,74 @@ export function runMessage(r: DeploymentRunStatus, now = Date.now()): RunMessage
     return {
       tone: 'progress',
       title: 'Sent to Teams. Checking they took effect…',
-      detail: `${changes(applied)} sent${failed ? `, ${failed} failed` : ''}. Voxshift waits about a minute, then reads them back from Teams. Don't deploy these again: they show as "checking Teams" until this finishes.`,
+      detail: `${changes(applied)} sent${failed ? `, ${failed} failed` : ''}${skipped ? `, ${skipped} not deployed` : ''}. Voxshift waits about a minute, then reads them back from Teams. Don't deploy these again: they show as "checking Teams" until this finishes.`,
     };
   }
   if (r.status === 'failed') return { tone: 'error', title: live ? 'The deployment did not finish' : 'The What-If did not finish', detail: 'See Run history for what was done before it stopped.' };
+  const notDeployed = skipped ? `, ${skipped} not deployed` : '';
   if (!live) {
-    if (failed) return { tone: 'error', title: `What-If found ${failed} problem${failed === 1 ? '' : 's'}`, detail: 'Nothing was sent to Teams. See the run for what failed.' };
+    if (failed) return { tone: 'error', title: `What-If found ${failed} problem${failed === 1 ? '' : 's'}`, detail: `Nothing was sent to Teams. See the run for what failed${skipped ? ` and the ${skipped} that would not be deployed` : ''}.` };
+    if (skipped) return { tone: 'warning', title: `What-If complete, ${skipped} would not be deployed`, detail: `${changes(whatif)} worked out. Nothing was sent to Teams. The run lists what would be held back and why.` };
     return { tone: 'info', title: 'What-If complete', detail: whatif ? `${changes(whatif)} worked out. Nothing was sent to Teams.` : 'Nothing to change. Nothing was sent to Teams.' };
   }
-  if (failed) return { tone: 'error', title: `Deployment finished with ${failed} failed`, detail: `${changes(applied)} applied, ${failed} failed. See the run for what failed and why.` };
-  if (applied && skipped) return { tone: 'warning', title: `Deployed, but ${skipped} left out`, detail: `${changes(applied)} applied. ${skipped} left out: see the run for why.` };
-  if (!applied && skipped) return { tone: 'warning', title: `Nothing deployed: ${skipped} left out`, detail: 'See the run for why.' };
-  if (!applied) return { tone: 'info', title: 'Nothing to deploy', detail: 'What you selected already matches Teams, so nothing was sent.' };
   const v = r.verification;
-  if (v?.status === 'verified') {
-    const differ = v.differing.length;
-    if (differ) return { tone: 'warning', title: `Deployed, but ${differ} ${differ === 1 ? 'item still differs' : 'items still differ'} in Teams`, detail: `${changes(applied)} applied. See Run history for what differs. Teams can take a few minutes to show a change.` };
+  if (failed) {
+    return {
+      tone: 'error',
+      title: `Completed, ${failed} failed${notDeployed}`,
+      detail: withSentence(`${changes(applied)} applied, ${failed} failed${notDeployed}. See the run for what failed and why.`, v),
+    };
+  }
+  if (applied && skipped) return { tone: 'warning', title: `Completed, ${skipped} not deployed`, detail: withSentence(`${changes(applied)} applied. ${skipped} held back: the run lists what and why.`, v) };
+  if (!applied && skipped) return { tone: 'warning', title: `Nothing deployed: ${skipped} held back`, detail: 'Nothing was sent to Teams. The run lists what was held back and why.' };
+  if (!applied) return { tone: 'info', title: 'Nothing to deploy', detail: 'What you selected already matches Teams, so nothing was sent.' };
+  const outcome = v ? verificationOutcome(v) : null;
+  if (v?.status === 'verified' && outcome === 'differs') {
+    const differ = differCount(v);
+    return {
+      tone: 'warning',
+      title: `Completed, but ${differ} ${differ === 1 ? 'differs' : 'differ'} in Teams`,
+      detail: `${changes(applied)} applied. ${verificationMatchText(v)} in Teams: see Run history for what differs. Teams can take a few minutes to show a change.`,
+    };
+  }
+  if (v?.status === 'verified' && outcome === 'matches') {
     return { tone: 'success', title: 'Deployment complete', detail: `${changes(applied)} applied and confirmed in Teams (${v.matched} of ${v.checked} checked ${v.checked === 1 ? 'matches' : 'match'}).` };
   }
   if (v?.status === 'skipped' || v?.status === 'failed') return { tone: 'warning', title: 'Deployed, but not confirmed in Teams', detail: `${changes(applied)} applied. ${v.reason}` };
   return { tone: 'warning', title: 'Deployed, but not confirmed in Teams', detail: `${changes(applied)} applied. Run Validate against tenant on this site to check them.` };
+}
+
+/** The Run history's status badge: failures and anything not deployed are named, so a run with either never reads as a clean "completed". */
+export function runStatusLabel(r: Pick<DeploymentRunStatus, 'mode' | 'status' | 'summary' | 'run_at'>): { label: string; tone: 'success' | 'danger' | 'warning' | 'informative' } {
+  const failed = r.summary?.failed ?? 0;
+  const skipped = r.summary?.skipped ?? 0;
+  if (r.status === 'failed') return { label: 'failed', tone: 'danger' };
+  if (r.status === 'completed') {
+    const parts = [failed ? `${failed} failed` : '', skipped ? `${skipped} not deployed` : ''].filter(Boolean);
+    if (parts.length) return { label: `completed, ${parts.join(', ')}`, tone: failed ? 'danger' : 'warning' };
+    if (r.mode === 'execute' && (r.summary?.applied ?? 0) === 0) return { label: 'nothing to change', tone: 'informative' };
+    return { label: 'completed', tone: 'success' };
+  }
+  if (r.status === 'queued' && r.run_at) return { label: 'scheduled', tone: 'informative' };
+  return { label: r.status, tone: 'informative' };
+}
+
+/** One thing a run held back (a 'skipped' change), with why: listed at the top of the run's result. */
+export interface HeldBackItem {
+  objectType: string;
+  /** the user, phone, queue or attendant's name; for a step that was skipped on its own, the command */
+  name: string;
+  reason: string;
+}
+
+export function heldBackItems(rows: readonly { cmdlet: string; object_type: string; result: string; message: string | null; parameters?: unknown }[]): HeldBackItem[] {
+  return rows
+    .filter((c) => c.result === 'skipped')
+    .map((c) => {
+      const p = (c.parameters ?? {}) as Record<string, unknown>;
+      const name = c.cmdlet === NOT_DEPLOYED_CMDLET ? String(p.upn ?? '') : '';
+      return { objectType: c.object_type, name: name || c.cmdlet, reason: c.message?.trim() || 'No reason was recorded.' };
+    });
 }
 
 /** The runs to show at the top of the screen: everything under way (oldest first), then the latest to finish, until it is dismissed or old. */
