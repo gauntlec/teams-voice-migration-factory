@@ -52,9 +52,9 @@ beforeAll(async () => {
   await c.s
     .insertInto('build_call_queues')
     .values([
-      // a queue with no language is a validation issue (callQueueLanguageIssue), which would hold the stage back
-      { site_id: lon, name: 'Reception', language_id: 'en-GB', updated_at: at(1) },
-      { site_id: nyc, name: 'Reception', language_id: 'en-GB', updated_at: at(5) },
+      // a queue with no language or no agents is a validation issue (voice-app-issues.ts), which would hold the stage back
+      { site_id: lon, name: 'Reception', language_id: 'en-GB', agents: JSON.stringify(['c@contoso.test']), updated_at: at(1) },
+      { site_id: nyc, name: 'Reception', language_id: 'en-GB', agents: JSON.stringify(['c@contoso.test']), updated_at: at(5) },
     ] as never)
     .execute();
   const run = (siteId: string, mode: 'dry_run' | 'execute', status: string, day: number, failed = 0) => ({

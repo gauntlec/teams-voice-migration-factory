@@ -32,6 +32,16 @@ export type ValidationIssueCode =
   | 'call_queue_language_missing'
   /** a call queue's agent group that isn't in the customer's Discovery group list (callQueueGroupIssue) */
   | 'call_queue_group_unknown'
+  /** an auto attendant whose business hours only hang up, so every caller is cut off (voice-app-issues.ts) */
+  | 'auto_attendant_hangs_up'
+  /** an auto attendant with business hours but nowhere to send calls after hours (voice-app-issues.ts) */
+  | 'auto_attendant_after_hours_missing'
+  /** a call queue with no agents and no agent group, so nobody can answer it (voice-app-issues.ts) */
+  | 'call_queue_no_agents'
+  /** a call queue with no agents and no agent group whose overflow, time-out or no-agent setting hangs up (voice-app-issues.ts) */
+  | 'call_queue_hangs_up'
+  /** an outside number on an auto attendant or call queue written without '+' and the country code (voice-app-issues.ts) */
+  | 'outside_number_format'
   /** E911 (docs/E911-LOCATIONS.md, C1b): a value Site Data collected that won't deploy as typed, or looks wrong (e911-process.ts) */
   | 'e911_value'
   /** E911: a civic address that isn't ready for Teams (not split, missing fields, a choice to make, not validated) */

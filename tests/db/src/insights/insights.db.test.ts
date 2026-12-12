@@ -127,7 +127,7 @@ describe('metrics', () => {
   it('folds the delivery stages for a project manager, and gives a site contact their own sites only', async () => {
     // NYC01 designed for a moment: an engineer sees "Designed", a project manager "Design & deployment".
     await c.s.updateTable('discovery_sites').set({ review_status: 'submitted' }).where('id', '=', nyc).execute();
-    const q = await c.s.insertInto('build_call_queues').values({ site_id: nyc, name: 'Reception', language_id: 'en-GB' } as never).returning('id').executeTakeFirstOrThrow();
+    const q = await c.s.insertInto('build_call_queues').values({ site_id: nyc, name: 'Reception', language_id: 'en-GB', agents: JSON.stringify(['agent@contoso.test']) } as never).returning('id').executeTakeFirstOrThrow();
     try {
       expect((await insights.metrics(c.t, 'ENGINEER', {}, now)).migration.sitesByStage).toEqual({ handover: 1, dry_run: 1 });
       const pm = await insights.metrics(c.t, 'PROJECT_MANAGER', {}, now);

@@ -76,11 +76,9 @@ import {
   srDesignLocksRows,
   srReference,
   hasValidationIssue,
-  autoAttendantVoicemailGaps,
-  callQueueVoicemailGaps,
-  voicemailGroupIssue,
-  callQueueGroupIssue,
-  callQueueLanguageIssue,
+  autoAttendantIssues,
+  callQueueIssues,
+  type ValidationIssue,
   lineUriToNumber,
   upnSchema,
   validationIssues,
@@ -210,8 +208,8 @@ export class BuildService {
         .orderBy(sql`scope->>'siteId'`)
         .orderBy('created_at', 'desc')
         .execute(),
-      s.selectFrom('build_auto_attendants').select(['site_id', 'operator', 'default_call_flow', 'after_hours_call_flow', 'holiday_call_flows']).where('site_id', 'in', siteIds).execute(),
-      s.selectFrom('build_call_queues').select(['site_id', 'overflow', 'timeout', 'no_agent_action', 'language_id', 'distribution_lists']).where('site_id', 'in', siteIds).execute(),
+      s.selectFrom('build_auto_attendants').select(['site_id', 'operator', 'default_call_flow', 'after_hours_call_flow', 'holiday_call_flows', 'schedule']).where('site_id', 'in', siteIds).execute(),
+      s.selectFrom('build_call_queues').select(['site_id', 'agents', 'overflow', 'timeout', 'no_agent_action', 'language_id', 'distribution_lists']).where('site_id', 'in', siteIds).execute(),
     ]);
     const knownGroups = await knownCallQueueGroupIds(s, cqs.flatMap((r) => (Array.isArray(r.distribution_lists) ? (r.distribution_lists as string[]) : [])));
 
@@ -222,9 +220,10 @@ export class BuildService {
       const v = validated.get(row.id);
       if (v && hasIssue(v)) addIssue(row.site_id);
     }
-    // An auto attendant or call queue with a shared voicemail and no group chosen (or a queue with no language) counts as one row with an issue, like siteIssues lists.
-    for (const r of aas) if (r.site_id && autoAttendantVoicemailGaps(r as unknown as BuildAutoAttendantRow).length) addIssue(r.site_id);
-    for (const r of cqs) if (r.site_id && (callQueueVoicemailGaps(r as unknown as BuildCallQueueRow).length || callQueueLanguageIssue(r) || callQueueGroupIssue(r, knownGroups))) addIssue(r.site_id);
+    // An auto attendant or call queue with any issue counts as one row with an issue: the same list siteIssues shows (voice-app-issues.ts).
+    const needsAttention = (issues: ValidationIssue[]) => issues.some((i) => i.severity !== 'info');
+    for (const r of aas) if (r.site_id && needsAttention(autoAttendantIssues(r as unknown as BuildAutoAttendantRow))) addIssue(r.site_id);
+    for (const r of cqs) if (r.site_id && needsAttention(callQueueIssues(r as unknown as BuildCallQueueRow, knownGroups))) addIssue(r.site_id);
     const lastDeploymentBySite = new Map<string, (typeof deployments)[number]>();
     for (const d of deployments) {
       if (d.site_id && !lastDeploymentBySite.has(d.site_id)) lastDeploymentBySite.set(d.site_id, d);
@@ -3111,7 +3110,7 @@ export class BuildService {
   /* ============================== validate ============================== */
 
   /**
-   * Every validation issue on a site's users, common area phones and resource accounts, plus auto attendants and call queues that send calls to shared voicemail with no Microsoft 365 group chosen, flattened to one
+   * Every validation issue on a site's users, common area phones and resource accounts, plus the problems in its auto attendants' and call queues' design (voice-app-issues.ts), flattened to one
    * list for the Validation issues tab. Computed fresh from the synced tenant data (nothing is stored),
    * so it always matches the per-row badges.
    */
@@ -3122,8 +3121,8 @@ export class BuildService {
       s.selectFrom('build_users').select(['id', 'site_id', 'upn', 'e164', 'number_type', 'policies', 'policy_ids', 'discovery_user_id', 'number_decision']).where('site_id', '=', siteId).where('hidden', '=', false).execute(),
       s.selectFrom('build_caps').select(['id', 'site_id', 'upn', 'e164', 'number_type', 'policies', 'policy_ids', 'discovery_cap_id', 'number_decision', 'display_name']).where('site_id', '=', siteId).where('hidden', '=', false).execute(),
       s.selectFrom('build_resource_accounts').select(['id', 'upn', 'display_name', 'phone_number', 'number_type', 'voice_routing_policy', 'voice_routing_policy_id', 'application_id']).where('site_id', '=', siteId).execute(),
-      s.selectFrom('build_auto_attendants').select(['id', 'name', 'operator', 'default_call_flow', 'after_hours_call_flow', 'holiday_call_flows']).where('site_id', '=', siteId).execute(),
-      s.selectFrom('build_call_queues').select(['id', 'name', 'overflow', 'timeout', 'no_agent_action', 'language_id', 'distribution_lists']).where('site_id', '=', siteId).execute(),
+      s.selectFrom('build_auto_attendants').select(['id', 'name', 'operator', 'default_call_flow', 'after_hours_call_flow', 'holiday_call_flows', 'schedule']).where('site_id', '=', siteId).execute(),
+      s.selectFrom('build_call_queues').select(['id', 'name', 'agents', 'overflow', 'timeout', 'no_agent_action', 'language_id', 'distribution_lists']).where('site_id', '=', siteId).execute(),
     ]);
     const knownGroups = await knownCallQueueGroupIds(s, cqs.flatMap((r) => (Array.isArray(r.distribution_lists) ? (r.distribution_lists as string[]) : [])));
     const raRows = ras.map((r) => ({
@@ -3154,17 +3153,10 @@ export class BuildService {
         out.push({ sheet: 'resource-accounts', rowId: r.id, upn: r.upn, displayName: r.display_name, issue });
       }
     }
-    // Shared voicemail with no Microsoft 365 group chosen: one line per destination (voicemail-groups.ts).
-    for (const r of aas) for (const gap of autoAttendantVoicemailGaps(r as unknown as BuildAutoAttendantRow)) out.push({ sheet: 'auto-attendants', rowId: r.id, upn: '', displayName: r.name, issue: voicemailGroupIssue(gap, 'auto-attendant') });
-    for (const r of cqs) for (const gap of callQueueVoicemailGaps(r as unknown as BuildCallQueueRow)) out.push({ sheet: 'call-queues', rowId: r.id, upn: '', displayName: r.name, issue: voicemailGroupIssue(gap, 'call-queue') });
-    // A call queue with no language is made in Teams without one (validation-issues.ts).
-    for (const r of cqs) {
-      const issue = callQueueLanguageIssue(r);
-      if (issue) out.push({ sheet: 'call-queues', rowId: r.id, upn: '', displayName: r.name, issue });
-      // An agent group the customer's Discovery group list doesn't have (validation-issues.ts).
-      const group = callQueueGroupIssue(r, knownGroups);
-      if (group) out.push({ sheet: 'call-queues', rowId: r.id, upn: '', displayName: r.name, issue: group });
-    }
+    // Auto attendants and call queues, from their design: hanging up every call, no agents, no after-hours destination, shared voicemail
+    // with no group, no language, an unknown agent group, an outside number without '+'. The same list the site list counts (voice-app-issues.ts).
+    for (const r of aas) for (const issue of autoAttendantIssues(r as unknown as BuildAutoAttendantRow)) out.push({ sheet: 'auto-attendants', rowId: r.id, upn: '', displayName: r.name, issue });
+    for (const r of cqs) for (const issue of callQueueIssues(r as unknown as BuildCallQueueRow, knownGroups)) out.push({ sheet: 'call-queues', rowId: r.id, upn: '', displayName: r.name, issue });
     // E911 (docs/E911-LOCATIONS.md, C1b): addresses not ready for Teams, and collected values that won't deploy. None while E911 is off.
     out.push(...(await e911SiteIssues(s, siteId, t.name)));
     const rank = { blocking: 0, warning: 1, info: 2 } as const;
