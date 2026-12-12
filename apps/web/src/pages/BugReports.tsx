@@ -35,6 +35,7 @@ import { Dialog } from '../components/AppDialog';
 import {
   AddRegular,
   AttachRegular,
+  ChatRegular,
   CheckmarkRegular,
   CopyRegular,
   DeleteRegular,
@@ -59,7 +60,7 @@ import {
 import { api, apiDownload, ApiError, apiUpload } from '../api';
 import { useAuth } from '../auth';
 import { Page } from '../components/Page';
-import { CardReplies, ReplyCount, copyText, copyTextLater, fetchReplies } from '../components/CardReplies';
+import { CardReplies, ReplyCount, copyText, copyTextLater, fetchReplies, focusReplyBox } from '../components/CardReplies';
 
 const useLocalStyles = makeStyles({
   flexGap2: { display: "flex", ...shorthands.gap('2px') },
@@ -389,6 +390,14 @@ function BugForm({
           <DialogTitle>{mode === 'create' ? 'New bug report' : 'Edit bug report'}</DialogTitle>
           <DialogContent>
             <div className={s.form}>
+              {mode === 'edit' && (
+                <MessageBar intent="info">
+                  <MessageBarBody>
+                    Edit is for correcting the report itself. To answer a question, confirm something or add information, close this and use{' '}
+                    <strong>Reply</strong> on the card, so it is kept as a dated reply that everyone sees.
+                  </MessageBarBody>
+                </MessageBar>
+              )}
               <Field
                 label="Title"
                 required
@@ -611,9 +620,12 @@ function DetailDialog({
   onClose,
   meId,
   canManage,
+  focusReply = false,
 }: {
   b: BugReport;
   meId: string | undefined;
+  /** Opened with the card's Reply button: start in the reply box. */
+  focusReply?: boolean;
   /** an administrator of the board: may delete any reply */
   canManage: boolean;
   /** an administrator, or the reporter while the bug is New */
@@ -662,10 +674,13 @@ function DetailDialog({
               <DetailRow label="Actual behaviour" value={b.actual_behavior} />
               <DetailRow label="Resolution note" value={b.resolution_note} />
               <Attachments b={b} canAttach={canAttach} canRemove={canRemoveAttachment} />
-              <CardReplies path="/bug-reports" cardId={b.id} meId={meId} canManage={canManage} listKey={['bug-reports']} />
+              <CardReplies path="/bug-reports" cardId={b.id} meId={meId} canManage={canManage} listKey={['bug-reports']} focusComposer={focusReply} />
             </div>
           </DialogContent>
           <DialogActions>
+            <Button appearance="subtle" icon={<ChatRegular />} onClick={() => focusReplyBox(b.id)}>
+              Reply
+            </Button>
             <Button
               appearance="subtle"
               icon={copied ? <CheckmarkRegular /> : <CopyRegular />}
@@ -707,6 +722,7 @@ function BugCard({
   canManage,
   canOwn,
   onOpen,
+  onReply,
   onEdit,
   onMove,
   onDelete,
@@ -714,6 +730,8 @@ function BugCard({
 }: {
   meId: string | undefined;
   b: BugReport;
+  /** Open the card's details with the cursor in the reply box. */
+  onReply: () => void;
   canManage: boolean;
   /** The reporter's own report, still New: they may edit or withdraw it. */
   canOwn: boolean;
@@ -784,6 +802,9 @@ function BugCard({
           <ReplyCount cardId={b.id} count={b.reply_count} lastAt={b.last_reply_at} lastBy={b.last_reply_by} meId={meId} />
         </Text>
         <div className={ls.flexGap2}>
+          <Button size="small" appearance="subtle" icon={<ChatRegular />} onClick={onReply} title="Reply to this report" aria-label="Reply to this report">
+            Reply
+          </Button>
           <Button
             size="small"
             appearance="subtle"
@@ -842,6 +863,7 @@ export function BugReports() {
 
   const [dialog, setDialog] = useState<{ mode: 'create' } | { mode: 'edit'; b: BugReport } | null>(null);
   const [detail, setDetail] = useState<BugReport | null>(null);
+  const [detailReply, setDetailReply] = useState(false);
   const [overCol, setOverCol] = useState<BugStatus | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<BugReport | null>(null);
   const [search, setSearch] = useState('');
@@ -950,7 +972,14 @@ export function BugReports() {
                         b={b}
                         canManage={canManage}
                         canOwn={isOwnNew(b)}
-                        onOpen={() => setDetail(b)}
+                        onOpen={() => {
+                          setDetailReply(false);
+                          setDetail(b);
+                        }}
+                        onReply={() => {
+                          setDetailReply(true);
+                          setDetail(b);
+                        }}
                         onEdit={() => setDialog({ mode: 'edit', b })}
                         onMove={(status) => move.mutate({ id: b.id, status })}
                         onDelete={() => setConfirmDelete(b)}
@@ -974,6 +1003,7 @@ export function BugReports() {
           onClose={() => setDetail(null)}
           meId={me?.id}
           canManage={canManage}
+          focusReply={detailReply}
         />
       )}
 

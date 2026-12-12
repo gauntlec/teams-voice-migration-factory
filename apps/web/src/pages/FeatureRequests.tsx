@@ -35,6 +35,7 @@ import { Dialog } from '../components/AppDialog';
 import {
   AddRegular,
   AttachRegular,
+  ChatRegular,
   CheckmarkRegular,
   CopyRegular,
   DeleteRegular,
@@ -61,7 +62,7 @@ import {
 import { api, apiDownload, apiUpload, ApiError } from '../api';
 import { useAuth } from '../auth';
 import { Page } from '../components/Page';
-import { CardReplies, ReplyCount, copyText, copyTextLater, fetchReplies } from '../components/CardReplies';
+import { CardReplies, ReplyCount, copyText, copyTextLater, fetchReplies, focusReplyBox } from '../components/CardReplies';
 
 const useLocalStyles = makeStyles({
   flexGap2: { display: "flex", ...shorthands.gap('2px') },
@@ -405,6 +406,14 @@ function FeatureForm({
           <DialogTitle>{mode === 'create' ? 'New feature request' : 'Edit feature request'}</DialogTitle>
           <DialogContent>
             <div className={s.form}>
+              {mode === 'edit' && (
+                <MessageBar intent="info">
+                  <MessageBarBody>
+                    Edit is for correcting the request itself. To answer a question, confirm something or add information, close this and use{' '}
+                    <strong>Reply</strong> on the card, so it is kept as a dated reply that everyone sees.
+                  </MessageBarBody>
+                </MessageBar>
+              )}
               {mode === 'create' && (
                 <div className={s.guide}>
                   What you write here becomes the prompt an engineer hands to Claude Code, so be
@@ -683,9 +692,12 @@ function DetailDialog({
   onClose,
   meId,
   canManage,
+  focusReply = false,
 }: {
   f: FeatureRequest;
   meId: string | undefined;
+  /** Opened with the card's Reply button: start in the reply box. */
+  focusReply?: boolean;
   /** an administrator of the board: may delete any reply */
   canManage: boolean;
   canEdit: boolean;
@@ -737,10 +749,13 @@ function DetailDialog({
               <DetailRow label="Constraints / out of scope" value={f.constraints} />
               <DetailRow label="Decision note" value={f.decision_note} />
               <Attachments f={f} canAttach={canAttach} canRemove={canRemoveAttachment} />
-              <CardReplies path="/feature-requests" cardId={f.id} meId={meId} canManage={canManage} listKey={['feature-requests']} />
+              <CardReplies path="/feature-requests" cardId={f.id} meId={meId} canManage={canManage} listKey={['feature-requests']} focusComposer={focusReply} />
             </div>
           </DialogContent>
           <DialogActions>
+            <Button appearance="subtle" icon={<ChatRegular />} onClick={() => focusReplyBox(f.id)}>
+              Reply
+            </Button>
             <Button
               appearance="subtle"
               icon={copied ? <CheckmarkRegular /> : <CopyRegular />}
@@ -782,6 +797,7 @@ function RequestCard({
   canManage,
   canOwn,
   onOpen,
+  onReply,
   onEdit,
   onMove,
   onDelete,
@@ -789,6 +805,8 @@ function RequestCard({
 }: {
   meId: string | undefined;
   f: FeatureRequest;
+  /** Open the card's details with the cursor in the reply box. */
+  onReply: () => void;
   canManage: boolean;
   /** The requester's own request, still New: they may edit or withdraw it. */
   canOwn: boolean;
@@ -859,6 +877,9 @@ function RequestCard({
           <ReplyCount cardId={f.id} count={f.reply_count} lastAt={f.last_reply_at} lastBy={f.last_reply_by} meId={meId} />
         </Text>
         <div className={ls.flexGap2}>
+          <Button size="small" appearance="subtle" icon={<ChatRegular />} onClick={onReply} title="Reply to this request" aria-label="Reply to this request">
+            Reply
+          </Button>
           <Button
             size="small"
             appearance="subtle"
@@ -918,6 +939,7 @@ export function FeatureRequests() {
     null,
   );
   const [detail, setDetail] = useState<FeatureRequest | null>(null);
+  const [detailReply, setDetailReply] = useState(false);
   const [overCol, setOverCol] = useState<FeatureStatus | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<FeatureRequest | null>(null);
   const [search, setSearch] = useState('');
@@ -1024,7 +1046,14 @@ export function FeatureRequests() {
                         f={f}
                         canManage={canManage}
                         canOwn={isOwnNew(f)}
-                        onOpen={() => setDetail(f)}
+                        onOpen={() => {
+                          setDetailReply(false);
+                          setDetail(f);
+                        }}
+                        onReply={() => {
+                          setDetailReply(true);
+                          setDetail(f);
+                        }}
                         onEdit={() => setDialog({ mode: 'edit', f })}
                         onMove={(status) => move.mutate({ id: f.id, status })}
                         onDelete={() => setConfirmDelete(f)}
@@ -1048,6 +1077,7 @@ export function FeatureRequests() {
           onClose={() => setDetail(null)}
           meId={me?.id}
           canManage={canManage}
+          focusReply={detailReply}
         />
       )}
 
