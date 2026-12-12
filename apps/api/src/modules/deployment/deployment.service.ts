@@ -50,7 +50,7 @@ export class DeploymentService {
 
   async siteRollup(t: TenantContext): Promise<DeploymentSiteRollup[]> {
     const s = tenantDb(this.db, t.schema);
-    const sites = await s.selectFrom('discovery_sites').select(['id', 'sitecode', 'name']).orderBy('sitecode').execute();
+    const sites = await s.selectFrom('discovery_sites').select(['id', 'sitecode', 'name', 'mode', 'review_status', 'accepted_at']).orderBy('sitecode').execute();
     if (sites.length === 0) return [];
     const siteIds = sites.map((si) => si.id);
 
@@ -103,6 +103,8 @@ export class DeploymentService {
           const d = driftBySite.get(site.id);
           return d ? { drifted: d.drifted, awaitingSync: d.awaiting_sync, computedAt: new Date(d.computed_at).toISOString() } : null;
         })(),
+        siteMode: site.mode,
+        siteDataReview: { status: site.review_status, acceptedAt: site.accepted_at ? new Date(site.accepted_at).toISOString() : null },
       };
     });
   }
