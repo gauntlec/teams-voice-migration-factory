@@ -1,6 +1,6 @@
 # Call Flows (preview): plan
 
-Version 0.6, 1 December 2026. From the feature request "Visual Auto Attendant and Call Queue Wizard". 0.2: the four decisions answered, and step 2 built. 0.3: step 3, the canvas. 0.4: step 4, reopening, messages, keyboard and screen readers. 0.5: step 5's holidays. 0.6: the two warnings asked for on 24 November.
+Version 0.7, 11 December 2026. From the feature request "Visual Auto Attendant and Call Queue Wizard". 0.2: the four decisions answered, and step 2 built. 0.3: step 3, the canvas. 0.4: step 4, reopening, messages, keyboard and screen readers. 0.5: step 5's holidays. 0.6: the two warnings asked for on 24 November. 0.7: public holidays by country (R7 of a site review).
 
 ## What was asked for
 
@@ -112,4 +112,44 @@ The reply on the feature request confirmed the four decisions and asked for two 
 
 - **Straight to the group.** When "Send calls straight to the group" is on, a warning under the switch, and again on Review, says there is no phone menu in front. Opening hours, a different route after hours, holidays or a greeting can't be switched on later: the call flow has to be made again with a phone menu in front, and the number moved to it. A flow saved that way shows the same warning when it is reopened. If the switch is on but something else now happens first (a holiday, say), the canvas says a phone menu will answer instead.
 - **A number already in use.** Typing part of a number that already answers a call flow shows a warning with "Open that call flow". Typing the whole number (with or without the country code or a leading 0) opens that call flow straight away instead of a new one. A warning at the top says this happened and that saving changes the existing flow. A flow that opens in the classic wizard gets the same message as a notification.
+
+## Public holidays by country (version 0.7)
+
+A site review found a main number whose auto attendant had business hours but no holidays, so every public holiday was treated as a
+normal working day. The customer accepted R7: "Call flow wizard: ask about public holidays for the site's country when the auto
+attendant has business hours."
+
+**Where the holidays come from.** The `date-holidays` package (version 4.0.1): about 200 countries, with their regions (US states,
+German Länder, UK nations, Australian states, Canadian provinces and so on). Only **public** holidays are used: not observances, bank-only
+days or school holidays.
+- Licence: the code is ISC; the holiday data is CC BY-SA 4.0, as it comes from Wikipedia. The wizards say where the dates come from.
+- It is only loaded when a wizard first asks for public holidays, as its own download (about 630 KB, 180 KB compressed), so the app's
+  main download hardly grows. The browser works the days out itself: nothing is sent anywhere.
+- The site's country comes from Site Data (as typed: "UK", "Scotland", "United States"...). The region is found from the country
+  ("Scotland") or the address: a US state as the time zone finds it, a region's name ("Bayern", "New South Wales"), or its code before a
+  postcode ("Sydney NSW 2000"). If none is found, only holidays kept everywhere in the country are shown, and a region can be chosen.
+- Lookup: `apps/web/src/lib/publicHolidays.ts`; the rest is pure and unit tested in `packages/shared/src/public-holidays.ts`.
+
+**Call Flows (preview).** A **Public holidays** step after "After hours", only when there are business hours (not 24x7):
+- "Use the public holidays in (country)" (chosen to start with) or **No holiday handling** ("public holidays are treated as normal
+  working days").
+- The country's public holidays for the next 12 months, all ticked. Days next to each other are one holiday ("Christmas Day and Boxing
+  Day"), and so are days with only closed days between them (Good Friday to Easter Monday over a closed weekend), so they take fewer
+  places. A gap of more than 3 days is never bridged.
+- What callers hear on those days: **the same as after hours** (to start with) or **a message, then hang up**.
+- A call flow holds up to 10 holidays (the wizards' and Design & Build's limit; Teams itself allows more). Holidays typed in by hand come
+  first; if the public holidays don't all fit, the nearest are kept and the step names the ones left out. A public holiday on the same
+  days as one typed in is shown as already on the diagram.
+- On the canvas they are holidays like any other, drawn first. Every public holiday does the same thing: "the same as after hours"
+  follows after hours as it is filled in on the canvas, and a change made on a public holiday's box changes after hours (or, for a
+  message, every public holiday). **Leave this day out** on its box unticks it.
+- They are saved as ordinary holidays, so Design & Build, deployment and the handover pack are unchanged. A flow reopened keeps the
+  holidays it was saved with; the step then starts on "No holiday handling", so nothing is added twice.
+- If the site has no country, or one we have no holidays for, the step says so and holidays are typed in by hand as before.
+- The review says when a flow with business hours has no holidays.
+
+**Classic Auto Attendant wizard.** The Holidays step has **Add the public holidays in (country) (next 12 months)**, with the region
+beside it. It adds them to the list (switching holidays on), grouped the same way, each with a copy of what happens after hours (or
+voicemail when open 24/7), up to 10, and says what it added, what was already there and what didn't fit. With business hours and
+holidays off, the step says public holidays will be treated as normal working days.
 
