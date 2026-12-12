@@ -10,7 +10,7 @@ import {
   type CallQueueLiveState,
   type CmdletInvocation,
 } from './deployment';
-import { buildCallQueueFlowGraphFromDesign, buildCallQueueFlowGraphFromLive } from './call-flow-graph';
+import { buildCallQueueFlowGraphFromDesign, buildCallQueueFlowGraphFromLive, callQueueAgentCount } from './call-flow-graph';
 import { convertCallQueueWizard } from './wizard-convert';
 import { buildCallQueueToWizard, callQueueToWizard } from './voice-app-wizard';
 import { callQueueGroupIssue } from './validation-issues';
@@ -140,9 +140,24 @@ describe('call queue group agents - live', () => {
 
   it('draws groups in the queue agents box, named when the caller knows the name', () => {
     const g = buildCallQueueFlowGraphFromLive({ name: 'Support', data }, new Map([[U1.toLowerCase(), 'ann@contoso.test'], [G1, 'Support team']]));
-    expect(g.nodes.find((n) => n.kind === 'call_queue')?.agents).toEqual(['ann@contoso.test', 'Group: Support team']);
+    const queue = g.nodes.find((n) => n.kind === 'call_queue');
+    expect(queue?.agents).toEqual(['ann@contoso.test']);
+    expect(queue?.agentGroups).toEqual([{ name: 'Support team' }]);
     const unnamed = buildCallQueueFlowGraphFromLive({ name: 'Support', data });
-    expect(unnamed.nodes.find((n) => n.kind === 'call_queue')?.agents).toContain(`Group: ${G1}`);
+    expect(unnamed.nodes.find((n) => n.kind === 'call_queue')?.agentGroups).toEqual([{ name: G1 }]);
+  });
+
+  it('lists a group with its members when the caller knows them, and names a shared voicemail group', () => {
+    const vm = { ...data, OverflowAction: 'SharedVoicemail', OverflowActionTarget: { Id: G2, Type: 5 } };
+    const groups = new Map([
+      [G1, { name: 'Support team', members: ['Alex Example', 'Sam Example'] }],
+      [G2, { name: 'Support voicemail' }],
+    ]);
+    const g = buildCallQueueFlowGraphFromLive({ name: 'Support', data: vm }, undefined, undefined, groups);
+    const queue = g.nodes.find((n) => n.kind === 'call_queue')!;
+    expect(queue.agentGroups).toEqual([{ name: 'Support team', members: ['Alex Example', 'Sam Example'] }]);
+    expect(callQueueAgentCount(queue)).toBe(3);
+    expect(g.nodes.find((n) => n.id === `group:${G2}`)?.sublabel).toBe('Support voicemail');
   });
 
   it('carries groups into the wizard answers, not their members as people', () => {
@@ -157,14 +172,15 @@ describe('call queue group agents - live', () => {
 });
 
 describe('call queue group agents - design', () => {
-  it('draws group agents under the queue as "Group: …"', () => {
+  it('draws group agents in the queue agents box, after the people', () => {
     const g = buildCallQueueFlowGraphFromDesign({ buildId: 'cq-1', name: 'Sales', overflow: null, timeout: null, noAgentAction: null, agents: ['amy@contoso.test'], agentGroups: ['Sales team', G2] });
-    expect(g.nodes[0]).toMatchObject({ agents: ['amy@contoso.test', 'Group: Sales team', `Group: ${G2}`] });
+    expect(g.nodes[0]).toMatchObject({ agents: ['amy@contoso.test'], agentGroups: [{ name: 'Sales team' }, { name: G2 }] });
   });
 
-  it('draws a queue with only groups', () => {
-    const g = buildCallQueueFlowGraphFromDesign({ buildId: 'cq-1', name: 'Sales', overflow: null, timeout: null, noAgentAction: null, agentGroups: ['Sales team'] });
-    expect(g.nodes[0]).toMatchObject({ agents: ['Group: Sales team'] });
+  it('draws a queue with only groups, with their members when known', () => {
+    const g = buildCallQueueFlowGraphFromDesign({ buildId: 'cq-1', name: 'Sales', overflow: null, timeout: null, noAgentAction: null, agentGroups: [{ name: 'Sales team', members: ['Alex Example'] }] });
+    expect(g.nodes[0]).toMatchObject({ agentGroups: [{ name: 'Sales team', members: ['Alex Example'] }] });
+    expect(g.nodes[0]!.agents).toBeUndefined();
   });
 
   const answers: CallQueueWizardAnswers = {

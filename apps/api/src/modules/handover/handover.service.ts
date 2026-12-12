@@ -6,7 +6,9 @@ import {
   buildAutoAttendantFlowGraphFromLive,
   can,
   contactLabel,
+  type CallFlowAgentGroup,
   type CallFlowGraph,
+  voicemailGroupUses,
   type CallFlowResourceAccount,
   HANDOVER_NOTE_SECTIONS,
   HANDOVER_SECTIONS,
@@ -49,6 +51,9 @@ import { FilesService } from '../files/files.service';
 import { HandoverDocumentService, type HandoverSectionContent, type HandoverSectionData } from './handover-document.service';
 import { checkUploadedDocx, markUploadedIssued, relabelUploadedDraft, UploadedPackError } from './uploaded-pack';
 import { e911HandoverBlocks } from './handover-e911';
+
+/** An Entra object id anywhere in a row's text (agent groups, shared voicemail targets). */
+const GUID_IN_TEXT = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
 /** What a pack covers: the sites chosen (empty = every site) and the section keys chosen (empty = every section). */
 export interface HandoverGenerateInput {
@@ -102,13 +107,22 @@ interface PackLayout {
  * calls waiting in the queue, -TimeoutThreshold a number of seconds. The overflow used to print "(2s)" for two calls (feature request
  * "Service Handover Pack", item 6).
  */
-function targetSummary(settings: { action?: string; threshold?: number; target?: string | null } | null, threshold: 'calls' | 'seconds' = 'seconds'): string {
+function targetSummary(
+  settings: QueueAction | null,
+  threshold: 'calls' | 'seconds' = 'seconds',
+  /** A shared voicemail target is a group's object id: its name, when known. */
+  groupName: (id: string) => string | undefined = () => undefined,
+): string {
   if (!settings?.action) return '—';
   const parts = [settings.action];
-  if (settings.target) parts.push(`→ ${settings.target}`);
+  if (settings.target) parts.push(`→ ${settings.action === 'SharedVoicemail' ? (groupName(settings.target.trim().toLowerCase()) ?? settings.target) : settings.target}`);
+  else if (settings.action === 'SharedVoicemail' && settings.groupName?.trim()) parts.push(`→ ${settings.groupName.trim()} (group to be made)`);
   if (settings.threshold != null) parts.push(threshold === 'calls' ? `(${settings.threshold} ${settings.threshold === 1 ? 'call' : 'calls'} waiting)` : `(${settings.threshold}s)`);
   return parts.join(' ');
 }
+
+/** A call queue's overflow, timeout or no-agent setting, as Design & Build keeps it. */
+type QueueAction = { action?: string; threshold?: number; target?: string | null; groupName?: string | null };
 
 /** Staff who build packs see drafts and internal notes; everyone else only issued packs. */
 function isPackAuthor(user: AuthedUser): boolean {
@@ -322,6 +336,8 @@ export class HandoverService {
     // Agents and transfer targets are Entra ids. A user since removed from the sync still has a name, better than a shortened id; a current one wins.
     const users = await s.selectFrom('tenant_users').select(['entra_id', 'upn', 'removed_at']).where('entra_id', 'is not', null).orderBy(sql`removed_at is null`).execute();
     const usersByEntraId = new Map(users.map((u) => [u.entra_id!.toLowerCase(), u.upn]));
+    // Groups the queues and attendants use (agent groups, shared voicemail), named and with their members, so the pack shows names, not ids.
+    const groupsById = await this.groupsUsedBy(s, [...callQueues, ...autoAttendants].map((o) => o.data));
 
     const hasNumber = (data: Record<string, unknown>) => (Array.isArray(data.ApplicationInstances) ? (data.ApplicationInstances as unknown[]) : []).some((id) => typeof id === 'string' && !!resourceAccounts.get(id.toLowerCase())?.number);
     const ordered = autoAttendants
@@ -332,11 +348,76 @@ export class HandoverService {
     for (const aa of ordered) {
       const identity = typeof aa.data.Identity === 'string' ? aa.data.Identity.toLowerCase() : null;
       if (identity && drawn.has(identity)) continue;
-      const graph = buildAutoAttendantFlowGraphFromLive(aa, autoAttendants, callQueues, schedules, usersByEntraId, resourceAccounts);
+      const graph = buildAutoAttendantFlowGraphFromLive(aa, autoAttendants, callQueues, schedules, usersByEntraId, resourceAccounts, groupsById);
       for (const n of graph.nodes) if (n.id.startsWith('aa:')) drawn.add(n.id.slice('aa:'.length).toLowerCase());
       if (graph.nodes.length) out.push({ name: aa.name, graph });
     }
     return out;
+  }
+
+  /**
+   * The Microsoft 365 groups named anywhere in these rows (any object id that is a known group: agent groups, shared voicemail targets), by
+   * lower-case id, with their members when Discovery has read them. Only the ids found are looked up: a big tenant has thousands of groups.
+   */
+  private async groupsUsedBy(s: ReturnType<typeof tenantDb>, rows: unknown[]): Promise<Map<string, CallFlowAgentGroup>> {
+    const ids = [...new Set(rows.flatMap((r) => JSON.stringify(r ?? null).match(GUID_IN_TEXT) ?? []).map((id) => id.toLowerCase()))];
+    if (!ids.length) return new Map();
+    const found = await s.selectFrom('tenant_groups').select(['object_id', 'display_name', 'members']).where('object_id', 'in', ids).execute();
+    return new Map(
+      found.map((g): [string, CallFlowAgentGroup] => [
+        g.object_id.toLowerCase(),
+        Array.isArray(g.members) ? { name: g.display_name, members: g.members.map((m) => m.name) } : { name: g.display_name },
+      ]),
+    );
+  }
+
+  /**
+   * Section 13's rows: every shared voicemail group the voice apps on these sites (all sites when `siteIds` is null) send calls to, one row per
+   * group, with where it is used. Names, addresses and members come from Discovery's group list (read with Microsoft Graph); a group not in
+   * that list shows its id, and a group Site Data asked for that isn't chosen yet is listed as still to be made.
+   */
+  private async voicemailGroupRows(s: ReturnType<typeof tenantDb>, siteIds: string[] | null): Promise<{ name: string; email: string; members: string; usedBy: string }[]> {
+    if (siteIds && !siteIds.length) return [];
+    const [aas, cqs] = await Promise.all([
+      s
+        .selectFrom('build_auto_attendants')
+        .select(['name', 'operator', 'default_call_flow', 'after_hours_call_flow', 'holiday_call_flows'])
+        .$if(!!siteIds, (q) => q.where('site_id', 'in', siteIds!))
+        .orderBy('name')
+        .execute(),
+      s
+        .selectFrom('build_call_queues')
+        .select(['name', 'overflow', 'timeout', 'no_agent_action'])
+        .$if(!!siteIds, (q) => q.where('site_id', 'in', siteIds!))
+        .orderBy('name')
+        .execute(),
+    ]);
+    const uses = voicemailGroupUses(aas as unknown as Parameters<typeof voicemailGroupUses>[0], cqs as unknown as Parameters<typeof voicemailGroupUses>[1]);
+    if (!uses.length) return [];
+    const ids = [...new Set(uses.flatMap((u) => (u.groupId ? [u.groupId] : [])))];
+    const groups = new Map(
+      ids.length
+        ? (await s.selectFrom('tenant_groups').select(['object_id', 'display_name', 'mail', 'members']).where('object_id', 'in', ids).execute()).map((g) => [g.object_id.toLowerCase(), g])
+        : [],
+    );
+    const byKey = new Map<string, { name: string; email: string; members: string; usedBy: string[] }>();
+    for (const u of uses) {
+      const key = u.groupId ?? `to-make:${u.groupName!.toLowerCase()}`;
+      let row = byKey.get(key);
+      if (!row) {
+        const g = u.groupId ? groups.get(u.groupId) : undefined;
+        const members = Array.isArray(g?.members) ? g.members.map((m) => m.name) : null;
+        row = {
+          name: g?.display_name ?? (u.groupId ? u.groupId : `${u.groupName} (still to be made)`),
+          email: g?.mail ?? '—',
+          members: members ? (members.length ? `${members.slice(0, 20).join('\n')}${members.length > 20 ? `\nand ${members.length - 20} more` : ''}` : 'No members') : '—',
+          usedBy: [],
+        };
+        byKey.set(key, row);
+      }
+      if (!row.usedBy.includes(u.usedBy)) row.usedBy.push(u.usedBy);
+    }
+    return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name)).map((r) => ({ ...r, usedBy: r.usedBy.join('\n') }));
   }
 
   /** Keeps a call flow diagram the browser drew for a pack it is about to generate. Only a PNG is accepted. */
@@ -965,13 +1046,8 @@ export class HandoverService {
         .orderBy('pn.e164')
         .execute(),
 
-      // Voicemail groups belong to the tenant, not a site, so a per-site pack still lists them all.
-      scoped
-        .selectFrom('build_m365_groups')
-        .select(['name', 'email', 'members', 'owners'])
-        .where('used_for_voicemail', '=', true)
-        .orderBy('name')
-        .execute(),
+      // The groups the pack's voice apps send calls to (shared voicemail), with their names, addresses and members from Discovery.
+      this.voicemailGroupRows(scoped, bySite ? ids : null),
 
       scoped
         .selectFrom('discovery_network as n')
@@ -1278,12 +1354,12 @@ export class HandoverService {
               { kind: 'text', text: 'The following Microsoft 365 groups take voicemail for the auto attendants and call queues:' },
               {
                 kind: 'table',
-                columns: ['Name', 'Email', 'Members', 'Owners'],
-                rows: voicemailGroups.map((g) => [g.name, g.email ?? '—', String(jsonArrayLength(g.members)), String(jsonArrayLength(g.owners))]),
+                columns: ['Name', 'Email', 'Members', 'Used by'],
+                rows: voicemailGroups.map((g) => [g.name, g.email, g.members, g.usedBy]),
                 caption: 'Voicemail Groups Table',
               },
             ]
-          : [{ kind: 'text', text: 'No voicemail was deployed for the auto attendants.' }],
+          : [{ kind: 'text', text: 'No auto attendant or call queue sends calls to a shared voicemail group.' }],
       ),
 
       teams_configuration: blocks(teamsConfig),
@@ -1476,10 +1552,17 @@ export class HandoverService {
     }
     // Group agents are kept by object id; named from Discovery's group list where it has them.
     const groupIdsOf = (q: (typeof cqRows)[number]) => (Array.isArray(q.distribution_lists) ? (q.distribution_lists as unknown[]).filter((g): g is string => typeof g === 'string' && !!g.trim()) : []);
-    const allGroupIds = [...new Set(cqRows.flatMap(groupIdsOf).map((g) => g.trim().toLowerCase()))];
+    // Shared voicemail targets are group ids too: named the same way, rather than printed as an id.
+    const voicemailIdsOf = (q: (typeof cqRows)[number]) =>
+      [q.overflow, q.timeout, q.no_agent_action]
+        .map((a) => a as QueueAction | null)
+        .filter((a) => a?.action === 'SharedVoicemail' && !!a.target?.trim())
+        .map((a) => a!.target!.trim());
+    const allGroupIds = [...new Set(cqRows.flatMap((q) => [...groupIdsOf(q), ...voicemailIdsOf(q)]).map((g) => g.trim().toLowerCase()))];
     const groupName = new Map(
       allGroupIds.length ? (await s.selectFrom('tenant_groups').select(['object_id', 'display_name']).where('object_id', 'in', allGroupIds).execute()).map((g) => [g.object_id.toLowerCase(), g.display_name]) : [],
     );
+    const nameOf = (id: string) => groupName.get(id);
     for (const q of cqRows) {
       if (!liveCq.has(q.name.toLowerCase())) {
         notLive.push([q.name, 'Call queue', codeOf.get(q.site_id) ?? '—', 'Not found in Teams']);
@@ -1495,9 +1578,9 @@ export class HandoverService {
         ['Routing Method', q.routing_method],
         ['Alert Time (Sec)', String(q.agent_alert_time)],
         ['Agents', agentText],
-        ['Overflow', targetSummary(q.overflow as { action?: string; threshold?: number; target?: string | null } | null, 'calls')],
-        ['Timeout (Sec)', targetSummary(q.timeout as { action?: string; threshold?: number; target?: string | null } | null)],
-        ['No Agents', targetSummary(q.no_agent_action as { action?: string; threshold?: number; target?: string | null } | null)],
+        ['Overflow', targetSummary(q.overflow as QueueAction | null, 'calls', nameOf)],
+        ['Timeout (Sec)', targetSummary(q.timeout as QueueAction | null, 'seconds', nameOf)],
+        ['No Agents', targetSummary(q.no_agent_action as QueueAction | null, 'seconds', nameOf)],
       ]);
     }
 

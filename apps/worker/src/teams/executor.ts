@@ -237,6 +237,12 @@ const SIM_GROUPS = [
   { id: 'b2b2b2b2-0000-0000-0000-000000000003', displayName: 'Facilities', mail: 'facilities@customer.example' },
 ];
 
+/** Fake members of any group, for the simulated Graph sign-in. */
+const SIM_GROUP_MEMBERS = [
+  { '@odata.type': '#microsoft.graph.user', id: 'a1a1a1a1-0000-0000-0000-000000000001', displayName: 'Alex Example', userPrincipalName: 'alex@customer.example' },
+  { '@odata.type': '#microsoft.graph.user', id: 'a1a1a1a1-0000-0000-0000-000000000002', displayName: 'Sam Example', userPrincipalName: 'sam@customer.example' },
+];
+
 export class SimulatedTeamsExecutor implements TeamsExecutor {
   private signedIn = false;
   private graphSignedIn = false;
@@ -271,7 +277,9 @@ export class SimulatedTeamsExecutor implements TeamsExecutor {
 
   async graphList(path: string): Promise<unknown[]> {
     if (!this.graphSignedIn) throw new Error('Graph not connected');
-    if (path.replace(/^\/+/, '').startsWith('groups')) return SIM_GROUPS;
+    const clean = path.replace(/^\/+/, '');
+    if (/^groups\/[^/]+\/members/.test(clean)) return SIM_GROUP_MEMBERS;
+    if (clean.startsWith('groups')) return SIM_GROUPS;
     return [];
   }
 

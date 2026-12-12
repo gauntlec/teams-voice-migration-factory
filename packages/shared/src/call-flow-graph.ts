@@ -55,6 +55,14 @@ export type CallFlowNodeKind =
   | 'announcement'
   | 'disconnect';
 
+/** A group whose members answer a call queue (-DistributionLists). */
+export interface CallFlowAgentGroup {
+  /** The group's name, or its object id when the name isn't known. */
+  name: string;
+  /** The people in the group; undefined = not known (Microsoft Graph not signed in on Discovery, or not read yet). */
+  members?: string[];
+}
+
 export interface CallFlowNode {
   id: string;
   kind: CallFlowNodeKind;
@@ -64,8 +72,10 @@ export interface CallFlowNode {
   badge?: string;
   /** Extra lines under the label: a front door's resource account and number, a business-hours box's opening times. */
   details?: string[];
-  /** A call queue's agents (name or sign-in address, and "Group: <name>" for a group agent), listed in one box drawn directly under the queue. */
+  /** A call queue's agents added one by one (name or sign-in address), listed in the queue's agents box. */
   agents?: string[];
+  /** A call queue's agent groups, each with its members when Discovery has read them, listed in the same box after the people. */
+  agentGroups?: CallFlowAgentGroup[];
   /** Things the design should look at again (a long menu, a loop, a queue with its own number): drawn in the box, and listed on the PDF's cover. */
   warnings?: string[];
 }
@@ -125,6 +135,7 @@ class GraphBuilder {
     if (node.sublabel && !existing.sublabel) existing.sublabel = node.sublabel;
     if (node.details?.length && !existing.details?.length) existing.details = node.details;
     if (node.agents?.length && !existing.agents?.length) existing.agents = node.agents;
+    if (node.agentGroups?.length && !existing.agentGroups?.length) existing.agentGroups = node.agentGroups;
     for (const w of node.warnings ?? []) if (!existing.warnings?.includes(w)) existing.warnings = [...(existing.warnings ?? []), w];
     return node.id;
   }
@@ -426,8 +437,8 @@ export interface DesignCallQueueInput {
   agentCount?: number;
   /** Agent UPNs - listed in one box under the queue (the queue offers its calls to them), not just counted in the sublabel. */
   agents?: string[];
-  /** Group agents (-DistributionLists), each as its name, or its object id when the name isn't known - listed with the agents as "Group: …". */
-  agentGroups?: string[];
+  /** Group agents (-DistributionLists): each a name (or the object id when the name isn't known), or a name with the group's members. */
+  agentGroups?: (string | CallFlowAgentGroup)[];
   /** The queue's own resource accounts, with any number that rings it directly. */
   resourceAccounts?: CallFlowResourceAccount[];
 }
@@ -505,17 +516,30 @@ function designCqActionEdges(b: GraphBuilder, cq: DesignCallQueueInput): void {
  * What the queue's own box carries: its agents (drawn as one box under it - "28 agents" as a count isn't the same as seeing who they are), its
  * resource accounts and numbers, and a warning when a number rings the queue directly.
  */
-/** How a group agent is listed in a queue's agents box. */
-export const groupAgentLabel = (name: string) => `Group: ${name}`;
-
 function designCqAgents(b: GraphBuilder, cq: DesignCallQueueInput): void {
-  const agents = [...(cq.agents ?? []).filter((upn): upn is string => !!upn), ...(cq.agentGroups ?? []).filter((g): g is string => !!g?.trim()).map(groupAgentLabel)];
+  const agents = (cq.agents ?? []).filter((upn): upn is string => !!upn);
+  const groups = (cq.agentGroups ?? [])
+    .map((g): CallFlowAgentGroup => (typeof g === 'string' ? { name: g } : g))
+    .filter((g) => !!g.name?.trim());
   const accounts = cq.resourceAccounts ?? [];
   const details = resourceAccountDetails(accounts);
   const numbered = accounts.some((ra) => !!ra.number);
-  if (agents.length || details.length) {
-    b.ensureNode({ id: `cq:${cq.buildId}`, kind: 'call_queue', label: '(unresolved)', agents: agents.length ? agents : undefined, details: details.length ? details : undefined, warnings: numbered ? [QUEUE_NUMBER_WARNING] : undefined });
+  if (agents.length || groups.length || details.length) {
+    b.ensureNode({
+      id: `cq:${cq.buildId}`,
+      kind: 'call_queue',
+      label: '(unresolved)',
+      agents: agents.length ? agents : undefined,
+      agentGroups: groups.length ? groups : undefined,
+      details: details.length ? details : undefined,
+      warnings: numbered ? [QUEUE_NUMBER_WARNING] : undefined,
+    });
   }
+}
+
+/** How many people a queue's agents box lists: those added one by one plus each group's members (a group not read counts as one). */
+export function callQueueAgentCount(n: Pick<CallFlowNode, 'agents' | 'agentGroups'>): number {
+  return (n.agents?.length ?? 0) + (n.agentGroups ?? []).reduce((sum, g) => sum + (g.members ? g.members.length : 1), 0);
 }
 
 /** The "as-designed" graph for one Call Queue, from Design & Build's structured columns. */
@@ -559,12 +583,12 @@ export function buildAutoAttendantFlowGraphFromDesign(
     const identityOf = (o: { data: Record<string, unknown> }) => (typeof o.data.Identity === 'string' ? o.data.Identity.toLowerCase() : undefined);
     const cq = live?.callQueues.find((o) => identityOf(o) === key);
     if (cq) {
-      b.merge(buildCallQueueFlowGraphFromLive(cq, live!.usersByEntraId, { autoAttendants: live!.autoAttendants, callQueues: live!.callQueues }));
+      b.merge(buildCallQueueFlowGraphFromLive(cq, live!.usersByEntraId, { autoAttendants: live!.autoAttendants, callQueues: live!.callQueues }, live!.groupsById));
       return `cq:${String(cq.data.Identity)}`;
     }
     const aaLive = live?.autoAttendants.find((o) => identityOf(o) === key);
     if (aaLive) {
-      b.merge(buildAutoAttendantFlowGraphFromLive(aaLive, live!.autoAttendants, live!.callQueues, live!.schedules, live!.usersByEntraId, live!.resourceAccountsByObjectId));
+      b.merge(buildAutoAttendantFlowGraphFromLive(aaLive, live!.autoAttendants, live!.callQueues, live!.schedules, live!.usersByEntraId, live!.resourceAccountsByObjectId, live!.groupsById));
       return `aa:${String(aaLive.data.Identity)}`;
     }
     return b.ensureNode({ id: `${entity.kind === 'call_queue' ? 'cq' : 'aa'}:${key}`, kind: entity.kind === 'call_queue' ? 'call_queue' : 'auto_attendant', label: `Voice app in Teams (${key.slice(0, 8)}…)` });
@@ -725,6 +749,8 @@ export interface LiveVoiceApps {
   /** Names by lower-case object id: people (tenant_users.entra_id -> UPN), and any group agents a caller wants named. */
   usersByEntraId?: Map<string, string>;
   resourceAccountsByObjectId?: Map<string, CallFlowResourceAccount>;
+  /** Microsoft 365 groups by lower-case object id: names a queue's agent groups (with their members) and a shared voicemail group. */
+  groupsById?: Map<string, CallFlowAgentGroup>;
 }
 export interface LiveScheduleInput {
   /** tenant_objects.object_key - matches a CallHandlingAssociation's ScheduleId. */
@@ -760,17 +786,24 @@ const DEFAULT_CALL_PRIORITY = 3;
 
 /**
  * The queue's agents, listed on the queue itself (drawn as one box under it). Get-CsCallQueue's Agents entries carry `.ObjectId`, the same
- * tenant_users.entra_id key as every other live person reference. A queue with group agents lists each group ("Group: <name>", named
- * through the same map when the caller put group names in it, else its object id) and the people added directly, not every member.
+ * tenant_users.entra_id key as every other live person reference. A queue's groups are listed separately (agentGroups): named and with
+ * their members from `groupsById` when the caller has them, else named through the people map, else by object id.
  */
-function liveCqAgents(b: GraphBuilder, cq: LiveCallQueueInput, usersByEntraId?: Map<string, string>): void {
+function liveCqAgents(b: GraphBuilder, cq: LiveCallQueueInput, usersByEntraId?: Map<string, string>, groupsById?: Map<string, CallFlowAgentGroup>): void {
   const identity = typeof cq.data.Identity === 'string' ? cq.data.Identity : cq.name;
-  const agents = [
-    ...liveCallQueueDirectAgentIds(cq.data).map((objectId) => usersByEntraId?.get(objectId.toLowerCase()) ?? `User (${objectId.slice(0, 8)}…)`),
-    ...liveCallQueueGroupIds(cq.data).map((id) => groupAgentLabel(usersByEntraId?.get(id.toLowerCase()) ?? id)),
-  ];
+  const agents = liveCallQueueDirectAgentIds(cq.data).map((objectId) => usersByEntraId?.get(objectId.toLowerCase()) ?? `User (${objectId.slice(0, 8)}…)`);
+  const groups = liveCallQueueGroupIds(cq.data).map((id): CallFlowAgentGroup => groupsById?.get(id.toLowerCase()) ?? { name: usersByEntraId?.get(id.toLowerCase()) ?? id });
   const numbered = liveHasPhoneNumber(cq.data);
-  if (agents.length || numbered) b.ensureNode({ id: `cq:${identity}`, kind: 'call_queue', label: '(unresolved)', agents: agents.length ? agents : undefined, warnings: numbered ? [QUEUE_NUMBER_WARNING] : undefined });
+  if (agents.length || groups.length || numbered) {
+    b.ensureNode({
+      id: `cq:${identity}`,
+      kind: 'call_queue',
+      label: '(unresolved)',
+      agents: agents.length ? agents : undefined,
+      agentGroups: groups.length ? groups : undefined,
+      warnings: numbered ? [QUEUE_NUMBER_WARNING] : undefined,
+    });
+  }
 }
 
 /**
@@ -795,6 +828,7 @@ function liveCqActionEdges(
   cq: LiveCallQueueInput,
   usersByEntraId?: Map<string, string>,
   resolveVoiceApp?: (id: string) => string | undefined,
+  groupsById?: Map<string, CallFlowAgentGroup>,
 ): void {
   const identity = typeof cq.data.Identity === 'string' ? cq.data.Identity : cq.name;
   const sourceId = `cq:${identity}`;
@@ -814,7 +848,7 @@ function liveCqActionEdges(
       nodeId = b.ensureNode({ id: 'disconnect', kind: 'disconnect', label: 'Disconnect' });
     } else if (action === 'SharedVoicemail') {
       nodeId = id
-        ? b.ensureNode({ id: `group:${id}`, kind: 'shared_voicemail', label: 'Shared voicemail (group)', sublabel: id })
+        ? b.ensureNode({ id: `group:${id}`, kind: 'shared_voicemail', label: 'Shared voicemail (group)', sublabel: groupsById?.get(id.toLowerCase())?.name ?? id })
         : b.ensureNode({ id: 'shared_voicemail', kind: 'shared_voicemail', label: 'Shared voicemail' });
     } else if (action === 'Voicemail') {
       nodeId = id
@@ -875,12 +909,14 @@ export function buildCallQueueFlowGraphFromLive(
   cq: LiveCallQueueInput,
   usersByEntraId?: Map<string, string>,
   siblings?: { autoAttendants: LiveAutoAttendantInput[]; callQueues: LiveCallQueueInput[] },
+  /** Microsoft 365 groups by lower-case object id, to name agent groups (with members) and shared voicemail groups. */
+  groupsById?: Map<string, CallFlowAgentGroup>,
 ): CallFlowGraph {
   const b = new GraphBuilder();
   const identity = typeof cq.data.Identity === 'string' ? cq.data.Identity : cq.name;
   b.ensureNode({ id: `cq:${identity}`, kind: 'call_queue', label: cq.name, sublabel: liveCqSublabel(cq.data) });
-  liveCqAgents(b, cq, usersByEntraId);
-  liveCqActionEdges(b, cq, usersByEntraId, siblings ? liveVoiceAppResolver(b, siblings.autoAttendants, siblings.callQueues) : undefined);
+  liveCqAgents(b, cq, usersByEntraId, groupsById);
+  liveCqActionEdges(b, cq, usersByEntraId, siblings ? liveVoiceAppResolver(b, siblings.autoAttendants, siblings.callQueues) : undefined, groupsById);
   return b.build();
 }
 
@@ -909,6 +945,8 @@ export function buildAutoAttendantFlowGraphFromLive(
   usersByEntraId?: Map<string, string>,
   /** tenant resource accounts by object id (what an AA's ApplicationInstances hold), so the front door can name its account and number. */
   resourceAccountsByObjectId?: Map<string, CallFlowResourceAccount>,
+  /** Microsoft 365 groups by lower-case object id, to name agent groups (with members) and shared voicemail groups. */
+  groupsById?: Map<string, CallFlowAgentGroup>,
 ): CallFlowGraph {
   // `let`: peekTarget swaps in a scratch builder for a moment (see there).
   let b = new GraphBuilder();
@@ -956,7 +994,7 @@ export function buildAutoAttendantFlowGraphFromLive(
       return b.ensureNode({ id: `user:${ref.liveId}`, kind: 'person', label: upn ?? `User (${ref.liveId.slice(0, 8)}…)` });
     }
     if (ref.kind === 'shared_voicemail' && ref.liveId) {
-      return b.ensureNode({ id: `group:${ref.liveId}`, kind: 'shared_voicemail', label: 'Shared voicemail (group)', sublabel: ref.liveId });
+      return b.ensureNode({ id: `group:${ref.liveId}`, kind: 'shared_voicemail', label: 'Shared voicemail (group)', sublabel: groupsById?.get(ref.liveId.toLowerCase())?.name ?? ref.liveId });
     }
     const appIdentity = voiceAppIdentity(ref);
     if (appIdentity) {
@@ -1014,8 +1052,8 @@ export function buildAutoAttendantFlowGraphFromLive(
     const cq = cqByIdentity.get(key);
     if (cq && !visitedCq.has(key)) {
       visitedCq.add(key);
-      liveCqAgents(b, cq, usersByEntraId);
-      liveCqActionEdges(b, cq, usersByEntraId, resolveVoiceAppNode);
+      liveCqAgents(b, cq, usersByEntraId, groupsById);
+      liveCqActionEdges(b, cq, usersByEntraId, resolveVoiceAppNode, groupsById);
       return targetId;
     }
     const nextAa = aaByIdentity.get(key);
@@ -1137,7 +1175,7 @@ export function callFlowSummary(graph: CallFlowGraph): CallFlowSummary {
     }
     if (n.id.endsWith(':business_hours') && n.details?.length) out.hours.push({ name: ownerOf(n), lines: n.details });
     if (/:holiday\d+$/.test(n.id)) out.holidays.push({ name: n.label.replace(/^Holiday: /, ''), owner: ownerOf(n), dates: n.details ?? [] });
-    if (n.kind === 'call_queue' && isVoiceApp(n)) out.queues.push({ name: n.label, agents: n.agents?.length ?? 0, routing: n.sublabel ?? '' });
+    if (n.kind === 'call_queue' && isVoiceApp(n)) out.queues.push({ name: n.label, agents: callQueueAgentCount(n), routing: n.sublabel ?? '' });
     for (const w of n.warnings ?? []) out.warnings.push({ where: n.label, text: w.replace(/^⚠\s*/, '') });
   }
   return out;

@@ -1676,7 +1676,51 @@ export async function syncTenantGroups(s: Scoped, exec: TeamsExecutor): Promise<
   // returned something - an empty answer is more likely a hiccup than a tenant
   // with no groups at all.
   if (synced > 0) await s.deleteFrom('tenant_groups').where('synced_at', '<', syncStart).execute();
+  await syncUsedGroupMembers(s, exec);
   return synced;
+}
+
+const GROUP_ID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+/** Enough for any real site's voice apps; a tenant past this keeps the rest unread (they show without members). */
+const MAX_MEMBER_GROUPS = 300;
+const MAX_MEMBERS_PER_GROUP = 500;
+
+/**
+ * Reads the members of the groups the voice apps use: call queue agent groups and shared voicemail groups, in the design (Design & Build)
+ * and in what Teams has (Discovery's call queues and auto attendants). Any id in those rows that is a known group counts, so a new place a
+ * group can be used needs no change here. Members are people (users); a nested group is not expanded, as Teams offers calls to the group's
+ * own members. One group failing (deleted meanwhile, no permission) leaves that group unread and the rest go on.
+ */
+export async function syncUsedGroupMembers(s: Scoped, exec: TeamsExecutor): Promise<number> {
+  const [cqs, aas, live] = await Promise.all([
+    s.selectFrom('build_call_queues').select(['distribution_lists', 'overflow', 'timeout', 'no_agent_action']).execute(),
+    s.selectFrom('build_auto_attendants').select(['operator', 'default_call_flow', 'after_hours_call_flow', 'holiday_call_flows']).execute(),
+    s.selectFrom('tenant_objects').select('data').where('object_type', 'in', ['call_queue', 'auto_attendant']).where('removed_at', 'is', null).execute(),
+  ]);
+  const seen = new Set<string>();
+  for (const row of [...cqs, ...aas, ...live]) for (const m of JSON.stringify(row).match(GROUP_ID_RE) ?? []) seen.add(m.toLowerCase());
+  if (seen.size === 0) return 0;
+  const known = await s.selectFrom('tenant_groups').select('object_id').where('object_id', 'in', [...seen]).execute();
+  let read = 0;
+  for (const { object_id } of known.slice(0, MAX_MEMBER_GROUPS)) {
+    try {
+      const raw = (await exec.graphList(`/groups/${object_id}/members?$select=id,displayName,userPrincipalName`)) as {
+        '@odata.type'?: string;
+        displayName?: string | null;
+        userPrincipalName?: string | null;
+      }[];
+      const members = raw
+        .filter((m) => (m['@odata.type'] ? m['@odata.type'] === '#microsoft.graph.user' : !!m.userPrincipalName))
+        .map((m) => ({ name: m.displayName?.trim() || m.userPrincipalName || 'Unknown', upn: m.userPrincipalName ?? null }))
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .slice(0, MAX_MEMBERS_PER_GROUP);
+      await s.updateTable('tenant_groups').set({ members: jsonb(members) }).where('object_id', '=', object_id).execute();
+      read += 1;
+    } catch {
+      // best-effort, like the group list itself
+    }
+  }
+  return read;
 }
 
 /**

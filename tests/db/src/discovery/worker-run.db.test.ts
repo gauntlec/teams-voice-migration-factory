@@ -3,7 +3,7 @@
 // lose change history or get stuck in flight.
 import type { Job } from 'bullmq';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { handleTenantDiscoveryRun } from '../../../../apps/worker/src/discovery/run';
+import { handleTenantDiscoveryRun, syncTenantGroups } from '../../../../apps/worker/src/discovery/run';
 import type { EnqueueMailInput } from '../../../../apps/worker/src/mail/enqueue';
 import type { TeamsExecutor } from '../../../../apps/worker/src/teams/executor';
 import { seedConnection, seedCustomer, seedSite, seedUser, useDb, type TestCustomer } from '../helpers';
@@ -212,5 +212,40 @@ describe('discovery worker', () => {
 
     await c.s.updateTable('tenant_discovery_runs').set({ status: 'completed', finished_at: new Date().toISOString() }).where('id', '=', first.id).execute();
     await expect(insert('queued')).resolves.toBeDefined();
+  });
+
+  it('reads the members of the groups the voice apps use, and only those', async () => {
+    const c7 = await seedCustomer(handle);
+    const site = (await seedSite(c7.s, { sitecode: 'MEM01' })).id;
+    const TEAM = 'dddddddd-0000-4000-8000-000000000001';
+    const VM = 'dddddddd-0000-4000-8000-000000000002';
+    const OTHER = 'dddddddd-0000-4000-8000-000000000003';
+    await c7.s
+      .insertInto('build_call_queues')
+      .values({ site_id: site, name: 'Support', agents: '[]', distribution_lists: JSON.stringify([TEAM]), resource_accounts: '[]', overflow: JSON.stringify({ action: 'SharedVoicemail', target: VM }), timeout: {}, routing_method: 'Attendant' } as never)
+      .execute();
+    const asked: string[] = [];
+    const exec = fakeExecutor(() => [], {
+      graphList: async (path: string) => {
+        asked.push(path);
+        if (path.startsWith('/groups?')) return [TEAM, VM, OTHER].map((id, i) => ({ id, displayName: `Group ${i + 1}`, mail: null }));
+        if (path.startsWith(`/groups/${TEAM}/members`)) {
+          return [
+            { '@odata.type': '#microsoft.graph.user', displayName: 'Sam Example', userPrincipalName: 'sam@contoso.test' },
+            { '@odata.type': '#microsoft.graph.group', displayName: 'Nested group' },
+            { '@odata.type': '#microsoft.graph.user', displayName: 'Alex Example', userPrincipalName: 'alex@contoso.test' },
+          ];
+        }
+        if (path.startsWith(`/groups/${VM}/members`)) throw new Error('Request_ResourceNotFound');
+        return [];
+      },
+    } as Partial<TeamsExecutor>);
+    await syncTenantGroups(c7.s, exec);
+    const members = Object.fromEntries((await c7.s.selectFrom('tenant_groups').select(['object_id', 'members']).execute()).map((g) => [g.object_id, g.members]));
+    // people only, by name; a group that can't be read is left unread; a group no voice app uses isn't asked about
+    expect(members[TEAM]).toEqual([{ name: 'Alex Example', upn: 'alex@contoso.test' }, { name: 'Sam Example', upn: 'sam@contoso.test' }]);
+    expect(members[VM]).toBeNull();
+    expect(members[OTHER]).toBeNull();
+    expect(asked.some((p) => p.includes(OTHER))).toBe(false);
   });
 });

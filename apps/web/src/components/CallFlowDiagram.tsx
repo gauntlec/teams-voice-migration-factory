@@ -6,7 +6,7 @@ import { toPng } from 'html-to-image';
 import { jsPDF } from 'jspdf';
 import { Button, Text, Tooltip, tokens, makeStyles, mergeClasses, shorthands } from '@fluentui/react-components';
 import { ArrowDownloadRegular, ArrowDownRegular, ArrowRightRegular } from '@fluentui/react-icons';
-import { callFlowSummary, type DocumentBrandingView, type CallFlowBranch, type CallFlowGraph, type CallFlowNodeKind, type CallFlowSummary } from '@tvmf/shared';
+import { callFlowSummary, callQueueAgentCount, type DocumentBrandingView, type CallFlowBranch, type CallFlowGraph, type CallFlowNode, type CallFlowNodeKind, type CallFlowSummary } from '@tvmf/shared';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { useGroupNames } from '../hooks/useGroupNames';
@@ -20,6 +20,8 @@ const useLocalStyles = makeStyles({
   mt2: { fontSize: '10px', opacity: 0.7, marginTop: '2px', contain: 'inline-size' },
   inlineblockMt4ColoredFilledPad1px7: { display: "inline-block", marginTop: '4px', fontSize: '9px', fontWeight: 600, letterSpacing: '0.3px', textTransform: "uppercase", color: "#166534", backgroundColor: "#DCFCE7", ...shorthands.border("1px", "solid", "#86EFAC"), ...shorthands.borderRadius("999px"), ...shorthands.padding("1px", "7px") },
   agentsTitle: { fontSize: '11px', fontWeight: 700, color: '#047857', marginBottom: '2px' },
+  agentGroup: { marginTop: '6px', paddingTop: '4px', borderTop: '1px dashed #86EFAC' },
+  agentGroupName: { fontSize: '10px', fontWeight: 700, color: '#047857' },
   warning: { contain: 'inline-size', marginTop: '6px', fontSize: '10px', lineHeight: '13px', textAlign: 'left', color: '#7C2D12', backgroundColor: '#FEF3C7', ...shorthands.border('1px', 'solid', '#F59E0B'), ...shorthands.borderRadius('4px'), ...shorthands.padding('3px', '6px') },
   gridGap8: { display: "grid", ...shorthands.gap('8px') },
   w120H80: { width: '120px', height: '80px' },
@@ -53,8 +55,10 @@ const NODE_WIDTH = 200;
 const NODE_MAX_WIDTH = 420;
 /** Only until a box has been drawn and measured: the layout uses each box's real size (see FlowCanvas). */
 const NODE_HEIGHT = 52;
-/** The space between a call queue and the box of its agents under it. */
+/** The space between a call queue and the box of its agents (under it in landscape, beside it in portrait). */
 const AGENTS_GAP = 26;
+/** A call queue that has an agents box: people added one by one, or groups. */
+const hasAgentsBox = (n: CallFlowNode) => !!n.agents?.length || !!n.agentGroups?.length;
 
 const KIND_STYLE: Record<CallFlowNodeKind, { bg: string; border: string; icon: string; label: string }> = {
   auto_attendant: { bg: '#EEF2FF', border: '#4657D2', icon: '☎️', label: 'Auto attendant' },
@@ -92,9 +96,11 @@ type Point = { x: number; y: number };
 type Route = { points: Point[]; label: Point };
 
 /**
- * Where every box goes, from the boxes' MEASURED sizes (dagre only computes positions; xyflow draws). A call queue with agents takes a slot tall
- * enough for the queue and its agents' box under it, so nothing else is placed where the agents are. The first box (the front door) is then
- * centred across the diagram: vertically in landscape, horizontally in portrait.
+ * Where every box goes, from the boxes' MEASURED sizes (dagre only computes positions; xyflow draws). A call queue with agents takes a slot big
+ * enough for the queue and its agents' box, so nothing else is placed where the agents are: in landscape the agents are under the queue (its
+ * lines leave from its right), in portrait beside it on the left (its lines leave from the bottom, so they don't have to find a way round the
+ * agents - a long list of group members made them cross it). The first box (the front door) is then centred across the diagram: vertically in
+ * landscape, horizontally in portrait.
  */
 function arrange(graph: CallFlowGraph, direction: Direction, size: (id: string) => Size) {
   const g = new dagre.graphlib.Graph();
@@ -103,8 +109,15 @@ function arrange(graph: CallFlowGraph, direction: Direction, size: (id: string) 
   g.setDefaultEdgeLabel(() => ({}));
   for (const n of graph.nodes) {
     const own = size(n.id);
-    const agents = n.agents?.length ? size(agentsBoxId(n.id)) : null;
-    g.setNode(n.id, agents ? { width: Math.max(own.w, agents.w), height: own.h + AGENTS_GAP + agents.h } : { width: own.w, height: own.h });
+    const agents = hasAgentsBox(n) ? size(agentsBoxId(n.id)) : null;
+    g.setNode(
+      n.id,
+      !agents
+        ? { width: own.w, height: own.h }
+        : direction === 'TB'
+          ? { width: agents.w + AGENTS_GAP + own.w, height: Math.max(own.h, agents.h) }
+          : { width: Math.max(own.w, agents.w), height: own.h + AGENTS_GAP + agents.h },
+    );
   }
   // The label's size is passed in so the layout keeps that space free: without it a label is drawn wherever the line's middle falls, often behind a box.
   // An auto attendant's holiday, business hours and after hours boxes are kept on the row straight after it (a heavy line is kept short), not
@@ -124,12 +137,25 @@ function arrange(graph: CallFlowGraph, direction: Direction, size: (id: string) 
     }
   }
   const positions = new Map<string, { x: number; y: number }>();
+  /** How far a queue with an agents box is drawn from its slot's middle, which is where dagre planned its lines to: right in portrait, up in landscape. */
+  const queueShift = new Map<string, Point>();
   for (const n of graph.nodes) {
     const slot = g.node(n.id);
     const own = size(n.id);
     const top = rowTop.get(Math.round(slot.y)) ?? slot.y - slot.height / 2;
-    positions.set(n.id, { x: slot.x - own.w / 2, y: top });
-    if (n.agents?.length) positions.set(agentsBoxId(n.id), { x: slot.x - size(agentsBoxId(n.id)).w / 2, y: top + own.h + AGENTS_GAP });
+    if (hasAgentsBox(n) && direction === 'TB') {
+      const agents = size(agentsBoxId(n.id));
+      const left = slot.x - slot.width / 2;
+      positions.set(agentsBoxId(n.id), { x: left, y: top });
+      positions.set(n.id, { x: left + agents.w + AGENTS_GAP, y: top });
+      queueShift.set(n.id, { x: left + agents.w + AGENTS_GAP + own.w / 2 - slot.x, y: 0 });
+    } else {
+      positions.set(n.id, { x: slot.x - own.w / 2, y: top });
+      if (hasAgentsBox(n)) {
+        positions.set(agentsBoxId(n.id), { x: slot.x - size(agentsBoxId(n.id)).w / 2, y: top + own.h + AGENTS_GAP });
+        queueShift.set(n.id, { x: 0, y: top + own.h / 2 - slot.y });
+      }
+    }
   }
   // Each line's route as dagre planned it: the bends between the two boxes (round other boxes, through the gap kept for its label) and the label's
   // place on it. The line is drawn through these points, so its label sits on it.
@@ -138,20 +164,17 @@ function arrange(graph: CallFlowGraph, direction: Direction, size: (id: string) 
     const r = g.edge({ v: e.source, w: e.target }) as unknown as { x?: number; y?: number; points?: Point[] } | undefined;
     if (r && typeof r.x === 'number' && typeof r.y === 'number') routes.set(e.id, { points: (r.points ?? []).slice(1, -1), label: { x: r.x, y: r.y } });
   }
-  // In portrait a queue's own lines (overflow, time-out, no agents) leave from its side and must clear its agents' box: they run down beside it first.
-  if (direction === 'TB') {
-    const outCount = new Map<string, number>();
-    for (const e of graph.edges) {
-      const route = routes.get(e.id);
-      const agentsPos = positions.get(agentsBoxId(e.source));
-      if (!route || !agentsPos) continue;
-      const i = outCount.get(e.source) ?? 0;
-      outCount.set(e.source, i + 1);
-      const agents = size(agentsBoxId(e.source));
-      const queue = positions.get(e.source)!;
-      const side = Math.max(agentsPos.x + agents.w, queue.x + size(e.source).w) + 14 + i * 6;
-      route.points.unshift({ x: side, y: agentsPos.y + agents.h + 8 });
-    }
+  // A queue with an agents box is not at its slot's middle (beside its agents in portrait, above them in landscape), but its lines were planned
+  // to the middle: the bend next to it moves with it, so a line leaves from (or arrives at) the queue itself and runs clear of the agents, rather
+  // than down through a long list of group members.
+  for (const e of graph.edges) {
+    const route = routes.get(e.id);
+    if (!route?.points.length) continue;
+    const into = queueShift.get(e.target);
+    const last = route.points.length - 1;
+    if (into) route.points[last] = { x: route.points[last]!.x + into.x, y: route.points[last]!.y + into.y };
+    const from = queueShift.get(e.source);
+    if (from) route.points[0] = { x: route.points[0]!.x + from.x, y: route.points[0]!.y + from.y };
   }
 
   // The front door in the middle of its column (landscape) or row (portrait), rather than level with the first of its branches.
@@ -188,10 +211,12 @@ interface BoxData extends Record<string, unknown> {
   border: string;
   inPos?: Position;
   outPos?: Position;
-  /** A call queue with agents: the arrow down to them leaves from the bottom. */
+  /** A call queue with agents: the arrow to them leaves from the bottom (landscape) or the left (portrait). */
   down?: boolean;
-  /** The agents' box: the arrow from its queue arrives at the top. */
+  side?: boolean;
+  /** The agents' box: the arrow from its queue arrives at the top (landscape) or the right (portrait). */
   top?: boolean;
+  sideIn?: boolean;
   /** The box has detail lines: as wide as its longest line (NODE_WIDTH to NODE_MAX_WIDTH) rather than fixed at NODE_WIDTH. */
   wide?: boolean;
   /** Call Flows (preview) canvas: the box being edited, and whether a click opens its panel. */
@@ -226,9 +251,11 @@ function FlowBox({ data }: NodeProps) {
     >
       {d.inPos && <Handle type="target" id="in" position={d.inPos} style={HIDDEN_HANDLE} isConnectable={false} />}
       {d.top && <Handle type="target" id="top" position={Position.Top} style={HIDDEN_HANDLE} isConnectable={false} />}
+      {d.sideIn && <Handle type="target" id="sideIn" position={Position.Right} style={HIDDEN_HANDLE} isConnectable={false} />}
       {d.content}
       {d.outPos && <Handle type="source" id="out" position={d.outPos} style={HIDDEN_HANDLE} isConnectable={false} />}
       {d.down && <Handle type="source" id="down" position={Position.Bottom} style={HIDDEN_HANDLE} isConnectable={false} />}
+      {d.side && <Handle type="source" id="side" position={Position.Left} style={HIDDEN_HANDLE} isConnectable={false} />}
     </div>
   );
 }
@@ -648,7 +675,8 @@ function buildElements(
   const edges: Edge[] = [];
   for (const n of graph.nodes) {
     const style = KIND_STYLE[n.kind];
-    const hasAgents = !!n.agents?.length;
+    const hasAgents = hasAgentsBox(n);
+    const beside = hasAgents && direction === 'TB';
     nodes.push({
       id: n.id,
       type: 'box',
@@ -659,9 +687,9 @@ function buildElements(
         border: style.border,
         wide: !!n.details?.length,
         inPos,
-        // In portrait the agents sit where a queue's other lines would leave from, so those leave from its side instead.
-        outPos: hasAgents && direction === 'TB' ? Position.Right : outPos,
-        down: hasAgents,
+        outPos,
+        down: hasAgents && !beside,
+        side: beside,
         selected: !!editing && editing.selectedId === n.id,
         clickable: !!editing,
         content: (
@@ -698,7 +726,8 @@ function buildElements(
       } satisfies BoxData,
     });
     if (hasAgents) {
-      const agents = n.agents!;
+      const agents = n.agents ?? [];
+      const groups = n.agentGroups ?? [];
       nodes.push({
         id: agentsBoxId(n.id),
         type: 'box',
@@ -707,16 +736,39 @@ function buildElements(
         data: {
           bg: KIND_STYLE.person.bg,
           border: KIND_STYLE.person.border,
-          top: true,
+          top: !beside,
+          sideIn: beside,
+          wide: groups.length > 0,
           clickable: !!editing,
           content: (
             <div>
               <div className={ls.agentsTitle}>
-                {KIND_STYLE.person.icon} Agents ({agents.length})
+                {KIND_STYLE.person.icon} Agents ({callQueueAgentCount(n)})
               </div>
               {agents.map((a, i) => (
                 <div key={i} className={ls.detail}>
                   {a}
+                </div>
+              ))}
+              {groups.map((g, i) => (
+                <div key={`g${i}`} className={ls.agentGroup}>
+                  <div className={ls.agentGroupName}>
+                    Group: {g.name}
+                    {g.members ? ` (${g.members.length})` : ''}
+                  </div>
+                  {g.members ? (
+                    g.members.length ? (
+                      g.members.map((m, j) => (
+                        <div key={j} className={ls.detail}>
+                          {m}
+                        </div>
+                      ))
+                    ) : (
+                      <div className={ls.detail}>No members</div>
+                    )
+                  ) : (
+                    <div className={ls.mt2}>Members not read yet: connect Microsoft Graph on Discovery and run it again</div>
+                  )}
                 </div>
               ))}
             </div>
@@ -726,9 +778,9 @@ function buildElements(
       edges.push({
         id: `agents:${n.id}`,
         source: n.id,
-        sourceHandle: 'down',
+        sourceHandle: beside ? 'side' : 'down',
         target: agentsBoxId(n.id),
-        targetHandle: 'top',
+        targetHandle: beside ? 'sideIn' : 'top',
         type: 'flow',
         hidden: true,
         data: { color: AGENTS_COLOR },

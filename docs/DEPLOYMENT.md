@@ -335,7 +335,11 @@ groups whose members answer, picked from Discovery's group list (`tenant_groups`
 `-DistributionLists`. Null = not managed (Teams keeps its own groups); an empty list removes the live ones with an explicit `@()`. Compared
 with live in any order. Populate / Refresh from Teams imports `DistributionLists`, and takes the queue's people from `Users` rather than
 `Agents` when it has groups (`Agents` also lists every group member). A group not in the group list is a warning on the plan and a
-`call_queue_group_unknown` validation issue. The diagrams list each group in the queue's agents box as "Group: name" (or its id).
+`call_queue_group_unknown` validation issue. The diagrams list each group in the queue's agents box as "Group: name" (or its id), with the group's members under it when Discovery has
+read them (see DISCOVERY.md, "Microsoft 365 groups"). In portrait the agents box sits beside the queue, on its left, so the queue's own lines
+(overflow, time-out, no agents) leave from its bottom without crossing a long list of members; in landscape it stays under the queue. The
+Service Handover pack builds the same diagram from what Teams has and names groups on the server, so its picture matches Design & Build's
+"View diagram".
 Teams channels (`-ChannelId`) are not modelled.
 
 **On the call flow diagrams** (Design & Build and Discovery, `call-flow-graph.ts`): the settings that change what a caller meets are drawn,
