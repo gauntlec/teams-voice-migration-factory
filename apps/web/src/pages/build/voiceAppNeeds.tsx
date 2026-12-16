@@ -39,8 +39,8 @@ export function useVoiceAppNeeds(base: string, tid: string | null | undefined, s
  * The Needs cell of an auto attendant or call queue: a short summary that opens the list of what it needs (the queues and
  * attendants it sends calls to, its voicemail groups and resource accounts), each with whether it is ready, and "Deploy with what
  * it needs", which opens the Deployment page for the site. Ticking the voice app there brings in everything it needs that is not in
- * Teams yet ("included automatically", expandScopeWithDependencies). The link also carries the rows as ?select=, for the Deployment
- * page to tick on arrival.
+ * Teams yet ("included automatically", expandScopeWithDependencies). The link also carries the rows as ?select=, and the Deployment
+ * page ticks them on arrival (lib/deploySelect.ts).
  */
 export function VoiceAppNeedsCell({ name, needs, siteId, canDeploy }: { name: string; needs: VoiceAppNeeds | undefined; siteId: string; canDeploy: boolean }) {
   const s = useStyles();
@@ -95,8 +95,8 @@ export function VoiceAppNeedsCell({ name, needs, siteId, canDeploy }: { name: st
         {canDeploy && toDeploy && (
           <Text size={200} className={s.muted}>
             {others > 0
-              ? `Opens Deployment for this site. Tick ${name} there and the ${others} row${others === 1 ? '' : 's'} it needs that ${others === 1 ? "isn't" : "aren't"} in Teams yet come${others === 1 ? 's' : ''} with it ("included automatically"), all in one run: resource accounts, then call queues, then auto attendants.`
-              : `Opens Deployment for this site. Tick ${name} there to deploy it.`}
+              ? `Opens Deployment for this site with ${name} and the ${others} row${others === 1 ? '' : 's'} it needs that ${others === 1 ? "isn't" : "aren't"} in Teams yet already ticked. What-If or Deploy selected sends them in one run: resource accounts, then call queues, then auto attendants.`
+              : `Opens Deployment for this site with ${name} already ticked, ready for What-If or Deploy selected.`}
           </Text>
         )}
       </PopoverSurface>
