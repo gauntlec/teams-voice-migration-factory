@@ -456,10 +456,12 @@ a resource account by its account in Discovery's user list. Rules: `voiceAppNeed
 (pure, unit-tested); data: `siteVoiceAppNeeds` in `packages/db/src/voice-app-needs.ts`; API:
 `GET /t/:id/build/voice-apps/needs?siteId=` (`build:read`). Read again after any change made on the page.
 
-**Deploy with what it needs** (in the Needs list) opens Deployment for the site. Ticking the voice app there brings in what it
-needs that is not in Teams yet ("included automatically", above), all in one run. A new resource account still only goes in the
-exported script (the two-phase gate below). The link also carries the rows as `?select=` for the Deployment page to tick on
-arrival; the Deployment page does not read it yet (a one-line follow-up).
+**Deploy with what it needs** (in the Needs list) opens Deployment for the site with the voice app and the rows it needs that are
+not in Teams yet already ticked, so What-If or Deploy selected sends them in one run. The link carries the rows as `?select=`; the
+Deployment page ticks those that are in its list of changes and selectable now (not still being sent or read back), then drops the
+parameter so a reload doesn't tick them again (`apps/web/src/lib/deploySelect.ts`). Ticking only the voice app by hand still
+brings in what it needs ("included automatically", above). A new resource account still only goes in the exported script (the
+two-phase gate below).
 
 **Refresh from Teams** (one row) and **Refresh all voice apps on this site** (above both tables) re-read auto attendants and call
 queues made from a discovered voice app from what the last Discovery sync stored (`populateStructuredFromLive`), replacing their

@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { HandsetInstallCard } from './site/siteHandsets';
+import { rowIdsFromSelectParam, rowsToTick } from '../lib/deploySelect';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link as RouterLink, useParams, useSearchParams } from 'react-router';
 import {
@@ -346,7 +347,7 @@ export function DeploymentSiteWorkspace() {
   const canDryRun = can('deployment:dryrun');
   const canExecute = can('deployment:execute');
 
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [tab, setTab] = useState<'changes' | 'drift' | 'history' | 'handsets'>(() => {
     const t = searchParams.get('tab');
     return t === 'drift' || t === 'handsets' ? t : 'changes';
@@ -402,6 +403,26 @@ export function DeploymentSiteWorkspace() {
         `${base}/preview?siteId=${siteId}&sheets=${DEPLOYMENT_SHEETS.join(',')}`,
       ),
   });
+
+  // Arriving from Design & Build's "Deploy with what it needs": tick the voice app and the rows it needs (?select=) once the list of
+  // changes has loaded, then drop the parameter so a reload doesn't tick them again.
+  const wantedRowIds = useRef<string[] | null>(null);
+  if (wantedRowIds.current === null) wantedRowIds.current = rowIdsFromSelectParam(searchParams.get('select'));
+  useEffect(() => {
+    const wanted = wantedRowIds.current;
+    if (!wanted?.length || !preview.data) return;
+    wantedRowIds.current = [];
+    const tick = rowsToTick(wanted, preview.data.filter((r) => r.activity !== 'deploying' && r.activity !== 'checking'));
+    if (tick.length) setSelectedRowIds(new Set(tick));
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete('select');
+        return next;
+      },
+      { replace: true },
+    );
+  }, [preview.data, setSearchParams]);
 
   const deployments = useQuery({
     queryKey: ['deployments', tid, siteId],
