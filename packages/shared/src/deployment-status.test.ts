@@ -125,3 +125,34 @@ describe('which runs the screen shows', () => {
     expect(runsSignature([run({ verification: { status: 'pending', startedAt: ago(1) } })], now)).toBe(before);
   });
 });
+
+describe('a run stopped with Stop', () => {
+  it('says it is stopping while the command in progress finishes', () => {
+    const m = runMessage(run({ status: 'running', changes_done: 3, stop_requested_at: ago(1000), stopped_by_name: 'Alex Example' }), now);
+    expect(m).toMatchObject({ tone: 'progress', title: 'Stopping…' });
+    expect(m.detail).toBe('Alex Example pressed Stop. The run stops once the command running now has finished. 3 changes done so far.');
+    expect(runStatusLabel(run({ status: 'running', stop_requested_at: ago(1000) }))).toEqual({ label: 'stopping', tone: 'warning' });
+  });
+
+  it('says who stopped a live run, what it did first, and to run Discovery before deploying again', () => {
+    const r = run({ status: 'cancelled', summary: { applied: 2, failed: 1, skipped: 0, whatif: 0 }, stop_requested_at: ago(2000), stopped_by_name: 'Alex Example' });
+    const m = runMessage(r, now);
+    expect(m.tone).toBe('warning');
+    expect(m.title).toBe('Deployment stopped');
+    expect(m.detail).toContain('Stopped by Alex Example. 2 changes applied, 1 failed before it stopped.');
+    expect(m.detail).toContain('Run Discovery and check Planned changes before deploying again.');
+    expect(runStatusLabel(r)).toEqual({ label: 'stopped', tone: 'warning' });
+    expect(runStage(r, now)).toBe('finished');
+    expect(runsToShow([r], new Set(), now)).toHaveLength(1);
+  });
+
+  it('says a stopped What-If sent nothing', () => {
+    expect(runMessage(run({ mode: 'dry_run', status: 'cancelled', stop_requested_at: ago(1), stopped_by_name: null }), now)).toMatchObject({ title: 'What-If stopped', detail: expect.stringMatching(/^Stopped\. Nothing was sent to Teams/) });
+  });
+
+  it('still calls a scheduled run cancelled before it started just that', () => {
+    const r = run({ status: 'cancelled', summary: {}, run_at: ago(1000) });
+    expect(runMessage(r, now)).toMatchObject({ tone: 'info', title: 'Scheduled run cancelled' });
+    expect(runStatusLabel(r)).toEqual({ label: 'cancelled', tone: 'informative' });
+  });
+});

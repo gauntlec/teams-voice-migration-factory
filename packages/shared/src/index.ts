@@ -7,6 +7,7 @@ export * from './deployment';
 export * from './deployment-verify';
 export * from './deployment-rollback';
 export * from './deployment-status';
+export * from './deployment-live';
 export * from './aa-live-parse';
 export * from './call-flow-graph';
 export * from './color';

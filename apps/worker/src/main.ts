@@ -50,6 +50,7 @@ import { PwshTeamsExecutor } from './teams/pwsh-executor';
 import { CustomerBeingDeletedError, refuseJobForDeletedCustomer, releaseTenantSessions } from './tenant-release';
 import { handleTenantDiscoveryRun, syncTenantGroups } from './discovery/run';
 import { resolveAudioPlaceholders as resolveAudioPlaceholdersFor } from './deployment-audio';
+import { invokeUnlessStopped, RunStopped, stopGuard } from './deployment-stop';
 import { beforeStateResolver, planIdentityRows, planResourceAccountRows, verifyDeployment } from './deployment-verify';
 import { renderEmail } from './mail/templates';
 import type { EmailBranding } from './mail/layout';
@@ -616,6 +617,10 @@ async function handleDeploymentRun(job: Job) {
     if (mode === 'execute') await withConnectionLock(connectionId, () => runDeployment(exec));
     else await runDeployment(exec);
   } catch (err) {
+    if (err instanceof RunStopped) {
+      await finishStoppedRun(err);
+      return;
+    }
     // A run that throws (e.g. a pwsh command timeout - see pwsh-executor.ts)
     // must still leave `deployments` in a terminal state. Without this, the
     // row is orphaned at 'running' forever: confirmed live in production,
@@ -631,6 +636,7 @@ async function handleDeploymentRun(job: Job) {
         status: 'failed',
         finished_at: new Date().toISOString(),
         summary: { ...counts, total: seq },
+        current_step: null,
       })
       .where('id', '=', deploymentId)
       .execute();
@@ -699,6 +705,49 @@ async function handleDeploymentRun(job: Job) {
     }
   }
 
+  /**
+   * Stop was pressed (deployment-stop.ts): the run ends as 'cancelled' with what it did so far, and the person who ran it is told,
+   * as for any finished run. The re-check in Teams is not run: Stop means "send nothing more", and the advice is to run Discovery
+   * before deploying again, which reads everything back anyway. The drift counts are worked out again (no PowerShell), so the rows
+   * this run did apply show as waiting for Discovery.
+   */
+  async function finishStoppedRun(stop: RunStopped) {
+    const who = stop.stoppedBy
+      ? await platformDb(db).selectFrom('users').select(['display_name', 'email']).where('id', '=', stop.stoppedBy).executeTakeFirst().catch(() => undefined)
+      : undefined;
+    const message = `Stopped by ${who?.display_name || who?.email || 'someone on the team'}.`;
+    // eslint-disable-next-line no-console
+    console.log(`[deployment ${deploymentId}] ${mode} stopped after ${seq} change(s)`, counts);
+    if (scriptLines.length) {
+      await scoped
+        .insertInto('deployment_scripts')
+        .values({ deployment_id: deploymentId, filename: `deployment-${deploymentId}.ps1`, kind: 'ps1', content: renderExportScript(scriptLines, { deploymentId }) })
+        .execute()
+        .catch(() => undefined);
+    }
+    await scoped
+      .updateTable('deployments')
+      .set({ status: 'cancelled', finished_at: new Date().toISOString(), summary: { ...counts, total: seq }, current_step: null })
+      .where('id', '=', deploymentId)
+      .where('status', '=', 'running')
+      .execute();
+    if (mode === 'execute') await computeSiteDrift(scoped, scope.siteId).catch(() => undefined);
+    await notifyDeploymentRunComplete(scoped, { tenantId, siteId: scope.siteId, deploymentId, operatorUserId, mode, startedAt, counts, total: seq, failures, errorMessage: message, stopped: true });
+    if (scope.serviceRequestId) {
+      await recordServiceRequestRun(db, enqueueMail, {
+        tenantId,
+        schema,
+        serviceRequestId: scope.serviceRequestId,
+        deploymentId,
+        operatorUserId,
+        mode,
+        counts,
+        errorMessage: `${message} The run stopped part way.`,
+        ...(scope.agentId && scope.proposalId ? { agent: { agentId: scope.agentId, proposalId: scope.proposalId } } : {}),
+      });
+    }
+  }
+
   async function runDeployment(exec: TeamsExecutor) {
     // Re-checked fresh here rather than trusted from the queued job payload,
     // so toggling this off/on always takes effect on the next cmdlet, even
@@ -717,6 +766,8 @@ async function handleDeploymentRun(job: Job) {
       .execute();
 
     const whatIf = mode === 'dry_run';
+    // The Live window's current command, and Stop (deployment-stop.ts).
+    const live = stopGuard(scoped, deploymentId);
 
   /**
    * Records one cmdlet's outcome as a deployment_changes row. `before` is what
@@ -787,21 +838,26 @@ async function handleDeploymentRun(job: Job) {
    * live, worth a crossRef refresh - see refreshCrossRefEntry.
    */
   // Redirect audio prompts not yet in Teams are imported in this run (deployment-audio.ts).
-  const resolveAudioPlaceholders = (call: CmdletInvocation) => resolveAudioPlaceholdersFor(scoped, exec, whatIf || teamsReadOnly, call, record);
+  const resolveAudioPlaceholders = (call: CmdletInvocation) => resolveAudioPlaceholdersFor(scoped, exec, whatIf || teamsReadOnly, call, record, live.beforeCommand);
 
   const runCall = async (call: CmdletInvocation, before?: Record<string, unknown>) => {
     if (call.deferred) {
+      await live.beforeCommand(call);
       const res = { result: 'whatif' as const, before: {}, after: {}, message: 'Deferred - needs manual licensing before rerunning.' };
       await record(call, res, before);
       return res.result;
     }
     if (teamsReadOnly) {
+      await live.beforeCommand(call);
       const res = { result: 'whatif' as const, before: {}, after: {}, message: 'Tenant is read-only - cmdlet not sent to Microsoft Teams.' };
       await record(call, res, before);
       return res.result;
     }
-    const res = await exec.invoke(call, { whatIf });
-    await record(call, res, before);
+    // Shown in the Live window while it runs; Stop takes effect here, before the command is sent, never part way through one.
+    const res = await invokeUnlessStopped(exec, call, { whatIf }, live.beforeCommand, async (r) => {
+      await record(call, r, before);
+      await live.clearStep();
+    });
     return res.result;
   };
 
@@ -1037,7 +1093,11 @@ async function handleDeploymentRun(job: Job) {
         }
         // Redirect audio prompts not yet in Teams are imported first, in this run (they must be used within 48 hours).
         const { call, imported } = await resolveAudioPlaceholders(planned);
-        const result = await runCall(call);
+        const result = await runCall(call).catch(async (e: unknown) => {
+          // Stopped before the queue command went out: the prompts just imported will never be used, so forget them too.
+          if (e instanceof RunStopped && imported.length) await scoped.updateTable('voice_audio_files').set({ teams_audio_file_id: null, imported_at: null }).where('id', 'in', imported).execute();
+          throw e;
+        });
         // An import the queue never took would be deleted by Teams: forget it so the next run imports again.
         if (result !== 'applied' && imported.length) await scoped.updateTable('voice_audio_files').set({ teams_audio_file_id: null, imported_at: null }).where('id', 'in', imported).execute();
         if (call.cmdlet === 'New-CsCallQueue' && result === 'applied') created = true;
@@ -1154,14 +1214,17 @@ async function handleDeploymentRun(job: Job) {
       .execute();
   }
 
+  // Only a run still running is marked done: nothing else may have ended it meanwhile.
   await scoped
     .updateTable('deployments')
     .set({
       status: 'completed',
       finished_at: new Date().toISOString(),
       summary: { ...counts, total: seq },
+      current_step: null,
     })
     .where('id', '=', deploymentId)
+    .where('status', '=', 'running')
     .execute();
 
   // eslint-disable-next-line no-console
@@ -1217,6 +1280,8 @@ async function notifyDeploymentRunComplete(
     failures: DeploymentCompletedContext['failures'];
     /** Set when the run itself didn't finish (e.g. a cmdlet timeout) - drives `outcome: 'failed'`. */
     errorMessage?: string;
+    /** Stop was pressed: `outcome: 'stopped'`, and errorMessage says who. */
+    stopped?: boolean;
   },
 ): Promise<void> {
   try {
@@ -1244,7 +1309,7 @@ async function notifyDeploymentRunComplete(
       siteName: site?.name ?? site?.sitecode ?? 'the site',
       sitecode: site?.sitecode ?? '',
       mode: args.mode,
-      outcome: args.errorMessage ? 'failed' : args.counts.failed > 0 ? 'completed_with_errors' : 'completed',
+      outcome: args.stopped ? 'stopped' : args.errorMessage ? 'failed' : args.counts.failed > 0 ? 'completed_with_errors' : 'completed',
       durationText,
       total: args.total,
       applied: args.counts.applied,

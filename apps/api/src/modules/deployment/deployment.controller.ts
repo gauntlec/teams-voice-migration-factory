@@ -3,6 +3,7 @@ import type { Response } from 'express';
 import {
   can,
   createDeploymentSchema,
+  deploymentChangesQuerySchema,
   deploymentPreviewQuerySchema,
   deploymentDriftQuerySchema,
   type DeploymentDriftQuery,
@@ -10,6 +11,7 @@ import {
   listDeploymentsQuerySchema,
   startConnectionSchema,
   type CreateDeploymentInput,
+  type DeploymentChangesQuery,
   type DeploymentPreviewQuery,
   type GenerateDeploymentDocumentInput,
   type ListDeploymentsQuery,
@@ -116,10 +118,18 @@ export class DeploymentController {
     return this.svc.cancelScheduled(t, user, id);
   }
 
+  /** Stop a running run before its next command (docs/DEPLOYMENT.md "Stopping a run"). The engineer who started it, or a Super Admin. */
+  @Post(':id/stop')
+  @RequirePermission('deployment:execute')
+  stop(@TenantCtx() t: TenantContext, @CurrentUser() user: AuthedUser, @Param('id') id: string) {
+    return this.svc.requestStop(t, user, id);
+  }
+
+  /** ?afterSeq=N returns only the changes after N, for the Live window. */
   @Get(':id/changes')
   @RequirePermission('deployment:read')
-  changes(@TenantCtx() t: TenantContext, @Param('id') id: string) {
-    return this.svc.changes(t, id);
+  changes(@TenantCtx() t: TenantContext, @Param('id') id: string, @Query(new ZodBody(deploymentChangesQuerySchema)) query: DeploymentChangesQuery) {
+    return this.svc.changes(t, id, query.afterSeq);
   }
 
   /** Download the reverse script for a live run - never executed by Voxshift. See docs/DEPLOYMENT.md "Rolling back". */

@@ -14,6 +14,8 @@ export async function resolveAudioPlaceholders(
   dryRun: boolean,
   call: CmdletInvocation,
   record: (call: CmdletInvocation, res: CmdletResult) => Promise<void>,
+  /** Runs before each import: shows it in the Live window, and throws RunStopped if Stop was pressed (deployment-stop.ts). */
+  beforeImport?: (call: CmdletInvocation) => Promise<void>,
 ): Promise<{ call: CmdletInvocation; imported: string[] }> {
   const imported: string[] = [];
   if (dryRun || !exec.importAudioFile) return { call, imported };
@@ -24,6 +26,14 @@ export async function resolveAudioPlaceholders(
     const file = await s.selectFrom('voice_audio_files').select(['id', 'filename', 'content']).where('id', '=', m[1]!).executeTakeFirst();
     if (!file) continue;
     const importCall: CmdletInvocation = { cmdlet: 'Import-CsOnlineAudioFile', parameters: { ApplicationId: 'HuntGroup', FileName: file.filename }, objectType: call.objectType, objectId: call.objectId };
+    // Outside the try: a stop must end the run, not be recorded as a failed import. What this call already imported is forgotten
+    // first, as when the queue command fails, since no queue will use it.
+    try {
+      await beforeImport?.(importCall);
+    } catch (e) {
+      if (imported.length) await s.updateTable('voice_audio_files').set({ teams_audio_file_id: null, imported_at: null }).where('id', 'in', imported).execute();
+      throw e;
+    }
     try {
       const id = await exec.importAudioFile('HuntGroup', file.filename, file.content);
       await record(importCall, { result: 'applied', before: {}, after: { Id: id } });

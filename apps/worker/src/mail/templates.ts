@@ -2,6 +2,7 @@ import {
   BUG_STATUS_LABELS,
   SR_STATUS_CUSTOMER_LABELS,
   FEATURE_STATUS_LABELS,
+  STOPPED_ADVICE,
   type BugReportStatusChangedContext,
   type BoardReplyContext,
   type DeploymentCompletedContext,
@@ -301,6 +302,7 @@ function scheduledReport(c: ScheduledReportContext, branding?: EmailBranding): R
 }
 
 function deploymentCompleted(c: DeploymentCompletedContext, branding?: EmailBranding): RenderedEmail {
+  if (c.outcome === 'stopped') return deploymentStopped(c, branding);
   const failed = c.outcome === 'failed';
   const withErrors = c.outcome === 'completed_with_errors';
   const whatIf = c.mode === 'dry_run';
@@ -357,6 +359,36 @@ function deploymentCompleted(c: DeploymentCompletedContext, branding?: EmailBran
   };
 
   return { subject, html: renderHtml(layout, branding), text: renderText(layout) };
+}
+
+/** A run someone stopped with Stop on the Deployment page: who, what it did first, and what to do before deploying again. */
+function deploymentStopped(c: DeploymentCompletedContext, branding?: EmailBranding): RenderedEmail {
+  const whatIf = c.mode === 'dry_run';
+  const runName = whatIf ? 'What-If' : 'Deployment';
+  const runPhrase = whatIf ? 'What-If run' : 'deployment';
+  const summaryLine = `applied:${c.applied}  whatif:${c.whatif}  skipped:${c.skipped}  failed:${c.failed}`;
+  const intro = [
+    `The ${runPhrase} you ran for ${c.siteName} (${c.sitecode}) at ${c.customerName} was stopped before it finished.`,
+    ...(c.errorMessage ? [c.errorMessage] : []),
+    `${c.total} change${c.total === 1 ? '' : 's'} processed before it stopped · ran for ${c.durationText}.`,
+    whatIf ? 'Nothing was sent to Teams.' : STOPPED_ADVICE,
+  ];
+  const outro: string[] = [];
+  if (c.failures.length) {
+    outro.push('What failed, and why:');
+    for (const f of c.failures) outro.push(`${f.object} · ${f.cmdlet} — ${f.message}`);
+  }
+  outro.push('You are receiving this because you ran this deployment.');
+  const layout: LayoutInput = {
+    previewText: `${runName} for ${c.siteName} was stopped.`,
+    eyebrow: runName,
+    heading: `${runName} stopped — ${c.siteName}`,
+    intro,
+    callout: { label: 'Done before it stopped', value: summaryLine },
+    cta: { label: 'Open Deployment', url: c.runUrl },
+    outro,
+  };
+  return { subject: `${runName} stopped — ${c.siteName}`, html: renderHtml(layout, branding), text: renderText(layout) };
 }
 
 const STATUS_LABEL: Record<PortDocumentItemSummary['status'], string> = {

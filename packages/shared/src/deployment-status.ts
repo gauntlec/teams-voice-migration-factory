@@ -23,7 +23,18 @@ export interface DeploymentRunStatus {
   finished_at?: string | null;
   /** how many changes have gone out so far, while it is running */
   changes_done?: number;
+  /** Stop was pressed (migration 0112): the run stops before its next command, then ends as 'cancelled'. */
+  stop_requested_at?: string | null;
+  /** who pressed Stop, by name, added by the API */
+  stopped_by_name?: string | null;
 }
+
+/** A run that was stopped part way with Stop, as against a scheduled run cancelled before it started. */
+export const wasStopped = (r: Pick<DeploymentRunStatus, 'status' | 'stop_requested_at'>) => r.status === 'cancelled' && !!r.stop_requested_at;
+
+/** What the screen and the email say to do after a run was stopped part way. */
+export const STOPPED_ADVICE =
+  'Anything already done stays done, and an object may be half set up (for example a queue created but its resource account not linked). Run Discovery and check Planned changes before deploying again.';
 
 export type RunStage = 'scheduled' | 'starting' | 'running' | 'checking' | 'finished';
 
@@ -93,6 +104,10 @@ export function runMessage(r: DeploymentRunStatus, now = Date.now()): RunMessage
   if (stage === 'starting') return { tone: 'progress', title: live ? 'Starting the live deployment…' : 'Starting the What-If…', detail: 'Waiting for the sign-in to the customer tenant to be free.' };
   if (stage === 'running') {
     const done = r.changes_done ?? 0;
+    if (r.stop_requested_at) {
+      const by = r.stopped_by_name ? ` ${r.stopped_by_name} pressed Stop.` : '';
+      return { tone: 'progress', title: 'Stopping…', detail: `${by} The run stops once the command running now has finished. ${changes(done)} done so far.`.trim() };
+    }
     if (!live) return { tone: 'progress', title: 'What-If running…', detail: `${changes(done)} worked out so far. Nothing is sent to Teams.` };
     return { tone: 'progress', title: 'Deploying to Teams…', detail: `${changes(done)} sent so far. This keeps running if you leave this page.` };
   }
@@ -103,6 +118,13 @@ export function runMessage(r: DeploymentRunStatus, now = Date.now()): RunMessage
       detail: `${changes(applied)} sent${failed ? `, ${failed} failed` : ''}${skipped ? `, ${skipped} not deployed` : ''}. Voxshift waits about a minute, then reads them back from Teams. Don't deploy these again: they show as "checking Teams" until this finishes.`,
     };
   }
+  if (wasStopped(r)) {
+    const by = r.stopped_by_name ? `Stopped by ${r.stopped_by_name}.` : 'Stopped.';
+    if (!live) return { tone: 'warning', title: 'What-If stopped', detail: `${by} Nothing was sent to Teams. Run the What-If again to see everything it would do.` };
+    const done = `${changes(applied)} applied${failed ? `, ${failed} failed` : ''}${skipped ? `, ${skipped} not deployed` : ''} before it stopped.`;
+    return { tone: 'warning', title: 'Deployment stopped', detail: `${by} ${done} ${STOPPED_ADVICE}` };
+  }
+  if (r.status === 'cancelled') return { tone: 'info', title: 'Scheduled run cancelled', detail: 'It was cancelled before it started. Nothing was sent to Teams.' };
   if (r.status === 'failed') return { tone: 'error', title: live ? 'The deployment did not finish' : 'The What-If did not finish', detail: 'See Run history for what was done before it stopped.' };
   const notDeployed = skipped ? `, ${skipped} not deployed` : '';
   if (!live) {
@@ -138,10 +160,12 @@ export function runMessage(r: DeploymentRunStatus, now = Date.now()): RunMessage
 }
 
 /** The Run history's status badge: failures and anything not deployed are named, so a run with either never reads as a clean "completed". */
-export function runStatusLabel(r: Pick<DeploymentRunStatus, 'mode' | 'status' | 'summary' | 'run_at'>): { label: string; tone: 'success' | 'danger' | 'warning' | 'informative' } {
+export function runStatusLabel(r: Pick<DeploymentRunStatus, 'mode' | 'status' | 'summary' | 'run_at' | 'stop_requested_at'>): { label: string; tone: 'success' | 'danger' | 'warning' | 'informative' } {
   const failed = r.summary?.failed ?? 0;
   const skipped = r.summary?.skipped ?? 0;
   if (r.status === 'failed') return { label: 'failed', tone: 'danger' };
+  if (wasStopped(r)) return { label: 'stopped', tone: 'warning' };
+  if (r.status === 'running' && r.stop_requested_at) return { label: 'stopping', tone: 'warning' };
   if (r.status === 'completed') {
     const parts = [failed ? `${failed} failed` : '', skipped ? `${skipped} not deployed` : ''].filter(Boolean);
     if (parts.length) return { label: `completed, ${parts.join(', ')}`, tone: failed ? 'danger' : 'warning' };

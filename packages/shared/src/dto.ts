@@ -343,6 +343,12 @@ export const listDeploymentsQuerySchema = z.object({
 });
 export type ListDeploymentsQuery = z.infer<typeof listDeploymentsQuerySchema>;
 
+/** GET deployments/:id/changes. afterSeq: only the changes after this one, for the Live window, which asks every 2 seconds. */
+export const deploymentChangesQuerySchema = z.object({
+  afterSeq: z.coerce.number().int().min(0).optional(),
+});
+export type DeploymentChangesQuery = z.infer<typeof deploymentChangesQuerySchema>;
+
 /** rowIds omitted = generate for the whole site. */
 export const generateDeploymentDocumentSchema = z.object({
   rowIds: z.array(z.guid()).optional(),
