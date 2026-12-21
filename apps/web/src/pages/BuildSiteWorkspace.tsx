@@ -30,6 +30,7 @@ import { AccessDialog } from './build/accessDialog';
 import { SharedCallingPopulateButton } from './build/sharedCallingPopulate';
 import { E911BuildTab } from './build/e911Tab';
 import { E911PoliciesTab } from './build/e911PoliciesTab';
+import { BuildExportButton } from './build/buildExport';
 
 const useLocalStyles = makeStyles({
   statusWithAction: { display: 'inline-flex', alignItems: 'center', gap: '6px' },
@@ -367,6 +368,9 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
   const [usersSelected, setUsersSelected] = useState<Set<string>>(new Set());
   const [usersHandset, setUsersHandset] = useState<HandsetListFilter>('');
   const [capsSelected, setCapsSelected] = useState<Set<string>>(new Set());
+  // The lists' search text, so Export to Excel exports what the list shows.
+  const [usersSearch, setUsersSearch] = useState('');
+  const [capsSearch, setCapsSearch] = useState('');
   const [bulkOpen, setBulkOpen] = useState<'users' | 'caps' | null>(null);
   const [bulkError, setBulkError] = useState<string | null>(null);
   const bulkSave = useMutation({
@@ -439,6 +443,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
     if (v.startsWith('live:')) return 'In Teams only';
     return placesQ.data?.find((c) => c.value === v)?.label ?? 'Not found';
   };
+  const exportEmergencyPlace = e911On ? (r: Record<string, unknown>) => emergencyPlaceLabel(r as Row) : undefined;
   const e911Columns = e911On ? [{ key: 'emergency_place', label: 'Emergency location', render: emergencyPlaceLabel, sortValue: emergencyPlaceLabel }] : [];
   const e911Fields: FieldDef[] = e911On
     ? [{ key: 'emergency_place', label: "Emergency location (empty = the site's default: main address, whole building)", type: 'ref', choices: emergencyPlaceChoices, full: true }]
@@ -739,9 +744,19 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
           selectable={siteTools}
           selected={usersSelected}
           onSelectedChange={setUsersSelected}
+          onSearchChange={setUsersSearch}
           headerActions={
             <>
               <HandsetListFilterDropdown value={usersHandset} onChange={setUsersHandset} />
+              <BuildExportButton
+                kind="users"
+                endpoint={`${base}/users`}
+                params={{ ...listParams, handset: usersHandset || undefined }}
+                search={usersSearch}
+                selected={usersSelected}
+                sitecode={site.sitecode}
+                emergencyPlace={exportEmergencyPlace}
+              />
               {siteTools && (
               <>
                 <Button size="small" onClick={() => setQuickAdd('users')}>
@@ -826,8 +841,19 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
           selectable={siteTools}
           selected={capsSelected}
           onSelectedChange={setCapsSelected}
+          onSearchChange={setCapsSearch}
           headerActions={
-            siteTools && (
+            <>
+              <BuildExportButton
+                kind="caps"
+                endpoint={`${base}/caps`}
+                params={listParams}
+                search={capsSearch}
+                selected={capsSelected}
+                sitecode={site.sitecode}
+                emergencyPlace={exportEmergencyPlace}
+              />
+              {siteTools && (
               <>
                 <Button size="small" onClick={() => setQuickAdd('caps')}>
                   Quick add
@@ -845,7 +871,8 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
                   Templates
                 </Button>
               </>
-            )
+              )}
+            </>
           }
           columns={[
             withSrTags({ key: 'upn', label: 'UPN' }),
