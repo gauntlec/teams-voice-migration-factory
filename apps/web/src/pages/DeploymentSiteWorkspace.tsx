@@ -927,7 +927,7 @@ export function DeploymentSiteWorkspace() {
               No changes are planned for this site right now.
             </Text>
           ) : (
-            <DataTable size="small" minWidth={900}>
+            <DataTable size="small" minWidth={900} stickyHeader>
               <TableHeader>
                 <TableRow>
                   <TableHeaderCell>
@@ -1095,7 +1095,7 @@ export function DeploymentSiteWorkspace() {
                   </Button>
                 </div>
               )}
-              <DataTable size="small" minWidth={1040}>
+              <DataTable size="small" minWidth={1040} stickyHeader>
                 <TableHeader>
                   <TableRow>
                     <TableHeaderCell>Name</TableHeaderCell>
@@ -1166,7 +1166,7 @@ export function DeploymentSiteWorkspace() {
               Run history
             </Text>
             {rollbackError && <DangerText>{rollbackError}</DangerText>}
-            <DataTable size="small" minWidth={1000}>
+            <DataTable size="small" minWidth={1000} stickyHeader>
               <TableHeader>
                 <TableRow>
                   <TableHeaderCell>Created</TableHeaderCell>
@@ -1285,7 +1285,7 @@ export function DeploymentSiteWorkspace() {
               {changes.isLoading ? (
                 <Spinner size="tiny" />
               ) : (
-                <DataTable size="small" minWidth={880}>
+                <DataTable size="small" minWidth={880} stickyHeader>
                   <TableHeader>
                     <TableRow>
                       <TableHeaderCell>#</TableHeaderCell>

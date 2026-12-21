@@ -122,6 +122,15 @@ model in place, to be filled in next.
   `minWidth` (~130px per column). For a cell that must wrap, put its content in
   an inner `<div style={{ whiteSpace: 'pre-wrap' }}>`. The shared
   `records.tsx` `CrudSection` / `PagedSection` already build on it.
+- **Long lists keep their column headings on screen.** Give a `DataTable` that
+  can run longer than the window `stickyHeader`: it scrolls inside a box that
+  ends at the bottom of the page area, the headings stay pinned while the rows
+  scroll, and the sideways scrollbar is always on screen. A short list looks
+  no different. Every `PagedSection` does this already (Site Data, Design &
+  Build), as do the Deployment page's tables and the Site Data numbers list.
+  `fitScreen` does the same and also packs the cells closer (Design & Build's
+  wide grids). Don't put one inside another box that scrolls up and down: the
+  page would have two scroll bars inside each other.
 - Griffel `makeStyles` + `className` for styling — inline `style` on Fluent
   slot components (`Table`, `TableCell`, …) is dropped and won't apply.
 

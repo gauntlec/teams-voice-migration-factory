@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { Table, makeStyles, mergeClasses, shorthands, tokens } from '@fluentui/react-components';
+import { fitBoxHeight } from '../lib/fitBox';
 
 /**
  * Standard data table for the whole app. Use this instead of Fluent's `<Table>`
@@ -17,9 +18,12 @@ import { Table, makeStyles, mergeClasses, shorthands, tokens } from '@fluentui/r
  * Pass `minWidth` sized to the table's columns (rule of thumb: ~130px per
  * column, a little more when a column holds long free text).
  *
- * `fitScreen` is for long, wide lists that stay one list (no pages): the box stops at the bottom of the window and scrolls inside, so the
- * sideways scrollbar is always on screen instead of far below the last row. The column headings stay in view while the rows scroll, and
- * headings wrap and cells sit closer together, so fewer columns run off the right edge.
+ * `stickyHeader` is for any list that can run longer than the window: the box stops at the bottom of the window and scrolls inside, so
+ * the column headings stay in view while the rows scroll and the sideways scrollbar is always on screen instead of far below the last
+ * row. A short list is as tall as its rows, so it looks no different.
+ *
+ * `fitScreen` is for long, wide lists (Design & Build): everything `stickyHeader` does, and the headings wrap and cells sit closer
+ * together, so fewer columns run off the right edge.
  *
  * Put `<TableHeader>` / `<TableBody>` inside exactly as with `<Table>`. For a
  * cell that must wrap (long pre-formatted text), put the content in an inner
@@ -45,14 +49,16 @@ export function DataTable({
   minWidth = 720,
   className,
   fitScreen = false,
+  stickyHeader = false,
   ...rest
-}: ComponentProps<typeof Table> & { minWidth?: number; children: ReactNode; fitScreen?: boolean }) {
+}: ComponentProps<typeof Table> & { minWidth?: number; children: ReactNode; fitScreen?: boolean; stickyHeader?: boolean }) {
   const s = useStyles();
   const ref = useRef<HTMLDivElement>(null);
   // How tall the box may be: from where it starts to the bottom of the window, re-measured as the page scrolls or the window resizes.
   const [maxHeight, setMaxHeight] = useState<number | undefined>(undefined);
+  const boxed = fitScreen || stickyHeader;
   useEffect(() => {
-    if (!fitScreen) return;
+    if (!boxed) return;
     let frame = 0;
     const measure = () => {
       frame = 0;
@@ -60,10 +66,15 @@ export function DataTable({
       if (!el) return;
       // To the bottom of whatever scrolls the page (the content area, less its bottom padding), or of the window if nothing does,
       // so the page never gets a second scroll bar of its own next to the table's.
-      let bottom = window.innerHeight;
       const found = scrollParent(el);
-      if (found) bottom = Math.min(bottom, found.parent.getBoundingClientRect().bottom - found.below);
-      setMaxHeight(Math.max(220, Math.floor(bottom - el.getBoundingClientRect().top - 2)));
+      const area = found ? found.parent.getBoundingClientRect() : null;
+      setMaxHeight(
+        fitBoxHeight({
+          windowHeight: window.innerHeight,
+          boxTop: el.getBoundingClientRect().top,
+          area: found && area ? { top: area.top, bottom: area.bottom, below: found.below } : null,
+        }),
+      );
     };
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(measure);
@@ -76,11 +87,11 @@ export function DataTable({
       window.removeEventListener('scroll', schedule, { capture: true });
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [fitScreen]);
+  }, [boxed]);
   return (
-    <div ref={ref} className={mergeClasses(s.scroller, fitScreen && s.fit)} style={fitScreen && maxHeight ? { maxHeight } : undefined}>
+    <div ref={ref} className={mergeClasses(s.scroller, boxed && s.fit, fitScreen && s.contain)} style={boxed && maxHeight ? { maxHeight } : undefined}>
       <div style={{ minWidth }}>
-        <Table {...rest} className={mergeClasses(s.table, fitScreen && s.tableFit, className)}>
+        <Table {...rest} className={mergeClasses(s.table, boxed && s.headPinned, fitScreen && s.tableFit, className)}>
           {children}
         </Table>
       </div>
@@ -103,19 +114,26 @@ const useStyles = makeStyles({
     backgroundAttachment: 'local, local, scroll, scroll',
   },
   // Scrolls in both directions inside a box that ends at the bottom of the window.
-  fit: { overflowY: 'auto', overscrollBehavior: 'contain', ...shorthands.padding('0') },
-  // Closer cells, headings that wrap onto two or three short lines instead of one long one, and headings pinned while the rows scroll.
+  fit: { overflowY: 'auto', ...shorthands.padding('0') },
+  // A list that fills the page keeps the mouse wheel to itself at its ends (a stickyHeader list on a longer page passes it on).
+  contain: { overscrollBehavior: 'contain' },
+  // Headings pinned to the top of the box while the rows scroll under them.
+  headPinned: {
+    '& th': {
+      position: 'sticky',
+      top: 0,
+      zIndex: 3,
+      backgroundColor: tokens.colorNeutralBackground1,
+      boxShadow: `inset 0 -1px 0 ${tokens.colorNeutralStroke2}`,
+    },
+  },
+  // Closer cells, and headings that wrap onto two or three short lines instead of one long one.
   tableFit: {
     '& th, & td': { paddingLeft: '8px', paddingRight: '8px', maxWidth: '220px' },
     '& th': {
       whiteSpace: 'normal',
       lineHeight: '1.2',
       verticalAlign: 'bottom',
-      position: 'sticky',
-      top: 0,
-      zIndex: 3,
-      backgroundColor: tokens.colorNeutralBackground1,
-      boxShadow: `inset 0 -1px 0 ${tokens.colorNeutralStroke2}`,
     },
   },
   table: {
