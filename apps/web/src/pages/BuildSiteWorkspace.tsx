@@ -454,10 +454,11 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
     row: Row;
   } | null>(null);
 
-  // "Compare with Teams" (build/compareWithTeams.tsx): needs Discovery read as well as Design & Build.
+  // "Compare with Teams" (build/compareWithTeams.tsx): needs Discovery read as well as Design & Build read, as its API does. Comparing
+  // only reads, so it shows on read-only lists too (no build:write, or a locked service request's Design tab).
   const [compareFor, setCompareFor] = useState<{ sheet: 'users' | 'caps'; row: { id: string; upn: string } } | null>(null);
   const compareAction = (sheet: 'users' | 'caps') =>
-    can('tenantdiscovery:read')
+    can('tenantdiscovery:read') && can('build:read')
       ? (r: Row) => (
           <Button
             size="small"
@@ -855,7 +856,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
           selected={usersSelected}
           onSelectedChange={setUsersSelected}
           onListStateChange={setUsersList}
-          extraRowAction={compareAction('users')}
+          readRowAction={compareAction('users')}
           headerActions={
             <>
               <HandsetListFilterDropdown value={usersHandset} onChange={setUsersHandset} />
@@ -956,7 +957,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
           selected={capsSelected}
           onSelectedChange={setCapsSelected}
           onListStateChange={setCapsList}
-          extraRowAction={compareAction('caps')}
+          readRowAction={compareAction('caps')}
           headerActions={
             <>
               <BuildExportButton

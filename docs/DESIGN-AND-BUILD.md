@@ -1,6 +1,6 @@
 # Design & Build
 
-Version 1.2, 21 December 2026.
+Version 1.3, 21 December 2026.
 
 Design & Build holds the target design for each site: the users, common area phones, resource accounts, shared calling,
 call queues and auto attendants a deployment will set up in Teams. How a design is deployed is in
@@ -117,7 +117,9 @@ needs no new permission.
 ## Compare with Teams (Users and Common area phones)
 
 Each user and common area phone row has a **Compare with Teams** button (the compare icon, next to Edit) for anyone who can
-also read Discovery (engineers and Super Admins). It opens the designed values next to what Teams has for that sign-in
+read Design & Build and Discovery (engineers and Super Admins). Comparing only reads, so the button is also there when the
+rows can't be edited: for someone without `build:write`, and on a service request's Design tab once the request is locked
+(designed & built, deployed, cancelled or declined). It opens the designed values next to what Teams has for that sign-in
 address now, from the last Discovery sync:
 
 - the account (switched on, switched off, or not in Teams), Enterprise Voice, phone number, number type and emergency
@@ -148,7 +150,10 @@ as a difference only when the colleague has something other than the default.
 `GET /t/:tenantId/tenant-discovery/compare/design?sheet=users|caps&rowId=&with=` (`tenantdiscovery:read` and
 `build:read`; `VoiceCompareService.design`). The comparison is `compareDesignWithProfile` in
 `packages/shared/src/design-compare.ts` (tested in `design-compare.test.ts`); the dialog is
-`apps/web/src/pages/build/compareWithTeams.tsx`. Database tests: `tests/db/src/discovery/compare-design.db.test.ts`.
+`apps/web/src/pages/build/compareWithTeams.tsx`. Database tests: `tests/db/src/discovery/compare-design.db.test.ts` (including
+a row on a locked service request: a request's rows are ordinary Design & Build rows, so the same route and permissions
+cover them).
 
-Not built: the button is not shown in a read-only view of Design & Build (a locked service request's Design tab), because
-row buttons only appear where rows can be edited.
+The button is a list's `readRowAction` (`PagedSection` in `apps/web/src/components/records.tsx`): a button that only reads
+the row, shown on every row whether or not the list can be edited. `extraRowAction` stays for buttons that change
+something, which show only beside Edit and Delete. Tested in `apps/web/src/components/recordTableActions.test.tsx`.

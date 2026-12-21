@@ -890,6 +890,7 @@ export function PagedSection({
   readOnly,
   onChanged,
   extraRowAction,
+  readRowAction,
   headerActions,
   emptyText = 'Nothing captured yet.',
   pageSize = 50,
@@ -920,7 +921,13 @@ export function PagedSection({
   columns: ColumnDef[];
   readOnly: boolean;
   onChanged?: () => void;
+  /** an extra button beside Edit and Delete; only shown when the rows can be edited */
   extraRowAction?: (r: Row) => ReactNode;
+  /**
+   * A button that only reads the row (e.g. "Compare with Teams"): shown on every row whether or not the list can be edited, so a
+   * read-only list (no build:write, a locked service request) still has it. Return null to leave a row without one.
+   */
+  readRowAction?: (r: Row) => ReactNode;
   /** extra buttons in the section toolbar, left of Add (e.g. bulk actions) */
   headerActions?: ReactNode;
   emptyText?: string;
@@ -1147,6 +1154,7 @@ export function PagedSection({
             readOnly={readOnly}
             removing={remove.isPending}
             extraRowAction={extraRowAction}
+            readRowAction={readRowAction}
             onEdit={(r) => {
               if (onEditRow?.(r)) return;
               setEditing(r);
@@ -1406,13 +1414,14 @@ function useColumnPrefs(tableId: string | undefined, columns: ColumnDef[]) {
   return { visible, hiddenKeys, setVisibleKeys };
 }
 
-function RecordTable({
+export function RecordTable({
   tableId,
   rows,
   columns,
   readOnly,
   removing,
   extraRowAction,
+  readRowAction,
   onEdit,
   onDelete,
   selectable,
@@ -1442,7 +1451,10 @@ function RecordTable({
   columns: ColumnDef[];
   readOnly: boolean;
   removing: boolean;
+  /** beside Edit and Delete: only when the rows can be edited */
   extraRowAction?: (r: Row) => ReactNode;
+  /** a button that only reads the row: on every row, editable or not (see PagedSection) */
+  readRowAction?: (r: Row) => ReactNode;
   onEdit: (r: Row) => void;
   onDelete: (id: string) => void;
   selectable?: boolean;
@@ -1484,7 +1496,9 @@ function RecordTable({
   // headings pinned to the left as well sit above the others, which slide under them when the list scrolls sideways.
   const pinned = !!(fitScreen || stickyHeader);
   const cornerZ = pinned ? { zIndex: 4 } : {};
-  const minWidth = Math.max(560, visible.length * (fitScreen ? 108 : 132) + (readOnly ? 0 : 96) + (selectable ? 40 : 0));
+  // The actions column: Edit and Delete (and any extra) when the rows can be edited; only the read action when they can't.
+  const actionsColumn = !readOnly || !!readRowAction;
+  const minWidth = Math.max(560, visible.length * (fitScreen ? 108 : 132) + (readOnly ? (readRowAction ? 48 : 0) : 96) + (selectable ? 40 : 0));
   const allOnPageSelected = selectable && rows.length > 0 && rows.every((r) => selected?.has(r.id));
   const someOnPageSelected = selectable && rows.some((r) => selected?.has(r.id));
   const toggleAll = () => {
@@ -1580,7 +1594,7 @@ function RecordTable({
               </TableHeaderCell>
             );
           })}
-          {!readOnly && <TableHeaderCell />}
+          {actionsColumn && <TableHeaderCell />}
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -1608,6 +1622,11 @@ function RecordTable({
                   </TableCell>
                 );
               })}
+              {readOnly && readRowAction && (
+                <TableCell>
+                  <div className={s.rowActions}>{readRowAction(r)}</div>
+                </TableCell>
+              )}
               {!readOnly && (
                 <TableCell>
                   {confirming === r.id ? (
@@ -1629,6 +1648,7 @@ function RecordTable({
                     </div>
                   ) : (
                     <div className={s.rowActions}>
+                      {readRowAction?.(r)}
                       {extraRowAction?.(r)}
                       <Button
                         size="small"

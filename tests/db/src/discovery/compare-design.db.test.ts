@@ -133,6 +133,20 @@ describe('Compare with Teams', () => {
     await c.s.updateTable('build_caps').set({ hidden: true } as never).where('id', '=', capId).execute();
     await expect(svc.design(c.t, { sheet: 'caps', rowId: capId })).rejects.toBeInstanceOf(NotFoundException);
   });
+
+  it("works for a row on a locked service request (its Design tab is read-only, the rows are ordinary Design & Build rows)", async () => {
+    await person('requested@contoso.test', { line_uri: 'tel:+442079460006', policies: JSON.stringify({ OnlineVoiceRoutingPolicy: 'UK-National' }) });
+    const rowId = await designRow('build_users', 'requested@contoso.test', { e164: '+442079460006' });
+    const sr = await c.s
+      .insertInto('service_requests')
+      .values({ type: 'new_user', title: 'New starter', site_id: siteId, status: 'deployed', requested_by: randomUUID() } as never)
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    await c.s.insertInto('service_request_items').values({ request_id: sr.id, kind: 'user', row_id: rowId } as never).execute();
+    const res = await svc.design(c.t, { sheet: 'users', rowId });
+    expect(res.design.rowId).toBe(rowId);
+    expect(res.differences).toEqual(['Voice Routing Policy - Design: UK-International - Teams: UK-National']);
+  });
 });
 
 describe('Compare a design row with another person', () => {
