@@ -26,8 +26,8 @@ interface Meta {
 /** How the second step of a local sign-in was done, for the audit log. */
 export type SecondFactor = 'totp' | 'security_key' | 'recovery_code';
 
-/** The password step of a local sign-in, as every second step needs it (see AuthService.passwordStep). */
-export type PasswordStep =
+/** The password step of a local sign-in, as every second step needs it (see AuthService.firstStep). */
+export type FirstStep =
   | { kind: 'pwreset'; result: { passwordResetRequired: true; accessToken: string } }
   | { kind: 'enrol'; result: { enrolRequired: true; accessToken: string } }
   | { kind: 'second'; user: { id: string; email: string; role: string; failed_logins: number } };
@@ -42,7 +42,7 @@ export class AuthService {
   ) {}
 
   async login(email: string, password: string, totpCode: string | undefined, meta: Meta, recoveryCode?: string) {
-    const step = await this.passwordStep(email, password, meta);
+    const step = await this.firstStep(email, password, meta);
     // Fresh literals, so the inferred result type stays the one callers (and tests) narrow with `'accessToken' in r && r.enrolRequired`.
     if (step.kind === 'pwreset') return { passwordResetRequired: true as const, accessToken: step.result.accessToken };
     if (step.kind === 'enrol') return { enrolRequired: true as const, accessToken: step.result.accessToken };
@@ -103,7 +103,7 @@ export class AuthService {
    * sign-in early (a new password or first MFA set-up is needed) or hands back the user for a second step: an authenticator code,
    * a security key or a recovery code. A wrong password counts toward the lock-out; a right one does not reset it.
    */
-  async passwordStep(email: string, password: string, meta: Meta): Promise<PasswordStep> {
+  async firstStep(email: string, password: string, meta: Meta): Promise<FirstStep> {
     const user = await platformDb(this.db)
       .selectFrom('users')
       .selectAll()
@@ -211,18 +211,10 @@ export class AuthService {
     if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
       throw new ForbiddenException({ code: 'step_up_incorrect', message: 'Your account is temporarily locked after too many wrong attempts. Try again in a few minutes.' });
     }
-    let ok = false;
-    if (proof.totp) {
-      const secretRow = await platformDb(this.db)
-        .selectFrom('totp_secrets')
-        .select('secret_enc')
-        .where('user_id', '=', userId)
-        .where('confirmed_at', 'is not', null)
-        .executeTakeFirst();
-      ok = !!secretRow && user.totp_enrolled && this.totp.verify(proof.totp, decryptSecret(secretRow.secret_enc));
-    } else if (proof.password) {
-      ok = hasUsablePassword(user.password_hash) && (await argon2.verify(user.password_hash, proof.password).catch(() => false));
-    }
+    // Both are checked, each against an empty value when not given (never a match), so which proof was sent does not choose a path.
+    const codeOk = await this.currentCodeMatches(userId, user.totp_enrolled, proof.totp ?? '');
+    const passwordOk = hasUsablePassword(user.password_hash) && (await argon2.verify(user.password_hash, proof.password ?? '').catch(() => false));
+    const ok = codeOk || passwordOk;
     if (!ok) {
       await this.recordFailedAttempt(userId, user.failed_logins);
       await this.audit.platform('auth.step_up.failed', { actor: { id: userId, email, ip: meta.ip }, detail: { with: proof.totp ? 'totp' : 'password' } });
@@ -268,6 +260,17 @@ export class AuthService {
       throw new ForbiddenException({ code: 'mfa_incorrect', message: 'That code is not right, or it has expired. Enter the current 6-digit code from your authenticator app.' });
     }
     await this.clearFailedAttempts(userId, user.failed_logins);
+  }
+
+  /** Whether `code` is a current code from the person's confirmed authenticator. An empty code never matches. */
+  private async currentCodeMatches(userId: string, enrolled: boolean, code: string): Promise<boolean> {
+    const secretRow = await platformDb(this.db)
+      .selectFrom('totp_secrets')
+      .select('secret_enc')
+      .where('user_id', '=', userId)
+      .where('confirmed_at', 'is not', null)
+      .executeTakeFirst();
+    return enrolled && !!secretRow && /^\d{6}$/.test(code) && this.totp.verify(code, decryptSecret(secretRow.secret_enc));
   }
 
   /** Increments the shared login-failure counter and locks the account once it hits MAX_FAILED. */

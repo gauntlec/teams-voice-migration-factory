@@ -267,7 +267,7 @@ export class SecurityKeysService {
    * set-up needed); otherwise makes the pending sign-in and the options for the browser's key prompt.
    */
   async startSignIn(email: string, password: string, browserOrigin: string | null, meta: Meta) {
-    const step = await this.auth.passwordStep(email, password, meta);
+    const step = await this.auth.firstStep(email, password, meta);
     if (step.kind !== 'second') return step.result;
     const { user } = step;
 
