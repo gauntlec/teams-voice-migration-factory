@@ -17,6 +17,8 @@ import {
   buildIdentityPatchSchema,
   buildImportAndLinkResourceAccountSchema,
   buildListQuerySchema,
+  buildColumnValuesQuerySchema,
+  type BuildColumnValuesQuery,
   buildPopulateSchema,
   buildResourceAccountConfirmSchema,
   buildSharedCallingPopulateSchema,
@@ -128,6 +130,13 @@ export class BuildController {
   @RequirePermission('build:read')
   siteRollup(@TenantCtx() t: TenantContext) {
     return this.svc.siteRollup(t);
+  }
+
+  /** The values in use in one column of a list (its filter's choice list): `column-values/users?siteId=&column=number_type`. */
+  @Get('column-values/:list')
+  @RequirePermission('build:read')
+  columnValues(@TenantCtx() t: TenantContext, @Param('list') list: string, @Query(new ZodBody(buildColumnValuesQuerySchema)) q: BuildColumnValuesQuery) {
+    return this.svc.columnValues(t, list, q);
   }
 
   /* users */

@@ -131,6 +131,10 @@ model in place, to be filled in next.
   `fitScreen` does the same and also packs the cells closer (Design & Build's
   wide grids). Don't put one inside another box that scrolls up and down: the
   page would have two scroll bars inside each other.
+- **Sorting and filtering a list** — a paged list (`PagedSection`) sorts and filters on the server: give a column's
+  `ColumnDef` a `list` entry and add the same key to the endpoint's allowed columns (`apps/api/src/common/list-query.ts`).
+  A table that holds every row uses `useClientList` from `components/listControls.tsx` for the same headings and chips.
+  Never sort only the page on screen. See [DESIGN-AND-BUILD.md](DESIGN-AND-BUILD.md#sorting-and-filtering-lists).
 - Griffel `makeStyles` + `className` for styling — inline `style` on Fluent
   slot components (`Table`, `TableCell`, …) is dropped and won't apply.
 

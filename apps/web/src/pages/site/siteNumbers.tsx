@@ -4,7 +4,9 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Badge, Button, Card, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger, Dropdown, Field, Input, Option, SearchBox, Spinner, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, makeStyles, shorthands } from '@fluentui/react-components';
 import { Dialog } from '../../components/AppDialog';
 import { DeleteRegular } from '@fluentui/react-icons';
-import { parkingInOperationsMessage, type Paginated } from '@tvmf/shared';
+import { listQueryEntries, parkingInOperationsMessage, type ListFilters, type ListSort, type Paginated } from '@tvmf/shared';
+import { FilterChips, ListHeaderCell, type ListColumnControl } from '../../components/listControls';
+import { SERVER_SORT_TITLE, setFilterValues } from '../../lib/listControls';
 import { api, ApiError } from '../../api';
 import { DataTable } from '../../components/DataTable';
 import { Page } from '../../components/Page';
@@ -21,6 +23,14 @@ const useLocalStyles = makeStyles({
   mt8: { marginTop: '8px' },
 });
 
+
+/** The Numbers list's headings: what each sorts and filters by on the server (the status has its own drop-down above the list). */
+const NUMBER_COLUMNS: Record<'e164' | 'range' | 'status' | 'holder', ListColumnControl> = {
+  e164: { label: 'Number', sortable: true, filter: 'text' },
+  range: { label: 'Range', sortable: true },
+  status: { label: 'Status', sortable: true },
+  holder: { label: 'Holder', sortable: true, filter: 'text' },
+};
 
 interface PhoneNumber {
   id: string;
@@ -69,6 +79,25 @@ export function NumberInventory({
   const [q, setQ] = useState('');
   const [page, setPage] = useState(1);
   const limit = 50;
+  // Sorted and filtered on the server, across every page, like the other Site Data lists.
+  const [sort, setSortState] = useState<ListSort | null>(null);
+  const [filters, setFiltersState] = useState<ListFilters>({});
+  const setSort = (next: ListSort | null) => {
+    setSortState(next);
+    setPage(1);
+  };
+  const setFilters = (next: ListFilters) => {
+    setFiltersState(next);
+    setPage(1);
+  };
+  const header = (key: keyof typeof NUMBER_COLUMNS) => ({
+    control: NUMBER_COLUMNS[key],
+    sort: { current: sort, key },
+    onSort: setSort,
+    filterValues: filters[key],
+    onFilter: NUMBER_COLUMNS[key].filter ? (values: string[]) => setFilters(setFilterValues(filters, key, values)) : undefined,
+    sortTitle: SERVER_SORT_TITLE,
+  });
 
   useEffect(() => {
     const h = setTimeout(() => {
@@ -81,9 +110,10 @@ export function NumberInventory({
   const qs = new URLSearchParams({ siteId, page: String(page), limit: String(limit) });
   if (statusFilter !== 'all') qs.set('status', statusFilter);
   if (q) qs.set('q', q);
+  for (const [k, v] of listQueryEntries(sort, filters)) qs.append(k, v);
 
   const list = useQuery({
-    queryKey: ['site-numbers', base, siteId, statusFilter, q, page],
+    queryKey: ['site-numbers', base, siteId, statusFilter, q, sort, filters, page],
     queryFn: () => api<Paginated<PhoneNumber>>(`${base}/numbers?${qs.toString()}`),
   });
 
@@ -204,21 +234,22 @@ export function NumberInventory({
 
       {list.isError && <LoadError message={(list.error as Error).message} />}
       {parkError && <LoadError message={parkError} />}
+      <FilterChips controls={NUMBER_COLUMNS} filters={filters} onChange={setFilters} />
       {list.isLoading ? (
         <Spinner size="tiny" />
       ) : items.length === 0 ? (
         <Text size={200} className={s.muted}>
-          {total === 0 && !q ? 'Add a number range to generate the inventory.' : 'No matches.'}
+          {total === 0 && !q && !Object.keys(filters).length ? 'Add a number range to generate the inventory.' : 'No matches.'}
         </Text>
       ) : (
         <>
           <DataTable size="small" minWidth={640} stickyHeader>
               <TableHeader>
                 <TableRow>
-                  <TableHeaderCell>Number</TableHeaderCell>
-                  <TableHeaderCell>Range</TableHeaderCell>
-                  <TableHeaderCell>Status</TableHeaderCell>
-                  <TableHeaderCell>Holder</TableHeaderCell>
+                  <ListHeaderCell {...header('e164')}>Number</ListHeaderCell>
+                  <ListHeaderCell {...header('range')}>Range</ListHeaderCell>
+                  <ListHeaderCell {...header('status')}>Status</ListHeaderCell>
+                  <ListHeaderCell {...header('holder')}>Holder</ListHeaderCell>
                   {(!locked || parking) && <TableHeaderCell />}
                 </TableRow>
               </TableHeader>

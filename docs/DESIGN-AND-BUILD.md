@@ -1,11 +1,45 @@
 # Design & Build
 
-Version 1.0, 21 December 2026.
+Version 1.1, 21 December 2026.
 
 Design & Build holds the target design for each site: the users, common area phones, resource accounts, shared calling,
 call queues and auto attendants a deployment will set up in Teams. How a design is deployed is in
 [DEPLOYMENT.md](DEPLOYMENT.md); the tables behind it are in [DATA-MODEL.md](DATA-MODEL.md). This page covers what the
 Design & Build tabs do that those two do not.
+
+## Sorting and filtering lists
+
+The paged lists on Design & Build and Site Data are sorted and filtered on the server, so both work on the whole list,
+not only on the page on screen. The same headings are used on the Deployment page, whose lists hold every row already
+and so sort and filter in the browser.
+
+- **Sort**: click a column heading. The first click sorts A to Z (or smallest first), the second Z to A, the third goes
+  back to the list's own order. Text sorts ignoring case and spaces at either end; empty cells always come last. Rows
+  that tie keep a fixed order, so paging through a sorted list never shows a row twice or misses one.
+- **Filter**: the filter button at the right of a heading. A text column has a box ("contains", any case); a column with
+  a short set of values lists them to tick (for policies, waves, models and the like, the values the list actually
+  holds, up to the first 100). Every filter can also keep empty or not empty cells. Each filter shows as a chip above
+  the list, removed with its cross; **Clear filters** removes them all. Filters on different columns all apply (and);
+  values ticked in one column are any of them (or).
+- Sorting or filtering goes back to page 1. The search box, ticked rows, Columns and paging work as before; a row ticked
+  and then filtered out stays ticked.
+- **Export all (N)** on Users and Common area phones exports the rows the list shows - search, filters and sort - and N
+  says how many that is.
+
+**Validation (Users and Common area phones).** A row's validation is worked out when the list is read (against the last
+Teams check), not stored, so the list cannot be put in order by it: the heading says so and points at the Validation
+issues tab. It can be filtered (Has issues, Blocking issues, Not in tenant, Disabled account, No issues): the server
+validates the site's rows that match the other filters and search, keeps those that pass, then pages them. That is the
+same work the Validation issues tab already does for a whole site, so it stays quick.
+
+**Emergency location** filters by place but does not sort (it is stored as a place id, not a name).
+
+Which columns sort and filter is decided on the server for each list, by a list of allowed columns
+(`apps/api/src/common/list-query.ts`, with the columns in `build.service.ts`, `data-collection.telephony.service.ts` and
+`data-collection.service.ts`). A sort or filter on any other column is refused (400). The request is the list's usual
+query plus `sort=<column>&dir=asc|desc` and one `f.<column>=<value>` for each value (`__blank` and `__notblank` for
+empty and not empty); the values to tick come from `GET .../column-values/<list>?column=<column>` with the same
+filters. The web side is `components/listControls.tsx`; a column joins in by giving its `ColumnDef` a `list` entry.
 
 ## Export to Excel (Users and Common area phones)
 
@@ -13,8 +47,8 @@ Both tabs have an export button in their toolbar for anyone who can open the sit
 so it is there in a read-only view and on a service request's Design tab too).
 
 - **Export selected (N)** when rows are ticked: exactly those rows, whatever the search box says now.
-- **Export all** when none are ticked: every row the list holds, across all its pages, with the list's search and filters
-  (on Users, the Handset filter). On a service request's Design tab that is the request's rows.
+- **Export all (N)** when none are ticked: every row the list shows, across all its pages, with the list's search, column
+  filters and sort (and on Users, the Handset filter). On a service request's Design tab that is the request's rows.
 
 The file is one sheet named after the tab, one row per user or phone, every cell text (so a phone number keeps its `+`),
 with filters on the headings. It is called `<site code>-design-users-YYYY-MM-DD.xlsx` or
@@ -48,3 +82,4 @@ needs no new permission.
 ### Build log
 
 - 1.0 (21 December 2026): Export to Excel on the Users and Common area phones tabs.
+- 1.1 (21 December 2026): sorting and filtering the whole list, on Design & Build, Site Data and Deployment.

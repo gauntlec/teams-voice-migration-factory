@@ -41,6 +41,10 @@ that refers to a customer, add it to the list and make `TenantDeletionService` h
 
 ### Site Data (discovery)
 Aligned to `Overland Park - ATTC MS Teams Telephony Discovery Template`.
+
+The Site Data lists (users, common area phones, number ranges, numbers, voice apps, other call routing, resource
+accounts, subnets) sort and filter on the server across every page; the columns each allows and how it works are in
+[DESIGN-AND-BUILD.md](DESIGN-AND-BUILD.md#sorting-and-filtering-lists).
 | Table | Notes |
 |-------|-------|
 | `discovery` | one row: id, status and submitted/accepted details (no longer read: the review is per site, see `discovery_sites`), general jsonb (migration id, region, author, licensing model, contact, notes) |

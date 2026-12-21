@@ -9,6 +9,8 @@ import {
   type DiscoveryBulkDeleteInput,
   discoveryCapSchema,
   discoveryListQuerySchema,
+  discoveryColumnValuesQuerySchema,
+  type DiscoveryColumnValuesQuery,
   discoveryNumberRangeSchema,
   numberRangesImportSchema,
   numberRangesBulkUpdateSchema,
@@ -73,6 +75,17 @@ export class TelephonyController {
   @RequirePermission('discovery:write')
   capImportContext(@TenantCtx() t: TenantContext, @Query('siteId') siteId?: string) {
     return this.svc.capImportContext(t, siteId ?? '');
+  }
+
+  /** The values in use in one column of a list (its filter's choice list): `column-values/users?siteId=&column=calling_policy_id`. */
+  @Get('column-values/:list')
+  @RequirePermission('discovery:read')
+  columnValues(
+    @TenantCtx() t: TenantContext,
+    @Param('list') list: string,
+    @Query(new ZodBody(discoveryColumnValuesQuerySchema)) q: DiscoveryColumnValuesQuery,
+  ) {
+    return this.svc.columnValues(t, list, q);
   }
 
   @Get('users')

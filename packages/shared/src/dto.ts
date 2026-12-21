@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { LIST_COLUMN_KEY, withListQuery } from './list-query';
 import { USER_NAME_EXTENSIONS } from './voice-app-access';
 import { ROLES } from './rbac';
 import { autoAttendantWizardAnswersSchema, callQueueWizardAnswersSchema } from './wizard';
@@ -945,7 +946,7 @@ export type RelinkUsersInput = z.infer<typeof relinkUsersSchema>;
  * (`GET .../users`, `.../numbers`, etc). Everything is optional; `page`/`limit`
  * default. `siteId` narrows to one site (ignored/clamped for site contacts).
  */
-export const discoveryListQuerySchema = z.object({
+const discoveryListQueryObject = z.object({
   siteId: z.guid().optional(),
   q: z.string().trim().max(160).optional(),
   status: z.enum(NUMBER_STATUSES).optional(),
@@ -956,7 +957,12 @@ export const discoveryListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).max(100000).default(1),
   limit: z.coerce.number().int().min(1).max(200).default(50),
 });
+/** A Site Data list read: one page, its search, and the column sort and filters (`sort`, `dir`, `f.<column>`: list-query.ts). */
+export const discoveryListQuerySchema = withListQuery(discoveryListQueryObject);
 export type DiscoveryListQuery = z.infer<typeof discoveryListQuerySchema>;
+/** The values in use in one column of a Site Data list (for its filter's choice list), given the list's other filters. */
+export const discoveryColumnValuesQuerySchema = withListQuery(discoveryListQueryObject.extend({ column: z.string().max(80).regex(LIST_COLUMN_KEY) }));
+export type DiscoveryColumnValuesQuery = z.infer<typeof discoveryColumnValuesQuerySchema>;
 
 /* -------------------------- Feature requests -------------------------- */
 
@@ -1744,7 +1750,7 @@ export type BuildTemplateListQuery = z.infer<typeof buildTemplateListQuerySchema
 export const callingPolicyMapListQuerySchema = z.object({ siteId: z.guid() }).strict();
 export type CallingPolicyMapListQuery = z.infer<typeof callingPolicyMapListQuerySchema>;
 
-export const buildListQuerySchema = z.object({
+const buildListQueryObject = z.object({
   siteId: z.guid(),
   q: z.string().trim().max(160).optional(),
   // Not z.coerce.boolean(): that turns the query-string text "false" into true.
@@ -1756,7 +1762,12 @@ export const buildListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).max(100000).default(1),
   limit: z.coerce.number().int().min(1).max(500).default(200),
 });
+/** A Design & Build list read: one page, its search, and the column sort and filters (`sort`, `dir`, `f.<column>`: list-query.ts). */
+export const buildListQuerySchema = withListQuery(buildListQueryObject);
 export type BuildListQuery = z.infer<typeof buildListQuerySchema>;
+/** The values in use in one column of a Design & Build list (for its filter's choice list), given the list's other filters. */
+export const buildColumnValuesQuerySchema = withListQuery(buildListQueryObject.extend({ column: z.string().max(80).regex(LIST_COLUMN_KEY) }));
+export type BuildColumnValuesQuery = z.infer<typeof buildColumnValuesQuerySchema>;
 
 /* ------------------------------ Files DTOs ------------------------------ */
 

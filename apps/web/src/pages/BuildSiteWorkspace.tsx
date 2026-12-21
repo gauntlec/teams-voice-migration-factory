@@ -6,13 +6,13 @@ import { Badge, Button, Card, Checkbox, DialogActions, DialogBody, DialogContent
 import { Dialog } from '../components/AppDialog';
 import { useNotify } from '../hooks/useNotify';
 import { ArrowLeftRegular } from '@fluentui/react-icons';
-import { CALL_QUEUE_ROUTING_METHODS, NUMBER_TYPES, POLICY_KIND_GROUPS, POLICY_KIND_TO_TENANT_TYPE, POLICY_KINDS, RESOURCE_ACCOUNT_KINDS, type AutoAttendantCallFlow, type BuildIssueRow, type BuildRowValidation, type E911BuildView, type BuildSiteRollup, type BuildAssignSpareNumbersResult, type CallQueueActionSettings, type FileRow, type Paginated, type TenantPolicySummary } from '@tvmf/shared';
+import { BUILD_VALIDATION_FILTERS, CALL_QUEUE_ROUTING_METHODS, numberTypeLabel, NUMBER_TYPES, POLICY_KIND_GROUPS, POLICY_KIND_TO_TENANT_TYPE, POLICY_KINDS, RESOURCE_ACCOUNT_KINDS, type AutoAttendantCallFlow, type BuildIssueRow, type BuildRowValidation, type E911BuildView, type BuildSiteRollup, type BuildAssignSpareNumbersResult, type CallQueueActionSettings, type FileRow, type Paginated, type TenantPolicySummary } from '@tvmf/shared';
 import { api, apiDownload, ApiError } from '../api';
 import { fetchAvailableNumbers } from '../lib/fetchAllPages';
 import { ownNumberChoices } from '../lib/designBuildRow';
 import { useAuth } from '../auth';
 import { Page } from '../components/Page';
-import { BulkEditDialog, LoadError, NoTenant, PagedSection, useRecordStyles, type Choice, type FieldDef, type Row } from '../components/records';
+import { BulkEditDialog, filterChoices, LoadError, NoTenant, PagedSection, useRecordStyles, type Choice, type ColumnDef, type FieldDef, type PagedListState, type Row } from '../components/records';
 import { numKey, AA_TIME_ZONE_CHOICES, AA_LANGUAGE_CHOICES, withSrTags, BUILD_TABS, callingSettingsSummary, ValidationBadge, type BuildEmbedding, type BuildTab } from './build/buildShared';
 import { EmbeddedShell, LinkDiscoveredResourceAccountDialog } from './build/buildDialogs';
 import { bulkIdentityFields, identityFields, policyColumns } from './build/buildFields';
@@ -34,6 +34,25 @@ import { E911BuildTab } from './build/e911Tab';
 import { E911PoliciesTab } from './build/e911PoliciesTab';
 import { BuildExportButton } from './build/buildExport';
 
+
+/** The Kind column of the resource account list. */
+const VOICE_APP_KIND_LABELS = { auto_attendant: 'Auto attendant', call_queue: 'Call queue' } as const;
+
+/**
+ * The Validation column of the Users and Common area phones lists. Validation is worked out for each row when the list is read, not
+ * stored, so the list can't be put in order by it; the list endpoint can still filter by it (it validates the site's matching rows).
+ */
+const validationColumn: ColumnDef = {
+  key: 'validation',
+  label: 'Validation',
+  render: (r) => <ValidationBadge v={r.validation as BuildRowValidation | null} />,
+  list: {
+    sort: false,
+    sortHint: "Validation is worked out for each row, so the list can't be sorted by it. Use the filter button, or open Validation issues for every problem on the site.",
+    filter: 'choice',
+    options: BUILD_VALIDATION_FILTERS.map((f) => ({ value: f.value, label: f.label })),
+  },
+};
 const useLocalStyles = makeStyles({
   statusWithAction: { display: 'inline-flex', alignItems: 'center', gap: '6px' },
   mt8: { marginTop: '8px' },
@@ -372,8 +391,8 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
   const [usersHandset, setUsersHandset] = useState<HandsetListFilter>('');
   const [capsSelected, setCapsSelected] = useState<Set<string>>(new Set());
   // The lists' search text, so Export to Excel exports what the list shows.
-  const [usersSearch, setUsersSearch] = useState('');
-  const [capsSearch, setCapsSearch] = useState('');
+  const [usersList, setUsersList] = useState<PagedListState | null>(null);
+  const [capsList, setCapsList] = useState<PagedListState | null>(null);
   const [bulkOpen, setBulkOpen] = useState<'users' | 'caps' | null>(null);
   const [bulkError, setBulkError] = useState<string | null>(null);
   // "Give each ticked user a spare number from the site's ranges" (BuildService.assignSpareNumbers), and the question asked when the
@@ -479,7 +498,17 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
     return placesQ.data?.find((c) => c.value === v)?.label ?? 'Not found';
   };
   const exportEmergencyPlace = e911On ? (r: Record<string, unknown>) => emergencyPlaceLabel(r as Row) : undefined;
-  const e911Columns = e911On ? [{ key: 'emergency_place', label: 'Emergency location', render: emergencyPlaceLabel, sortValue: emergencyPlaceLabel }] : [];
+  const e911Columns: ColumnDef[] = e911On
+    ? [
+        {
+          key: 'emergency_place',
+          label: 'Emergency location',
+          render: emergencyPlaceLabel,
+          // stored as a place id, so it can be filtered by place but not put in name order
+          list: { sort: false, sortHint: 'Filter by place with the filter button', filter: 'choice', optionLabel: (v) => emergencyPlaceLabel({ id: '', emergency_place: v }) },
+        },
+      ]
+    : [];
   const e911Fields: FieldDef[] = e911On
     ? [{ key: 'emergency_place', label: "Emergency location (empty = the site's default: main address, whole building)", type: 'ref', choices: emergencyPlaceChoices, full: true }]
     : [];
@@ -807,7 +836,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
           selectable={siteTools}
           selected={usersSelected}
           onSelectedChange={setUsersSelected}
-          onSearchChange={setUsersSearch}
+          onListStateChange={setUsersList}
           headerActions={
             <>
               <HandsetListFilterDropdown value={usersHandset} onChange={setUsersHandset} />
@@ -815,7 +844,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
                 kind="users"
                 endpoint={`${base}/users`}
                 params={{ ...listParams, handset: usersHandset || undefined }}
-                search={usersSearch}
+                list={usersList}
                 selected={usersSelected}
                 sitecode={site.sitecode}
                 emergencyPlace={exportEmergencyPlace}
@@ -842,14 +871,16 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
             </>
           }
           columns={[
-            withSrTags({ key: 'upn', label: 'UPN' }),
-            { key: 'display_name', label: 'Name' },
-            { key: 'e164', label: 'Number' },
+            withSrTags({ key: 'upn', label: 'UPN', list: { filter: 'text' } }),
+            { key: 'display_name', label: 'Name', list: { filter: 'text' } },
+            { key: 'e164', label: 'Number', list: { filter: 'text' } },
+            { key: 'number_type', label: 'Number type', list: { filter: 'choice', optionLabel: numberTypeLabel } },
             ...e911Columns,
             ...policyColumns(),
             {
               key: 'voicemail_target',
               label: 'Voicemail',
+              list: { filter: 'choice', options: [{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }] },
               render: (r) => {
                 const vm = r.voicemail as { enabled?: boolean | null; language?: string | null } | null;
                 if (vm?.enabled == null) return '—';
@@ -859,10 +890,11 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
             {
               key: 'requested_handset_model',
               label: 'Handset',
-              sortable: false,
+              // the model Site Data names; "needs a handset" is the Handset filter above the list
+              list: { filter: 'text' },
               render: (r) => <HandsetCell needed={!!r.requested_handset} model={r.requested_handset_model as string | null} installedAt={r.handset_installed_at as string | null} />,
             },
-            { key: 'migration_wave', label: 'Wave' },
+            { key: 'migration_wave', label: 'Wave', list: { filter: 'choice' } },
             {
               key: 'calling_settings',
               label: 'Calling',
@@ -882,7 +914,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
                   callingSettingsSummary(r)
                 ),
             },
-            { key: 'validation', label: 'Validation', render: (r) => <ValidationBadge v={r.validation as BuildRowValidation | null} /> },
+            validationColumn,
           ]}
           fields={[...identityFields(policyFields, numberChoicesFor, { unanswered: true, siteDataLink: 'discovery_user_id' }), ...e911Fields]}
         />
@@ -904,14 +936,14 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
           selectable={siteTools}
           selected={capsSelected}
           onSelectedChange={setCapsSelected}
-          onSearchChange={setCapsSearch}
+          onListStateChange={setCapsList}
           headerActions={
             <>
               <BuildExportButton
                 kind="caps"
                 endpoint={`${base}/caps`}
                 params={listParams}
-                search={capsSearch}
+                list={capsList}
                 selected={capsSelected}
                 sitecode={site.sitecode}
                 emergencyPlace={exportEmergencyPlace}
@@ -938,10 +970,11 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
             </>
           }
           columns={[
-            withSrTags({ key: 'upn', label: 'UPN' }),
-            { key: 'display_name', label: 'Name' },
-            { key: 'e164', label: 'Number' },
-            { key: 'phone_model', label: 'Model' },
+            withSrTags({ key: 'upn', label: 'UPN', list: { filter: 'text' } }),
+            { key: 'display_name', label: 'Name', list: { filter: 'text' } },
+            { key: 'e164', label: 'Number', list: { filter: 'text' } },
+            { key: 'number_type', label: 'Number type', list: { filter: 'choice', optionLabel: numberTypeLabel } },
+            { key: 'phone_model', label: 'Model', list: { filter: 'choice' } },
             ...e911Columns,
             ...policyColumns(),
             {
@@ -963,7 +996,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
                   callingSettingsSummary(r)
                 ),
             },
-            { key: 'validation', label: 'Validation', render: (r) => <ValidationBadge v={r.validation as BuildRowValidation | null} /> },
+            validationColumn,
           ]}
           fields={[
             ...identityFields(policyFields, numberChoicesFor, { siteDataLink: 'discovery_cap_id' }),
@@ -1023,10 +1056,10 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
           }
           emptyText="No resource accounts yet."
           columns={[
-            withSrTags({ key: 'display_name', label: 'Name' }),
-            { key: 'kind', label: 'Kind' },
-            { key: 'upn', label: 'UPN' },
-            { key: 'phone_number', label: 'Number' },
+            withSrTags({ key: 'display_name', label: 'Name', list: { filter: 'text' } }),
+            { key: 'kind', label: 'Kind', list: { filter: 'choice', options: filterChoices(VOICE_APP_KIND_LABELS) } },
+            { key: 'upn', label: 'UPN', list: { filter: 'text' } },
+            { key: 'phone_number', label: 'Number', list: { filter: 'text' } },
             ...e911Columns,
             {
               key: 'application_id',
@@ -1124,10 +1157,11 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
           emptyText="No Shared Calling policies yet - add one, or Populate from Teams."
           headerActions={siteTools ? <SharedCallingPopulateButton base={base} siteId={siteId} onDone={() => void qc.invalidateQueries({ queryKey: ['shared-calling-policies', tid, siteId] })} /> : undefined}
           columns={[
-            withSrTags({ key: 'name', label: 'Name' }),
+            withSrTags({ key: 'name', label: 'Name', list: { filter: 'text' } }),
             {
               key: 'resource_account_id',
               label: 'Resource account',
+              list: { filter: 'text' },
               render: (r) => resourceAccountChoices.find((c) => c.value === r.resource_account_id)?.label ?? '—',
             },
             {
@@ -1180,14 +1214,14 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
           onChanged={embedded?.onChanged}
           emptyText="No call queues yet - add one, or Populate from Site Data."
           columns={[
-            withSrTags({ key: 'name', label: 'Name' }),
+            withSrTags({ key: 'name', label: 'Name', list: { filter: 'text' } }),
             {
               key: 'needs',
               label: 'Needs',
               render: (r) => <VoiceAppNeedsCell name={String(r.name)} needs={voiceAppNeeds.get(String(r.id))} siteId={siteId} canDeploy={canDeployFromHere} />,
             },
-            { key: 'routing_method', label: 'Routing' },
-            { key: 'agent_alert_time', label: 'Alert (s)' },
+            { key: 'routing_method', label: 'Routing', list: { filter: 'choice' } },
+            { key: 'agent_alert_time', label: 'Alert (s)', list: {} },
             {
               key: 'agents',
               label: 'Agents',
@@ -1201,16 +1235,19 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
             {
               key: 'overflow',
               label: 'Overflow',
+              list: { filter: 'choice' },
               render: (r) => (r.overflow as CallQueueActionSettings | null)?.action ?? '—',
             },
             {
               key: 'timeout',
               label: 'Timeout',
+              list: { filter: 'choice' },
               render: (r) => (r.timeout as CallQueueActionSettings | null)?.action ?? '—',
             },
             {
               key: 'no_agent_action',
               label: 'No agents',
+              list: { filter: 'choice' },
               render: (r) => (r.no_agent_action as CallQueueActionSettings | null)?.action ?? '—',
             },
             {
@@ -1316,15 +1353,15 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
           onChanged={embedded?.onChanged}
           emptyText="No auto attendants yet - add one, or Populate from Site Data."
           columns={[
-            withSrTags({ key: 'name', label: 'Name' }),
+            withSrTags({ key: 'name', label: 'Name', list: { filter: 'text' } }),
             {
               key: 'needs',
               label: 'Needs',
               render: (r) => <VoiceAppNeedsCell name={String(r.name)} needs={voiceAppNeeds.get(String(r.id))} siteId={siteId} canDeploy={canDeployFromHere} />,
             },
-            { key: 'language_id', label: 'Language' },
-            { key: 'time_zone_id', label: 'Time zone' },
-            { key: 'voice_id', label: 'Voice' },
+            { key: 'language_id', label: 'Language', list: { filter: 'choice' } },
+            { key: 'time_zone_id', label: 'Time zone', list: { filter: 'choice' } },
+            { key: 'voice_id', label: 'Voice', list: { filter: 'choice' } },
             {
               key: 'default_call_flow',
               label: 'Business hours menu',
