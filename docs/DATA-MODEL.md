@@ -153,6 +153,16 @@ single shared claim. |
 | `build_holidays` | HOLIDAYS | name, dates (jsonb) |
 | `build_policies_catalog` | Policies | cached list of the tenant's existing policies per type, refreshed on connect |
 
+**Giving spare numbers in bulk.** Bulk edit on the Users and Common area phones tabs has "Give each ticked user a spare number from
+the site's ranges" (`POST .../build/users|caps/assign-spare-numbers` `{ids, confirmShortfall?}`, `BuildService.assignSpareNumbers`). In
+one transaction, under the same lock a new-users service request takes to set numbers aside (`apps/api/src/common/promised-numbers.ts`):
+every ticked row must be on one site; a row that already has a number (or uses Shared Calling) refuses the lot with a 400 listing them;
+the spare numbers are the site's `available` numbers in its ranges, not cooling off and not promised to an open service request, in
+number order. Too few and not confirmed: nothing changes and the answer is `{status: 'shortfall', total, canGive, without}`. Otherwise
+the numbers go one each to the rows in UPN order, claimed exactly as picking a number on the row would (`phone_number_id`, `e164`, and
+`number_type` filled from the site when blank), and the answer is `{status: 'done', given, notGiven}`. One audit row,
+`build.users_spare_numbers_given` / `build.caps_spare_numbers_given`.
+
 ### Deployment & Audit
 | Table | Notes |
 |-------|-------|

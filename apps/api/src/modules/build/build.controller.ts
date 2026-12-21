@@ -5,6 +5,7 @@ import {
   buildAutoAttendantCreateSchema,
   buildAutoAttendantPatchSchema,
   buildBulkPatchSchema,
+  buildAssignSpareNumbersSchema,
   buildDriftAcceptSchema,
   VOICE_AUDIO_MAX_BYTES,
   type BuildDriftAcceptInput,
@@ -39,6 +40,7 @@ import {
   type BuildAutoAttendantCreateInput,
   type BuildAutoAttendantPatchInput,
   type BuildBulkPatchInput,
+  type BuildAssignSpareNumbersInput,
   type BuildCallQueueCreateInput,
   type BuildCallQueuePatchInput,
   type BuildCapCreateInput,
@@ -158,6 +160,16 @@ export class BuildController {
   ) {
     return this.svc.bulkUpdateUsers(t, user, body);
   }
+  /** Bulk edit, "Give each ticked user a spare number from the site's ranges" - see BuildService.assignSpareNumbers. */
+  @Post('users/assign-spare-numbers')
+  @RequirePermission('build:write')
+  assignSpareNumbersToUsers(
+    @TenantCtx() t: TenantContext,
+    @CurrentUser() user: AuthedUser,
+    @Body(new ZodBody(buildAssignSpareNumbersSchema)) body: BuildAssignSpareNumbersInput,
+  ) {
+    return this.svc.assignSpareNumbersToUsers(t, user, body);
+  }
   @Patch('users/:id')
   @RequirePermission('build:write')
   updateUser(
@@ -222,6 +234,15 @@ export class BuildController {
     @Body(new ZodBody(buildBulkPatchSchema)) body: BuildBulkPatchInput,
   ) {
     return this.svc.bulkUpdateCaps(t, user, body);
+  }
+  @Post('caps/assign-spare-numbers')
+  @RequirePermission('build:write')
+  assignSpareNumbersToCaps(
+    @TenantCtx() t: TenantContext,
+    @CurrentUser() user: AuthedUser,
+    @Body(new ZodBody(buildAssignSpareNumbersSchema)) body: BuildAssignSpareNumbersInput,
+  ) {
+    return this.svc.assignSpareNumbersToCaps(t, user, body);
   }
   @Patch('caps/:id')
   @RequirePermission('build:write')

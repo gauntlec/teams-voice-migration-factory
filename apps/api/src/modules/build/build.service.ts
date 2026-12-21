@@ -38,6 +38,8 @@ import {
   type BuildAutoAttendantCreateInput,
   type BuildAutoAttendantPatchInput,
   type BuildBulkPatchInput,
+  type BuildAssignSpareNumbersInput,
+  type BuildAssignSpareNumbersResult,
   type BuildCallQueueCreateInput,
   type BuildCallQueuePatchInput,
   type BuildCapCreateInput,
@@ -105,6 +107,7 @@ import { FilesService } from '../files/files.service';
 import { TenantDiscoveryService } from '../tenant-discovery/tenant-discovery.service';
 import { assertSiteInScope } from '../data-collection/site-scope';
 import { TelephonyService } from '../data-collection/data-collection.telephony.service';
+import { lockFreeNumbers, numbersPromisedToRequests } from '../../common/promised-numbers';
 import { BuildValidationService } from './build-validation.service';
 import { e911SiteIssues } from './build-e911';
 
@@ -711,6 +714,12 @@ export class BuildService {
   async bulkUpdateCaps(t: TenantContext, u: AuthedUser, body: BuildBulkPatchInput) {
     return this.bulkUpdateIdentity(t, u, 'build_caps', 'cap', body.ids, body.patch);
   }
+  async assignSpareNumbersToUsers(t: TenantContext, u: AuthedUser, body: BuildAssignSpareNumbersInput) {
+    return this.assignSpareNumbers(t, u, 'build_users', body);
+  }
+  async assignSpareNumbersToCaps(t: TenantContext, u: AuthedUser, body: BuildAssignSpareNumbersInput) {
+    return this.assignSpareNumbers(t, u, 'build_caps', body);
+  }
   /**
    * Design & Build bulk delete (bug report "No Bulk delete in Design and Build"): the ticked rows, or every row of a kind on one
    * site. Each row goes exactly as a single delete would (numbers freed, resource accounts taken off their AA / CQ, a row locked
@@ -1204,6 +1213,111 @@ export class BuildService {
       patch: appliedPatch,
     });
     return { updated };
+  }
+
+  /**
+   * Bulk edit, "Give each ticked user a spare number from the site's ranges" (users or common area phones). In one transaction,
+   * under the same lock a new-users service request takes to set numbers aside (common/promised-numbers.ts):
+   *  - every ticked row must be on one site; a row that already has a number, or uses Shared Calling (which must not have one),
+   *    refuses the lot with the list of them, so the engineer can untick them;
+   *  - the spare numbers are the site's free numbers (in its ranges, available, not cooling off, not promised to an open service
+   *    request), in number order;
+   *  - fewer spare numbers than rows and no `confirmShortfall`: nothing changes, and the answer says how many can be given;
+   *  - otherwise they go one each to the rows in UPN order, exactly as picking a number on the row would (applyNumberChange: the
+   *    number is claimed and the number type filled from the site when it is blank). Rows left over are listed.
+   */
+  private async assignSpareNumbers(
+    t: TenantContext,
+    u: AuthedUser,
+    table: 'build_users' | 'build_caps',
+    body: BuildAssignSpareNumbersInput,
+  ): Promise<BuildAssignSpareNumbersResult> {
+    const holderType = holderTypeOf(table);
+    const noun = holderType === 'user' ? 'user' : 'common area phone';
+    const ids = [...new Set(body.ids)];
+    await this.assertNotSrLocked(t, ids);
+    const result = await this.inTx(t, async (): Promise<BuildAssignSpareNumbersResult> => {
+      const s = this.s(t);
+      await lockFreeNumbers(s, t.schema);
+      const rows = await s
+        .selectFrom(table)
+        .select(['id', 'upn', 'site_id', 'phone_number_id', 'e164', 'number_type', 'policy_ids', 'policies'])
+        .where('id', 'in', ids)
+        .execute();
+      if (rows.length !== ids.length) throw new NotFoundException(`Some of the ticked ${noun}s no longer exist. Refresh the page and try again.`);
+      const siteIds = [...new Set(rows.map((r) => r.site_id))];
+      if (siteIds.length !== 1) throw new BadRequestException(`The ticked ${noun}s must all be on one site.`);
+      const siteId = siteIds[0]!;
+      assertSiteInScope(t, siteId);
+      const nameOf = (r: (typeof rows)[number]) => r.upn ?? r.id;
+      const listOf = (rs: typeof rows) => {
+        const names = rs.map(nameOf).sort();
+        return names.length > 10 ? `${names.slice(0, 10).join(', ')} and ${names.length - 10} more` : names.join(', ');
+      };
+      const hasNumber = rows.filter((r) => r.phone_number_id || r.e164);
+      if (hasNumber.length > 0) {
+        throw new BadRequestException(
+          `${hasNumber.length} of the ticked ${noun}s already ${hasNumber.length === 1 ? 'has a number' : 'have numbers'}: ${listOf(hasNumber)}. Untick ${hasNumber.length === 1 ? 'it' : 'them'} and try again.`,
+        );
+      }
+      const sharedCalling = rows.filter(
+        (r) =>
+          r.number_type === 'SharedCalling' ||
+          !!(r.policy_ids as Record<string, unknown> | null)?.shared_calling_policy ||
+          !!(r.policies as Record<string, unknown> | null)?.shared_calling_policy,
+      );
+      if (sharedCalling.length > 0) {
+        throw new BadRequestException(
+          `${sharedCalling.length} of the ticked ${noun}s ${sharedCalling.length === 1 ? 'uses' : 'use'} Shared Calling, which must not have a number of ${sharedCalling.length === 1 ? 'its' : 'their'} own: ${listOf(sharedCalling)}. Untick ${sharedCalling.length === 1 ? 'it' : 'them'} and try again.`,
+        );
+      }
+
+      const site = await s.selectFrom('discovery_sites').select('sitecode').where('id', '=', siteId).executeTakeFirst();
+      const promised = await numbersPromisedToRequests(s);
+      const free = site?.sitecode
+        ? await s
+            .selectFrom('phone_numbers as n')
+            .innerJoin('discovery_number_ranges as r', 'r.id', 'n.range_id')
+            .select(['n.id as id', 'n.e164 as e164'])
+            .where('r.sitecode', '=', site.sitecode)
+            .where('n.status', '=', 'available')
+            .where('n.holder_id', 'is', null)
+            .where((eb) => eb.or([eb('n.cooling_until', 'is', null), eb('n.cooling_until', '<=', sql<string>`now()`)]))
+            .orderBy('n.e164')
+            .execute()
+        : [];
+      const spare = free.filter((n) => !promised.has(n.e164));
+      const total = rows.length;
+      const canGive = Math.min(spare.length, total);
+      if (canGive < total && !body.confirmShortfall) return { status: 'shortfall', total, canGive, without: total - canGive };
+
+      const ordered = [...rows].sort((a, b) => (a.upn ?? '\uffff').localeCompare(b.upn ?? '\uffff') || a.id.localeCompare(b.id));
+      const given: { id: string; upn: string | null; e164: string }[] = [];
+      const notGiven: { id: string; upn: string | null }[] = [];
+      for (const [i, row] of ordered.entries()) {
+        const number = spare[i];
+        if (!number) {
+          notGiven.push({ id: row.id, upn: row.upn });
+          continue;
+        }
+        const patch = await this.applyNumberChange(t, table, holderType, row.id, number.id);
+        await s
+          .updateTable(table)
+          .set({ ...patch, updated_at: new Date().toISOString() } as never)
+          .where('id', '=', row.id)
+          .execute();
+        given.push({ id: row.id, upn: row.upn, e164: number.e164 });
+      }
+      return { status: 'done', given, notGiven };
+    });
+    if (result.status === 'done' && result.given.length > 0) {
+      await this.audit.tenant(t.schema, `build.${holderType}s_spare_numbers_given`, {
+        actor: actorOf(u),
+        targetType: `build_${holderType}`,
+        detail: { given: result.given.map((g) => ({ id: g.id, e164: g.e164 })), notGiven: result.notGiven.map((n) => n.id) },
+      });
+    }
+    return result;
   }
 
   private async populateIdentity<
