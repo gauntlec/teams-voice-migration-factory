@@ -772,6 +772,41 @@ Intake, inbound email, knowledge, Teams and polish. Platform migrations `0021_in
 - **Tests**: 14 intake, 12 inbound email, 6 knowledge, 10 Teams database tests plus rules tests for each new shared module.
 - **Not in this chunk**: attachments by email (the count is logged, files are dropped), Graph-based mailbox polling, a status page for customers.
 
+## Chunk 8, part 2 as built: assistants and devices raising incidents
+
+The last piece of the plan: "a *monitor* or *triage* agent can create ... an incident" (section 7) and monitoring intake with dedup keys
+for Monitoring's own device status. Tenant migration `0113_incident_raise_devices.sql`. Detail in [INTAKE.md](INTAKE.md) section 1a and
+[AGENTS.md](AGENTS.md) section 5a.
+
+- **Assistants raise incidents**: `POST /api/agent/v1/incidents` (and MCP `raise_incident`), an incidents-area route, at a customer the
+  assistant is allowed on, with an optional `dedupKey`. Same token, scopes, kill switches, rate limit, `Idempotency-Key`, events
+  (`incident.created`, `incident.updated` with `change: reported_again`) and audit (`incident.created`, `incident.reported_again`) as the
+  rest of the agent API. The reporter is the assistant ("Name (AI)" to staff, "Voxshift assistant" to customers).
+- **De-duplication**: the alert-source rules, shared (`IncidentIntakeService.report`): an open incident with the key counts the report
+  (shown as "Reported N times" on the incident) and notes it at most every 10 minutes; a resolved one is reopened; a closed one is followed
+  by a new incident that names it. The existing unique partial index on `incidents.dedup_key` decides a race.
+- **Devices that go down**: Monitoring > Alerts > Incidents, off by default, with a wait (0, 5, 15 or 30 minutes); key
+  `device:<monitor id>`, so a flapping device is one incident while it is open; a note when it comes back. Respects both Monitoring switches
+  and Managed Services.
+- **Hardening**: a Markdown link in text shown on the MSP's Teams channel card is broken up (`cardText`), since titles can now come from an
+  assistant as well as a customer.
+- **Decisions taken where the plan was silent** (the safe option each time):
+  - No new action class: raising uses `triage`, and needs **level 3 (act alone)** plus the `act` scope, because a direct change needs level
+    3 everywhere else in the agent API. A new policy is suggest-only, so no assistant gains this without a Super Admin choosing it. Below
+    level 3 the refusal is `raise_not_allowed`, not `propose_instead`: there is no incident yet to propose on.
+  - Keys are per assistant (`agent:<id>:<key>`), so an assistant cannot add to another's incident or an alert source's.
+  - No priority field: impact and urgency go through the customer's matrix; emergency calling is always P1.
+  - A resolved incident is reopened by a repeat, as alert sources already did (the fix did not hold); only a closed one gets a new incident.
+  - Devices: incidents start from when the setting is switched on (devices already down do not raise one); a device coming back only adds a
+    note (no move to Restored and no proposal: a person decides); one incident per device, not one per site; an AudioCodes gateway is a site
+    problem (P2 on the default matrix), any other device a team problem (P3).
+- **Tests**: 10 database tests for assistants raising (create, naming, plain text, emergency P1, no key, Idempotency-Key, dedup open, race,
+  per-assistant keys, resolved reopens and closed is new, scope and level, customer and switches, `wrong_area`, kill switch, paused), 9 for
+  devices (setting off by default, permission and Managed Services, the wait, gateway, flapping, blip, already down, closed then down again,
+  every switch), 9 rules tests, 1 MCP test and the Teams card test.
+- **Not in this part**: grouping several devices at one site into one incident; an assistant raising a service request; one key shared by
+  several assistants or sources.
+
 ## Assistant areas (after chunk 8)
 
 Each assistant is now set up for **incidents**, **service requests**, or **both**. It separates the roles: an incident assistant reads untrusted
@@ -793,3 +828,4 @@ page asks for "Works on" and shows only the relevant autonomy rows. Migration pl
 | 6 First-party agents, diagnostics, MCP | Built and deployed 2026-10-14 (882d389), verified live (agent, diagnostics and /api/agents routes answer 401 signed out; web bundle has the Checks, Ask an assistant and Built in strings; migrations tenant 0051 + platform 0018 applied because the api started) | See "Chunk 6 as built" |
 | 7 Bots completing service requests | Built and deployed 2026-10-14 (15fe11f), verified live (agent SR API and service-requests/agents answer 401 signed out; web bundle has the assistant card, "Done by assistants" and Voxshift Changes strings; migrations tenant 0052 + platform 0019/0020 applied because the api started). Not yet exercised against a real tenant: run one voicemail change on a test customer first | See "Chunk 7 as built" |
 | 8 Inbound email, integrations, polish | Built and deployed 2026-10-14 (2abbbd0), verified live (`/api/intake/v1/ping` 401 signed out, `/api/public/inbound-email` 404 because unconfigured; web bundle has Alert sources, Past notices, Teams channel, Add demo incidents; migrations platform 0021-0023 + tenant 0053 applied because the api started). Features are off until set up per customer: alert sources, forwarder + `INBOUND_EMAIL_*`, MSP Teams webhook | See "Chunk 8 as built" and [INTAKE.md](INTAKE.md) |
+| 8, part 2: assistants and devices raising incidents | Built 2026-12-21 on a branch (tenant migration 0113), not yet merged or deployed | See "Chunk 8, part 2 as built" |

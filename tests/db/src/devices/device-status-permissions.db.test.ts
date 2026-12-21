@@ -12,7 +12,7 @@ const needs = (name: string) => Reflect.getMetadata(REQUIRE_PERMISSION, proto[na
 
 describe('Monitoring API permissions', () => {
   it('has the routes we expect', () => {
-    expect(routes.sort()).toEqual(['addDevice', 'alerts', 'autoSetup', 'overview', 'removeDevice', 'saveAlerts', 'saveSettings', 'stopManaging', 'testAlert', 'updateDevice']);
+    expect(routes.sort()).toEqual(['addDevice', 'alerts', 'autoSetup', 'incidents', 'overview', 'removeDevice', 'saveAlerts', 'saveIncidents', 'saveSettings', 'stopManaging', 'testAlert', 'updateDevice']);
   });
   it('every route names a permission', () => {
     for (const r of routes) expect(needs(r), r).toBeTruthy();

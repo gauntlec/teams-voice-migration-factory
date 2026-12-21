@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isTeamsWebhookUrl, mspNotifyBackoffSeconds, mspNotifyEnabled, mspTeamsSchema, teamsPayload } from './msp-notify';
+import { cardText, isTeamsWebhookUrl, mspNotifyBackoffSeconds, mspNotifyEnabled, mspTeamsSchema, teamsPayload } from './msp-notify';
 
 describe('webhook addresses', () => {
   it('accepts the places a Teams webhook lives', () => {
@@ -39,3 +39,13 @@ describe('settings', () => {
     expect([1, 2, 3, 10].map(mspNotifyBackoffSeconds)).toEqual([30, 60, 120, 3600]);
   });
 });
+
+describe('card text', () => {
+  it('keeps the words of a Markdown link but stops it being a link', () => {
+    expect(cardText('Calls fail [click here](https://evil.test)')).toBe('Calls fail [click here] (https://evil.test)');
+    expect(cardText('No links here (really)')).toBe('No links here (really)');
+    const p = teamsPayload({ title: 'P1: [x](https://a.test)', body: '[y] (https://b.test)', facts: [{ title: 'Raised by', value: '[z](https://c.test)' }] });
+    expect(JSON.stringify(p)).not.toMatch(/\]\(/);
+  });
+});
+

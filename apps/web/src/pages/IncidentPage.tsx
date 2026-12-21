@@ -44,6 +44,7 @@ import {
   incCategoryLabel,
   incDetailLines,
   incMoveKind,
+  incRepeatInfo,
   type FileRow,
   type IncClock,
   type IncDetails,
@@ -264,6 +265,8 @@ function Overview({ base, data }: { base: string; data: IncidentPayload }) {
   const staff = can('inc:manage');
   const r = data.incident;
   const id = r.id;
+  // Raised by an assistant or by monitoring with a de-duplication key: how often the same problem has been reported on this incident.
+  const repeat = incRepeatInfo(r.details);
   const [note, setNote] = useState('');
   const [holdReason, setHoldReason] = useState<IncHoldReason | ''>('');
   const [resolveChildren, setResolveChildren] = useState(false);
@@ -459,8 +462,17 @@ function Overview({ base, data }: { base: string; data: IncidentPayload }) {
           <Text>{INC_URGENCY_LABELS[r.urgency]}</Text>
           <Text className={cs.factLabel}>Raised by</Text>
           <Text>
-            {r.reporter_name ?? '—'} · {when(r.created_at)}
+            {r.reporter_name ?? '—'}
+            {staff && r.source === 'agent' ? ' · an assistant' : staff && r.source === 'monitor' ? ' · monitoring' : ''} · {when(r.created_at)}
           </Text>
+          {staff && repeat && repeat.count > 1 && (
+            <>
+              <Text className={cs.factLabel}>Reported</Text>
+              <Text>
+                {repeat.count} times{repeat.lastAt ? `, last ${when(repeat.lastAt)}` : ''}
+              </Text>
+            </>
+          )}
           {r.details.contact_phone && (
             <>
               <Text className={cs.factLabel}>Contact number</Text>

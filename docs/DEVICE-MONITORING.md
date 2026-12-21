@@ -176,6 +176,15 @@ The worker decrypts the community string only while it builds the Kuma request (
 
 Tests: `tests/db/src/devices/device-snmp.db.test.ts` (fake Kuma), `packages/shared/src/device-inventory.test.ts`, and in `kuma-contract.db.test.ts` the "SNMP checks" group, which runs a fake Algo (a net-snmp agent) against a real Kuma, and with `SNMP_DEVICE_HOST` / `SNMP_DEVICE_COMMUNITY` set, a real device.
 
+## Incidents when a device goes down (built 2026-12-21)
+
+Monitoring > Alerts has a second card, **Incidents**: "Raise an incident when a device goes down", **off by default**, `monitoring:manage`
+only, and only with Managed Services on for the customer. A device down for the chosen wait (straight away, 5, 15 or 30 minutes) raises one
+incident as "Device monitoring", keyed `device:<monitor id>`, so a device that keeps going down and coming back is counted on the same open
+incident; coming back adds a note and leaves the status to a person. Both Monitoring switches stop it. Devices already down when it is
+switched on do not raise one. Tenant migration `0113` (`device_incident_settings`, `device_monitors.incident_since`). Full rules:
+[INTAKE.md](INTAKE.md) section 1a. Tests: `tests/db/src/devices/device-incidents.db.test.ts`.
+
 ## Switching monitoring on and off
 
 Two switches, both Super Admin only, both **keep everything** (devices, alert settings, history): off hides and stops, on brings it back as it was. Both are on by default, so nothing changed for existing customers.
@@ -196,7 +205,7 @@ The Monitoring column on Customers only appears while the installation-wide swit
   pin the image tag, and add a test that parses a recorded sample so an upgrade that changes it is caught.
 - Kuma stores its data in SQLite or MariaDB under `/app/data`; the installer's backups would need to include it.
 - Teams Rooms and Poly Lens status need push or an API from those portals; not investigated.
-- Alerting: Kuma can notify by itself (email, Teams, webhook). Whether Voxshift should also email, or raise an incident, is open.
+- Alerting: Kuma can notify by itself (email, Teams, webhook). Voxshift emails (above) and, if the customer switches it on, raises an incident (below).
 
 ## Not done
 

@@ -38,7 +38,7 @@ describe('the tools', () => {
     const tools = (await client.listTools()).tools;
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
-        'whoami', 'add_internal_note', 'change_status', 'claim_incident', 'get_events', 'get_incident', 'hand_off', 'link_item', 'list_diagnostics', 'list_incidents', 'list_proposals', 'list_runbooks', 'propose_action', 'release_incident', 'renew_claim', 'report_proposal_result', 'run_diagnostic', 'set_priority',
+        'whoami', 'add_internal_note', 'change_status', 'claim_incident', 'get_events', 'get_incident', 'hand_off', 'link_item', 'list_diagnostics', 'list_incidents', 'list_proposals', 'list_runbooks', 'propose_action', 'raise_incident', 'release_incident', 'renew_claim', 'report_proposal_result', 'run_diagnostic', 'set_priority',
         'add_request_note', 'apply_request', 'claim_request', 'deploy_request', 'get_service_request', 'hand_off_request', 'list_request_proposals', 'list_service_requests', 'move_request', 'propose_request_action', 'release_request', 'renew_request_claim', 'report_request_proposal_result', 'what_if_request',
       ].sort(),
     );
@@ -108,6 +108,17 @@ describe('the tools', () => {
     await call('claim_incident', { tenantId: T, incidentId: I, note: 'Triage' });
     expect(calls[1]!.headers['Idempotency-Key']).toMatch(/^[0-9a-f-]{36}$/);
     expect(calls[1]!.body).toEqual({ note: 'Triage' });
+  });
+
+  it('raises an incident with a dedup key, and a refusal says not to retry', async () => {
+    const { call, calls } = await connect(() => ({ json: { action: 'created', reference: 'INC-0009' } }));
+    const r = await call('raise_incident', { tenantId: T, title: 'SBC down at RDG01', description: 'OPTIONS pings fail since 09:00', category: 'direct_routing', dedupKey: 'rdg01-sbc', idempotencyKey: 'raise-1' });
+    expect(JSON.parse(text(r))).toMatchObject({ action: 'created' });
+    expect(calls[0]).toMatchObject({ method: 'POST', url: 'https://voxshift.test/api/agent/v1/incidents', body: { tenantId: T, title: 'SBC down at RDG01', category: 'direct_routing', dedupKey: 'rdg01-sbc' } });
+    expect(calls[0]!.headers['Idempotency-Key']).toBe('raise-1');
+    const refused = await (await connect(() => ({ status: 403, json: { message: 'Raising an incident needs act alone', code: 'raise_not_allowed' } }))).call('raise_incident', { tenantId: T, title: 'Something', description: 'Something is wrong here' });
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toContain('Do not retry');
   });
 
   it('carries diagnostics, proposals and hand-offs through to the right endpoints', async () => {

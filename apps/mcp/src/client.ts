@@ -78,6 +78,10 @@ export class AgentApiClient {
     for (const [k, v] of Object.entries(q)) if (v !== undefined) p.set(k, String(v));
     return this.request(`GET`, `/incidents${p.size ? `?${p}` : ''}`);
   }
+  /** `POST /incidents`: raise an incident (or count the report on the open one with the same dedupKey). */
+  raiseIncident(body: Json, key?: string) {
+    return this.write('POST', '/incidents', body, key);
+  }
   getIncident(t: string, i: string) {
     return this.request('GET', this.at(t, i));
   }

@@ -15,6 +15,7 @@ export * from './validate-rows';
 export * from './e911-deploy';
 export * from './preview';
 export * from './device-alerts';
+export * from './device-incidents';
 export * from './device-inventory';
 export * from './device-status';
 export * from './device-sync';

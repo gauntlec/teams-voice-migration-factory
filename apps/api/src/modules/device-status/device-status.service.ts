@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { addDevice, canonicalSiteCode, deviceHasCommunity, deviceAlertView, deviceStatusOverview, disableManagedKuma, enableManagedKuma, removeDevice, saveDeviceAlertSettings, saveDeviceMonitorSettings, tenantDb, updateDevice, webOrigin } from '@tvmf/db';
-import { buildDeviceAlertContext, can, DEVICE_ALERT_FREQUENCY_LABEL, isTenantStatusSlug, kumaSlugForTenant, type DeviceAlertPlan, type DeviceAlertSettingsInput, type DeviceAutoSetupInput, type DeviceInventoryInput, type DeviceMonitorSettingsInput, type DeviceStatusOverview } from '@tvmf/shared';
+import { addDevice, canonicalSiteCode, deviceHasCommunity, deviceAlertView, deviceStatusOverview, disableManagedKuma, enableManagedKuma, getDeviceIncidentSettings, removeDevice, saveDeviceAlertSettings, saveDeviceIncidentSettings, saveDeviceMonitorSettings, tenantDb, updateDevice, webOrigin } from '@tvmf/db';
+import { buildDeviceAlertContext, can, DEVICE_ALERT_FREQUENCY_LABEL, isTenantStatusSlug, kumaSlugForTenant, type DeviceAlertPlan, type DeviceAlertSettingsInput, type DeviceAutoSetupInput, type DeviceIncidentSettingsInput, type DeviceIncidentView, type DeviceInventoryInput, type DeviceMonitorSettingsInput, type DeviceStatusOverview } from '@tvmf/shared';
 import { MailService } from '../../mail/mail.service';
 import { InjectDb, type Db } from '../../db/db.module';
 import { AuditService } from '../../common/audit.service';
@@ -53,6 +53,19 @@ export class DeviceStatusService {
       detail: { enabled: input.enabled, frequency: input.frequency, reminderHours: input.reminderHours, notifyEngineers: input.notifyEngineers, notifyProjectManagers: input.notifyProjectManagers, extraRecipients: input.recipients.length },
     });
     return this.alerts(t);
+  }
+
+  /** Whether a device going down raises an incident (docs/INTAKE.md "Devices that go down"). Incidents need Managed Services on for the customer. */
+  async incidents(t: TenantContext): Promise<DeviceIncidentView> {
+    const cur = await getDeviceIncidentSettings(this.s(t));
+    return { enabled: cur.enabled, afterMinutes: cur.afterMinutes, enabledAt: cur.enabledAt, managedServices: t.managedServices };
+  }
+
+  async saveIncidents(t: TenantContext, u: AuthedUser, input: DeviceIncidentSettingsInput) {
+    if (input.enabled && !t.managedServices) throw new BadRequestException('Incidents need Managed Services switched on for this customer (Administration > Customers).');
+    await saveDeviceIncidentSettings(this.s(t), input);
+    await this.audit.tenant(t.schema, 'monitoring.incidents_updated', { actor: this.actor(u), targetType: 'device_incident_settings', targetId: 'incidents', detail: { enabled: input.enabled, afterMinutes: input.afterMinutes } });
+    return this.incidents(t);
   }
 
   /** Sends a sample alert to the person who asked, so they can see what arrives (and that mail works) before relying on it. */

@@ -53,6 +53,12 @@ export interface MspNotifyCard {
   tone?: 'attention' | 'warning' | 'good' | 'default';
 }
 
+/**
+ * Card text comes from people and assistants (an incident's title, a customer's name): Teams reads TextBlocks as Markdown, so a "[text](url)"
+ * in it would become a link that says one thing and goes somewhere else. A space between "]" and "(" keeps the words and stops the link.
+ */
+export const cardText = (s: string) => s.replace(/\]\s*\(/g, '] (');
+
 /** The message a Teams Workflows webhook takes: an Adaptive Card in an attachment. */
 export function teamsPayload(c: MspNotifyCard) {
   return {
@@ -66,9 +72,9 @@ export function teamsPayload(c: MspNotifyCard) {
           type: 'AdaptiveCard',
           version: '1.4',
           body: [
-            { type: 'TextBlock', text: c.title.slice(0, 200), weight: 'Bolder', size: 'Medium', wrap: true, color: c.tone ?? 'default' },
-            ...(c.body ? [{ type: 'TextBlock', text: c.body.slice(0, 1500), wrap: true }] : []),
-            ...(c.facts?.length ? [{ type: 'FactSet', facts: c.facts.slice(0, 8).map((f) => ({ title: f.title, value: f.value.slice(0, 200) })) }] : []),
+            { type: 'TextBlock', text: cardText(c.title.slice(0, 200)), weight: 'Bolder', size: 'Medium', wrap: true, color: c.tone ?? 'default' },
+            ...(c.body ? [{ type: 'TextBlock', text: cardText(c.body.slice(0, 1500)), wrap: true }] : []),
+            ...(c.facts?.length ? [{ type: 'FactSet', facts: c.facts.slice(0, 8).map((f) => ({ title: f.title, value: cardText(f.value.slice(0, 200)) })) }] : []),
           ],
           ...(c.link ? { actions: [{ type: 'Action.OpenUrl', title: c.link.label.slice(0, 60), url: c.link.url }] } : {}),
         },

@@ -8,10 +8,13 @@ import {
   AGENT_RISKS,
   DIAG_RUNBOOKS,
   DIAG_RUNBOOK_KEYS,
+  INC_CATEGORY_KEYS,
   INC_HOLD_REASONS,
+  INC_IMPACTS,
   INC_ITEM_KINDS,
   INC_PRIORITIES,
   INC_STATUSES,
+  INC_URGENCIES,
   type AgentDomain,
 } from '@tvmf/shared';
 import { AgentApiClient, VoxshiftError } from './client';
@@ -31,6 +34,8 @@ function failure(e: unknown): Result {
     const hint =
       e.code === 'wrong_area'
         ? ' This assistant was set up for a different area (see whoami). Do not retry: use only the tools you were given, and ask a person if you need the other area.'
+        : e.code === 'raise_not_allowed'
+        ? ' You may not raise incidents at this customer. Do not retry: tell a person what you found so they can raise it.'
         : e.code === 'propose_instead'
         ? ' Use propose_action instead: a person decides, and you carry it out if it is a step for you.'
         : e.code === 'taken_over'
@@ -115,6 +120,28 @@ export function createMcpServer(api: AgentApiClient, info: { name?: string; vers
       annotations: READ,
     },
     (a: Args) => run(() => api.getIncident(a.tenantId, a.incidentId)),
+  );
+
+  incTool(
+    'raise_incident',
+    {
+      title: 'Raise an incident',
+      description:
+        'Raise a new incident at a customer you are allowed on. Needs the "act" scope and "act alone" triage autonomy there. Give a dedupKey that names the problem (for example "rdg01-sbc-down"): while that incident is open, raising the same key again only counts it on the same incident (action "updated"), and a resolved one is reopened, so a repeating problem never makes many incidents. The priority comes from impact and urgency (emergency calling is always P1). It does not take a lease: claim_incident to work it.',
+      inputSchema: {
+        tenantId,
+        title: z.string().min(3).max(160),
+        description: z.string().min(10).max(8000).describe('What is wrong, in plain words: what you saw, where, since when.'),
+        category: z.enum(INC_CATEGORY_KEYS).optional(),
+        impact: z.enum(INC_IMPACTS).optional(),
+        urgency: z.enum(INC_URGENCIES).optional(),
+        siteCode: z.string().max(60).optional(),
+        dedupKey: z.string().min(1).max(200).optional().describe('Names the problem, so the same problem reported again is one incident.'),
+        idempotencyKey,
+      },
+      annotations: WRITE,
+    },
+    (a: Args) => run(() => api.raiseIncident({ tenantId: a.tenantId, title: a.title, description: a.description, category: a.category, impact: a.impact, urgency: a.urgency, siteCode: a.siteCode, dedupKey: a.dedupKey }, a.idempotencyKey)),
   );
 
   incTool(

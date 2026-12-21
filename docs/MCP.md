@@ -1,5 +1,7 @@
 # Voxshift incident tools over MCP
 
+Version 1.1, 21 December 2026. 1.1: `raise_incident`.
+
 `apps/mcp` is an [MCP](https://modelcontextprotocol.io) server that exposes the agent API
 ([AGENTS.md](AGENTS.md)) as tools, so Claude (Desktop, Code, or any MCP client or agent runtime) can work
 incidents natively, as an assistant, with the same limits as any other agent: the token's scopes, the
@@ -51,6 +53,7 @@ for each customer, the autonomy levels that apply.
 | `whoami` | this assistant's name, where it works, its scopes, and its customers with the levels that apply | `read` |
 | `list_incidents` | the queue across the customers it may work; `assigned` = `unassigned` or `me` | `read` |
 | `get_incident` | record, full timeline, items, known errors, similar incidents, checks run and worth running, **knowledge snippets that match**, claim, proposals, and **your autonomy** | `read` |
+| `raise_incident` | raise an incident at a customer; with a `dedupKey`, the same problem again is counted on the open incident (a resolved one is reopened) instead of raising another ([AGENTS.md](AGENTS.md) section 5a) | `act`; triage at "act alone" |
 | `claim_incident` / `renew_claim` / `release_incident` | take, keep and give up the lease on an incident | `note`; triage >= Suggest |
 | `add_internal_note` | a note only the MSP team sees | `note`; internal notes >= Suggest |
 | `change_status` / `set_priority` / `link_item` | change the incident directly | `act`, a held lease, and "act alone" for that class; otherwise `propose_action` |
@@ -67,7 +70,7 @@ for each customer, the autonomy levels that apply.
 Every write sends an `Idempotency-Key` (the one you pass as `idempotencyKey`, or a fresh one), and the
 `expectedVersion` options stop a change landing on an incident that has moved. When the API refuses, the
 tool result says why and what to do: `propose_instead` (use `propose_action`), `taken_over` (a person has
-it: stop), `stale` (read it again).
+it: stop), `stale` (read it again), `raise_not_allowed` (it may not raise incidents there: tell a person).
 
 There are two prompts: `work_service_request` (`tenantId`, `requestId`: prepare a change, then propose the deployment for approval) and `work_incident` (arguments: `tenantId`, `incidentId`): a safe order of work for one
 incident (read, claim, check, note, propose, hand off; never tell the customer anything directly).
