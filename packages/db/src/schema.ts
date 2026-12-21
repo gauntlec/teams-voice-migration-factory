@@ -1514,6 +1514,11 @@ export interface DeploymentsTable {
   verification: ColumnType<import('@tvmf/shared').DeploymentVerification | null, import('@tvmf/shared').DeploymentVerification | null | undefined, import('@tvmf/shared').DeploymentVerification | null>;
   /** Scheduled cutover (migration 0067): when a queued live run starts; null = at once. */
   run_at: string | null;
+  /** The command running right now, for the Live window (migration 0112); null between commands and after the run. */
+  current_step: ColumnType<import('@tvmf/shared').DeploymentCurrentStep | null, import('@tvmf/shared').DeploymentCurrentStep | null | undefined, import('@tvmf/shared').DeploymentCurrentStep | null>;
+  /** Stop on the Deployment page (migration 0112): the worker stops before its next command. */
+  stop_requested_at: string | null;
+  stop_requested_by: string | null;
   created_at: Ts;
 }
 

@@ -161,7 +161,8 @@ export interface DeploymentCompletedContext {
   siteName: string;
   sitecode: string;
   mode: 'dry_run' | 'execute';
-  outcome: 'completed' | 'completed_with_errors' | 'failed';
+  /** stopped: someone pressed Stop part way (errorMessage says who) */
+  outcome: 'completed' | 'completed_with_errors' | 'failed' | 'stopped';
   /** human duration, e.g. "4 min 12 s" */
   durationText: string;
   total: number;

@@ -7,6 +7,7 @@ import {
   siteRowActivity,
   computeSiteDrift,
   expandScopeWithDependencies,
+  platformDb,
   previewSiteChanges,
   tenantDb,
 } from '@tvmf/db';
@@ -397,11 +398,51 @@ export class DeploymentService {
     return { ok: true };
   }
 
+  /**
+   * Stop on the Deployment page (docs/DEPLOYMENT.md "Stopping a run"): marks a running run to stop. The worker checks before each
+   * command and stops there (apps/worker/src/deployment-stop.ts); the command in progress always finishes. Only the engineer who
+   * started the run, or a Super Admin. Pressing it twice is the same as once.
+   */
+  async requestStop(t: TenantContext, user: AuthedUser, id: string) {
+    const s = tenantDb(this.db, t.schema);
+    const dep = await s.selectFrom('deployments').select(['id', 'status', 'mode', 'created_by', 'scope', 'stop_requested_at']).where('id', '=', id).executeTakeFirst();
+    if (!dep) throw new NotFoundException('deployment not found');
+    assertSiteInScope(t, (dep.scope as { siteId?: string } | null)?.siteId ?? '');
+    if (dep.created_by !== user.id && user.role !== 'SUPER_ADMIN') throw new ForbiddenException('Only the engineer who started this run, or a Super Admin, can stop it.');
+    if (dep.status === 'queued') throw new ConflictException(`This run has not started yet.${dep.mode === 'execute' ? ' A scheduled run can be cancelled on Run history.' : ''}`);
+    if (dep.status !== 'running') throw new ConflictException('This run has already finished.');
+    if (dep.stop_requested_at) return { ok: true, stopRequestedAt: dep.stop_requested_at };
+    const res = await s
+      .updateTable('deployments')
+      .set({ stop_requested_at: new Date().toISOString(), stop_requested_by: user.id })
+      .where('id', '=', id)
+      .where('status', '=', 'running')
+      .where('stop_requested_at', 'is', null)
+      .returning('stop_requested_at')
+      .executeTakeFirst();
+    if (!res) {
+      const now = await s.selectFrom('deployments').select(['status', 'stop_requested_at']).where('id', '=', id).executeTakeFirstOrThrow();
+      if (now.status === 'running' && now.stop_requested_at) return { ok: true, stopRequestedAt: now.stop_requested_at };
+      throw new ConflictException('This run has just finished.');
+    }
+    await this.audit.tenant(t.schema, 'deployment.stop_requested', { actor: { id: user.id, email: user.email }, targetType: 'deployment', targetId: id, detail: { mode: dep.mode } });
+    await this.audit.platform('deployment.stop_requested', { actor: { id: user.id, email: user.email }, tenantId: t.id, targetType: 'deployment', targetId: id, detail: { mode: dep.mode } });
+    return { ok: true, stopRequestedAt: res.stop_requested_at };
+  }
+
+  /** Who pressed Stop, by name, for the screen's "Stopped by ..." (users live in the platform schema). */
+  private async withStopNames<R extends { stop_requested_by: string | null }>(rows: R[]): Promise<(R & { stopped_by_name: string | null })[]> {
+    const ids = [...new Set(rows.map((r) => r.stop_requested_by).filter((v): v is string => !!v))];
+    const users = ids.length ? await platformDb(this.db).selectFrom('users').select(['id', 'display_name', 'email']).where('id', 'in', ids).execute() : [];
+    const names = new Map(users.map((u) => [u.id, u.display_name || u.email]));
+    return rows.map((r) => ({ ...r, stopped_by_name: r.stop_requested_by ? (names.get(r.stop_requested_by) ?? null) : null }));
+  }
+
   async listDeployments(t: TenantContext, siteId?: string) {
     const s = tenantDb(this.db, t.schema);
     let q = s.selectFrom('deployments').selectAll();
     if (siteId) q = q.where(sql<boolean>`scope->>'siteId' = ${siteId}`);
-    const rows = await q.orderBy('created_at', 'desc').limit(50).execute();
+    const rows = await this.withStopNames(await q.orderBy('created_at', 'desc').limit(50).execute());
     // how far a running run has got, for the screen: its summary is only written at the end
     const running = rows.filter((r) => r.status === 'running').map((r) => r.id);
     if (running.length === 0) return rows;
@@ -417,30 +458,31 @@ export class DeploymentService {
       .where('id', '=', id)
       .executeTakeFirst();
     if (!row) throw new NotFoundException('deployment not found');
-    return row;
+    const [named] = await this.withStopNames([row]);
+    return named!;
   }
 
-  changes(t: TenantContext, id: string) {
-    return tenantDb(this.db, t.schema)
-      .selectFrom('deployment_changes')
-      .selectAll()
-      .where('deployment_id', '=', id)
-      .orderBy('seq')
-      .execute();
+  /** afterSeq: only the changes after that one - the Live window asks for what is new every 2 seconds. */
+  changes(t: TenantContext, id: string, afterSeq?: number) {
+    let q = tenantDb(this.db, t.schema).selectFrom('deployment_changes').selectAll().where('deployment_id', '=', id);
+    if (afterSeq !== undefined) q = q.where('seq', '>', afterSeq);
+    return q.orderBy('seq').execute();
   }
 
   /**
    * The reverse PowerShell script for a live run, built from its
    * deployment_changes (renderRollbackScript). Only generated and handed over -
    * Voxshift never runs it. Offered for any live run that applied something,
-   * including one that stopped part-way.
+   * including one that stopped part-way (failed, or stopped with Stop).
    */
   async rollbackScript(t: TenantContext, user: AuthedUser, id: string) {
     const s = tenantDb(this.db, t.schema);
     const dep = await this.getDeployment(t, id);
     assertSiteInScope(t, (dep.scope as { siteId?: string } | null)?.siteId ?? '');
     if (dep.mode !== 'execute') throw new BadRequestException('Only a live run changes the tenant, so only a live run has a rollback script.');
-    if (dep.status !== 'completed' && dep.status !== 'failed') throw new ConflictException('This run has not finished yet.');
+    // A run stopped part way (Stop) is finished too, and may well need putting back.
+    const stopped = dep.status === 'cancelled' && !!dep.stop_requested_at;
+    if (dep.status !== 'completed' && dep.status !== 'failed' && !stopped) throw new ConflictException('This run has not finished yet.');
     const changes = await s
       .selectFrom('deployment_changes')
       .select(['seq', 'object_type', 'cmdlet', 'parameters', 'before', 'after', 'result'])

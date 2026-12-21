@@ -66,6 +66,7 @@ import { Page } from '../components/Page';
 import { LoadError, NoTenant, useRecordStyles } from '../components/records';
 import { DangerText } from '../components/ui';
 import { DeploymentRunBanners, HeldBackList } from '../components/DeploymentRunBanners';
+import { DeploymentLivePanel } from '../components/DeploymentLivePanel';
 import { useNotify } from '../hooks/useNotify';
 
 const useLocalStyles = makeStyles({
@@ -172,6 +173,9 @@ interface Deployment {
   finished_at: string | null;
   /** how many changes have gone out so far, while it is running */
   changes_done?: number;
+  /** Stop was pressed (migration 0112), and by whom */
+  stop_requested_at?: string | null;
+  stopped_by_name?: string | null;
   created_by: string;
   created_at: string;
 }
@@ -432,6 +436,14 @@ export function DeploymentSiteWorkspace() {
     queryFn: () => api<Deployment[]>(`${base}?siteId=${siteId}`),
   });
   const siteDeployments = deployments.data ?? [];
+
+  // The Live window: opens by itself when a run starts on this site (unless closed for that run), or from Run history for any run.
+  const [liveRunId, setLiveRunId] = useState<string | null>(null);
+  const closedLive = useRef<Set<string>>(new Set());
+  const runningRunId = siteDeployments.find((d) => d.status === 'running')?.id ?? null;
+  useEffect(() => {
+    if (runningRunId && !closedLive.current.has(runningRunId)) setLiveRunId(runningRunId);
+  }, [runningRunId]);
   const liveRunGoing = siteDeployments.some((d) => d.mode === 'execute' && ['starting', 'running'].includes(runStage(d)));
 
   // When a run moves on a stage the planned changes and the site's counts are out of date, so read them again without being asked.
@@ -702,6 +714,18 @@ export function DeploymentSiteWorkspace() {
           setSelectedDeployment(id);
         }}
       />
+
+      {liveRunId && (
+        <DeploymentLivePanel
+          key={liveRunId}
+          base={base}
+          deploymentId={liveRunId}
+          onClose={() => {
+            closedLive.current.add(liveRunId);
+            setLiveRunId(null);
+          }}
+        />
+      )}
 
       {tab === 'changes' && (
         <Card className={s.card}>
@@ -1214,7 +1238,12 @@ export function DeploymentSiteWorkspace() {
                     <TableCell>
                       <div className={ls.flexColGap4}>
                         <Link onClick={() => setSelectedDeployment(d.id)}>View changes</Link>
-                        {d.mode === 'execute' && (d.status === 'completed' || d.status === 'failed') && (d.summary?.applied ?? 0) > 0 && (
+                        {d.status !== 'queued' && (
+                          <Link title="Every command of the run as PowerShell, with what happened. Stop is there while it runs." onClick={() => setLiveRunId(d.id)}>
+                            {d.status === 'running' ? 'Watch live' : 'PowerShell transcript'}
+                          </Link>
+                        )}
+                        {d.mode === 'execute' && (d.status === 'completed' || d.status === 'failed' || (d.status === 'cancelled' && !!d.stop_requested_at)) && (d.summary?.applied ?? 0) > 0 && (
                           <Link
                             title="A PowerShell script that puts back the previous numbers, policies and voicemail settings. Voxshift never runs it - review it and run it yourself."
                             onClick={() => {

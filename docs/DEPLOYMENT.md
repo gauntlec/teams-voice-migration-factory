@@ -380,6 +380,56 @@ failed run. **Cancel scheduled run** on Run history (`POST /t/:id/deployments/:i
 Super Admin) marks it cancelled and removes the job; a job that still fires sees the status and does nothing. Audited as
 `deployment.queued` (with `runAt`) and `deployment.cancelled`. While a scheduled run waits, the connection takes no other live run.
 
+## Watching a run live
+
+While a run is going, the site's Deployment page opens a **Live** window under the run banners, on every tab. It looks like a
+PowerShell window: each command as the worker finishes it, with what happened (Done, What-If only, Skipped, or Failed with
+Teams' own error text), and the command it is running now with how long it has taken. It follows new lines as they come;
+**Pause scrolling** (or scrolling up) stops it jumping, **Follow new lines** starts it again. Close it with the cross; Run history
+opens it again for any run (**Watch live** while it runs, **PowerShell transcript** afterwards, which shows every command of the
+run).
+
+- The window reads `GET /t/:id/deployments/:id` and `GET /t/:id/deployments/:id/changes?afterSeq=N` every 2 seconds while the run
+  is going (only the changes after the last one it has), and once more when it ends. No websockets: the page polls, as the rest
+  of it does.
+- The command running now is `deployments.current_step` (`{ command, objectType, startedAt }`, tenant migration `0112`): the worker
+  writes it just before sending each command and clears it once the command is recorded (`apps/worker/src/deployment-stop.ts`).
+- The text is the same PowerShell as Planned changes and the exported script (`liveCommandText`, `liveLine` in
+  `packages/shared/src/deployment-live.ts`). Any value whose parameter name looks secret (password, secret, token, credential,
+  key) shows as `***`. Deployment commands carry no such values today; this keeps one added later off the screen.
+- PowerShell's own output is not shown: the worker sends each command with its output thrown away, so what is shown is the
+  result Voxshift records for it (the same as View changes) and the error text when one fails.
+
+## Stopping a run
+
+**Stop** (red, in the Live window) is the emergency brake for a run that is going wrong. It is offered while a run is running, to
+the engineer who started it and to a Super Admin (`POST /t/:id/deployments/:id/stop`, permission `deployment:execute`, audited as
+`deployment.stop_requested`). It asks first, saying plainly:
+
+- the run stops after the command it is running now: Voxshift never stops a command part way through, so PowerShell is never killed
+  mid-command;
+- anything already done stays done in Teams; nothing is undone;
+- an object may be left half set up, for example a call queue created but its resource account not linked yet, so what Voxshift
+  knows about the tenant may be out of date;
+- run Discovery and check Planned changes before deploying again.
+
+How it works: Stop sets `deployments.stop_requested_at` / `stop_requested_by` (tenant migration `0112`; only while the run is
+`running`; pressing it twice is the same as once). Before each command, and before each audio prompt import, the worker's one
+update that writes `current_step` also reads the flag back; if it is set, the command is not sent and the run ends:
+
+- status `cancelled`, with the summary of what it did so far (`finished_at` set, `current_step` cleared). A queued run can't be
+  stopped (a scheduled one is cancelled on Run history instead), and a run that reaches its end first just completes: the final
+  `completed` update only applies to a run still `running`.
+- The re-check in Teams (Verifying a deployment) is **not** run: Stop means "send nothing more", and Discovery reads everything
+  back anyway. The site's drift counts are worked out again, so rows the run did apply show as waiting for Discovery.
+- Audio prompts imported for a queue command that was then not sent are forgotten, as when the queue command fails.
+- The person who ran it gets the deployment email, as for any finished run, saying it was stopped and by whom. A service request's
+  run is recorded on the request as not finished.
+- The banner and Run history say **Deployment stopped** / `stopped`, "Stopped by <name>", what was done first, and the advice
+  above (`runMessage`, `runStatusLabel`, `packages/shared/src/deployment-status.ts`). While the worker finishes the command in
+  progress they say **Stopping…**.
+- **Download rollback script** is offered for a stopped live run that applied something, as for a failed one.
+
 ## Settings that are PowerShell only
 
 Microsoft documents these auto attendant and call queue parameters as available only in PowerShell (not shown in Teams Admin
@@ -505,7 +555,7 @@ unit-tested); data: `packages/db/src/drift.ts`.
 ## Rolling back
 
 Voxshift never undoes a run by itself. For any finished live run that applied
-something (completed, or failed part-way), Run history offers **Download
+something (completed, failed part-way, or stopped with Stop), Run history offers **Download
 rollback script** (`GET /t/:id/deployments/:id/rollback-script`, audited as
 `deployment.rollback_script_downloaded`): a PowerShell script for the engineer
 to review and run themselves.
