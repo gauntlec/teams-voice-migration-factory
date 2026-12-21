@@ -196,6 +196,8 @@ describe('buildExportFileName', () => {
     expect(buildExportFileName('LON01', 'caps', when)).toBe('LON01-design-common-area-phones-2026-12-21.xlsx');
     expect(buildExportFileName(' A/B site ', 'users', when)).toBe('A-B-site-design-users-2026-12-21.xlsx');
     expect(buildExportFileName('', 'users', when)).toBe('site-design-users-2026-12-21.xlsx');
+    expect(buildExportFileName('--', 'users', when)).toBe('site-design-users-2026-12-21.xlsx');
+    expect(buildExportFileName('a' + '-'.repeat(50_000) + '!', 'users', when)).toBe('a-design-users-2026-12-21.xlsx');
   });
 });
 

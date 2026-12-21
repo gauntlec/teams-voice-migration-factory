@@ -226,7 +226,13 @@ export function buildExportColumnWidths(sheet: string[][]): number[] {
 
 /** `<sitecode>-design-users-YYYY-MM-DD.xlsx` (or `-design-common-area-phones-`), in local time. */
 export function buildExportFileName(sitecode: string, kind: BuildExportKind, when: Date = new Date()): string {
-  const safe = sitecode.trim().replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'site';
+  // Dashes are trimmed by index, not with /-+$/: that pattern is slow on a long run of dashes (CodeQL js/polynomial-redos).
+  const dashed = sitecode.slice(0, 100).replace(/[^A-Za-z0-9_-]+/g, '-');
+  let start = 0;
+  let end = dashed.length;
+  while (start < end && dashed[start] === '-') start++;
+  while (end > start && dashed[end - 1] === '-') end--;
+  const safe = dashed.slice(start, end) || 'site';
   const pad = (n: number) => String(n).padStart(2, '0');
   const date = `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())}`;
   return `${safe}-design-${kind === 'users' ? 'users' : 'common-area-phones'}-${date}.xlsx`;
