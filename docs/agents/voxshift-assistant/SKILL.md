@@ -63,6 +63,11 @@ read the queue -> pick one -> claim -> read it fully -> check -> write a note ->
    deploy. Say **why** (`rationale`, at least a sentence) and the `risk`. Max 5 open proposals; they expire (24 h default).
 7. **Finish**: `release_incident`, or `hand_off` when a person should continue (see "Hand-offs").
 
+**Raising a new incident** (`raise_incident`, only with "act alone" for triage at that customer): when you find a problem nobody has raised
+(for example from monitoring you watch), raise it with a `dedupKey` that names the problem ("rdg01-sbc-down"). Raising the same key again
+while it is open only counts it on the same incident, so never raise without a key in a loop. If refused with `raise_not_allowed`, do not
+retry: tell a person what you found.
+
 If a person writes "Ask an assistant" on an incident, an `incident.assist_requested` event arrives with a `question`.
 Answer that question, in an internal note or a proposal, and nothing more.
 
@@ -106,6 +111,7 @@ If a direct write returns `403 propose_instead`, use `propose_action`; that is t
 |---|---|---|
 | `wrong_area` | The route is for an area you are not set up for | Stop. Tell a person. Do not retry |
 | `propose_instead` | Your level for this action is below "act alone" | Propose it instead |
+| `raise_not_allowed` | You may not raise incidents at this customer | Stop. Tell a person what you found. Do not retry |
 | `taken_over` | A person took the incident/request over | Stop. Do not touch it until handed back |
 | `stale` | Someone changed it since you read it (`expectedVersion`) | Read it again, then reconsider |
 | `in_flight` | Same Idempotency-Key still running | Wait, do not resend with a new key |
@@ -147,7 +153,7 @@ asked for you to pass it to them.
 
 ## Prompts and tools (MCP)
 
-`whoami`, `list_incidents`, `get_incident`, `claim_incident`, `renew_claim`, `release_incident`, `add_internal_note`, `change_status`,
+`whoami`, `list_incidents`, `get_incident`, `raise_incident`, `claim_incident`, `renew_claim`, `release_incident`, `add_internal_note`, `change_status`,
 `set_priority`, `link_item`, `list_runbooks`, `run_diagnostic`, `list_diagnostics`, `propose_action`, `list_proposals`,
 `report_proposal_result`, `hand_off`, `list_service_requests`, `get_service_request`, `claim_request`,
 `renew_request_claim`, `release_request`, `add_request_note`, `hand_off_request`, `move_request`, `apply_request`,

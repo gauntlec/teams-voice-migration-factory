@@ -1,3 +1,4 @@
+import { DEVICE_MONITORING_ACTOR_ID, DEVICE_MONITORING_ACTOR_NAME } from '@tvmf/shared';
 import type { AuthedUser } from '../../common/request';
 
 /**
@@ -14,5 +15,19 @@ export function intakeActor(source: { id: string; name: string }): AuthedUser {
     enrolOnly: false,
     pwresetOnly: false,
     system: { id: source.id, name: source.name },
+  };
+}
+
+/** Monitoring raising incidents for devices that go down (docs/INTAKE.md): a system actor like an alert source, with a fixed id. */
+export function deviceMonitoringActor(): AuthedUser {
+  return {
+    id: DEVICE_MONITORING_ACTOR_ID,
+    email: 'monitoring:devices',
+    displayName: DEVICE_MONITORING_ACTOR_NAME,
+    role: 'ENGINEER',
+    totpEnrolled: true,
+    enrolOnly: false,
+    pwresetOnly: false,
+    system: { id: DEVICE_MONITORING_ACTOR_ID, name: DEVICE_MONITORING_ACTOR_NAME },
   };
 }

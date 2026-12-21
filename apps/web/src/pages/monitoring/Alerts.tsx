@@ -1,7 +1,19 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Card, Checkbox, Field, Select, Spinner, Switch, Text, Textarea } from '@fluentui/react-components';
-import { DEVICE_ALERT_FREQUENCIES, DEVICE_ALERT_FREQUENCY_LABEL, DEVICE_ALERT_REMINDER_HOURS, DEVICE_ALERT_REMINDER_LABEL, parseRecipients, type DeviceAlertFrequency, type DeviceAlertView } from '@tvmf/shared';
+import {
+  DEVICE_ALERT_FREQUENCIES,
+  DEVICE_ALERT_FREQUENCY_LABEL,
+  DEVICE_ALERT_REMINDER_HOURS,
+  DEVICE_ALERT_REMINDER_LABEL,
+  DEVICE_INCIDENT_AFTER_LABEL,
+  DEVICE_INCIDENT_AFTER_MINUTES,
+  parseRecipients,
+  type DeviceAlertFrequency,
+  type DeviceAlertView,
+  type DeviceIncidentAfterMinutes,
+  type DeviceIncidentView,
+} from '@tvmf/shared';
 import { api } from '../../api';
 import { LoadError } from '../../components/records';
 import { DangerText, MutedText } from '../../components/ui';
@@ -98,6 +110,64 @@ export function Alerts({ base }: { base: string }) {
           {v.lastSentAt ? ` The last one was sent ${ago(v.lastSentAt)} ago.` : ' None has been sent yet.'} The test goes only to you.
         </MutedText>
       </Card>
+      <IncidentSettings base={base} />
     </div>
+  );
+}
+
+/**
+ * Monitoring > Alerts, second card: raise an incident when a device goes down (docs/INTAKE.md "Devices that go down"). Off by default, and
+ * only possible with Managed Services on for the customer, because that is what switches incidents on.
+ */
+function IncidentSettings({ base }: { base: string }) {
+  const s = useStyles();
+  const qc = useQueryClient();
+  const notify = useNotify();
+  const url = `${base}/incidents`;
+  const q = useQuery({ queryKey: ['device-incidents', base], queryFn: () => api<DeviceIncidentView>(url) });
+  const [f, setF] = useState<{ enabled: boolean; afterMinutes: DeviceIncidentAfterMinutes } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (q.data && !f) setF({ enabled: q.data.enabled, afterMinutes: q.data.afterMinutes });
+  }, [q.data, f]);
+
+  const save = useMutation({
+    mutationFn: () => api<DeviceIncidentView>(url, { method: 'PUT', body: JSON.stringify(f) }),
+    onSuccess: (v) => {
+      qc.setQueryData(['device-incidents', base], v);
+      setError(null);
+      notify('Incident settings saved', { body: v.enabled ? 'A device that goes down from now on raises an incident.' : 'Devices going down no longer raise incidents.' });
+    },
+    onError: (e) => setError(errorText(e)),
+  });
+
+  if (q.isLoading || !f) return q.isError ? <LoadError message={(q.error as Error).message} /> : <Spinner size="tiny" />;
+  const v = q.data!;
+  return (
+    <Card className={s.wideForm}>
+      <Text weight="semibold">Incidents</Text>
+      {!v.managedServices && <MutedText size={200}>Incidents are not switched on for this customer (Managed Services is off), so a device going down cannot raise one.</MutedText>}
+      <Switch checked={f.enabled} disabled={!v.managedServices && !f.enabled} onChange={(_, d) => { setError(null); setF({ ...f, enabled: d.checked }); }} label="Raise an incident when a device goes down" />
+      <MutedText size={200}>
+        One incident per device. If the device keeps going down and coming back while its incident is open, it is counted on the same incident instead of raising another. When it comes back, the incident gets a note; a person decides when it is fixed. Devices already down when you switch this on do not raise one.
+      </MutedText>
+      <Field label="When">
+        <Select value={String(f.afterMinutes)} onChange={(_, d) => { setError(null); setF({ ...f, afterMinutes: Number(d.value) as DeviceIncidentAfterMinutes }); }}>
+          {DEVICE_INCIDENT_AFTER_MINUTES.map((m) => (
+            <option key={m} value={String(m)}>
+              {DEVICE_INCIDENT_AFTER_LABEL[m]}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      {error && <DangerText size={200}>{error}</DangerText>}
+      <div className={s.actions}>
+        <Button appearance="primary" onClick={() => save.mutate()} disabled={save.isPending}>
+          Save
+        </Button>
+      </div>
+      {v.enabled && v.enabledAt && <MutedText size={200}>On since {ago(v.enabledAt)} ago.</MutedText>}
+    </Card>
   );
 }

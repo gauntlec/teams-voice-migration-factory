@@ -5,6 +5,8 @@ identity, its own tokens and its own permissions, and everything it does is on t
 audit log. The design is in `docs/INCIDENT-MANAGEMENT.md` (section 7); this page is what a person building an
 agent needs. A tested example is `docs/agents/reference-triage-agent.mjs`.
 
+Version 1.1, 21 December 2026. 1.1: assistants can raise incidents, with a de-duplication key (section 5a); section 11 rewritten.
+
 Base path: `/api/agent/v1`. JSON in, JSON out. Everything is relative to a customer (`tenantId`) the agent has
 been enabled for.
 
@@ -133,6 +135,37 @@ the agent should propose the step instead.
 **Handoff**: `{to: 'queue'|'human', toUserId?, summary: {tried[], found[], recommendation, confidence: low|medium|high, evidence[{label,url?}]}}`.
 It releases the claim, writes the summary on the timeline and returns the incident to the queue or to the person.
 
+## 5a. Raising an incident
+
+`POST /incidents` (no claim needed: there is nothing to claim yet) raises an incident at a customer the assistant is allowed on. It needs the
+`act` scope and **level 3 (act alone) for `triage`** at that customer, and an incidents assistant (a service-request-only one gets
+`403 wrong_area`). Below level 3 the call fails with `403` code `raise_not_allowed`: do not retry, tell a person what you found. A new
+customer policy is suggest-only, so no assistant can raise incidents until a Super Admin raises its triage level on purpose.
+
+```json
+{ "tenantId": "...", "title": "SBC not answering at RDG01", "description": "SIP OPTIONS to the SBC have failed since 09:00 UTC.",
+  "category": "direct_routing", "impact": "site", "urgency": "degraded", "siteCode": "RDG01", "dedupKey": "rdg01-sbc-down" }
+```
+
+- `title` (3-160), `description` (10-8000) required; `category` (default `other`), `impact` (default `team`), `urgency` (default
+  `feature_broken`), `siteCode` and `dedupKey` (1-200 characters, no control characters) optional. Unknown fields are refused, and there is
+  no `priority`: it comes from impact and urgency through the customer's matrix, and **emergency calling is always P1**. An unknown site
+  code is noted in the description rather than refused.
+- **`dedupKey`** names the problem. While an incident raised with the same key **by the same assistant** is open (new, in progress, on hold,
+  restored), raising it again does not make another incident: the report is counted on it (`details.intake.count`, shown on the incident as
+  "Reported N times"), noted on the timeline at most every 10 minutes, and raises the priority if it is now more serious (unless a person set
+  the priority). If that incident is **resolved**, it is reopened (the fix did not hold). If it is **closed** (or cancelled, or a duplicate),
+  a new incident is raised and an internal note names the earlier one. Keys are kept per assistant, so one assistant cannot add to
+  another's incident or to a monitoring alert's. Without a key every call raises a new incident.
+- Send an `Idempotency-Key` as for any write: a retry with the same key returns the same answer.
+- The answer: `{action: created|updated|reopened, tenantId, id, reference, status, version, count, previous}`. To work the incident,
+  claim it (section 4).
+- What you send is treated like text a customer typed: plain text on the incident page, escaped in emails, and a Markdown link in it is
+  broken up on the MSP's Teams channel card so it cannot disguise where it goes. Voxshift never opens a link it contains. The team is
+  emailed as for any new incident; the customer is not told it was raised. Staff see "Name (AI)" as the reporter; customers see "Voxshift
+  assistant". It emits `incident.created` (and `incident.updated` with `change: reported_again` for a repeat) and is audited
+  (`incident.created`, `incident.reported_again`).
+
 ## 6. Proposals
 
 `POST .../proposals` `{kind, params, rationale, risk?: low|medium|high, expiresInMinutes?}` puts a step in front
@@ -164,7 +197,8 @@ Proposal states: `proposed`, `approved`, `rejected`, `running`, `done`, `failed`
   next request.
 - Agents never appear as the sender of an email. Staff see "Name (AI)"; customers see "Voxshift assistant".
 - Errors carry `code` where an agent can act on it: `taken_over`, `stale`, `propose_instead`, `in_flight`
-  (the same Idempotency-Key is still running) and `wrong_area` (a route for an area the assistant is not set up for: stop and tell a person).
+  (the same Idempotency-Key is still running), `wrong_area` (a route for an area the assistant is not set up for: stop and tell a person)
+  and `raise_not_allowed` (the assistant may not raise incidents at that customer: stop and tell a person).
 
 ## 8. Events
 
@@ -201,8 +235,11 @@ Assistants can also carry change and removal service requests through, with one 
 [SERVICE-REQUEST-AGENTS.md](SERVICE-REQUEST-AGENTS.md). Same token, claims, proposals, events and limits, under
 `/api/agent/v1/service-requests`.
 
-## 11. Not yet built
+## 11. What else exists, and what is not built
 
-Agents creating incidents and monitoring intake with de-duplication keys (chunk 8) and agents completing
-The diagnostic runbooks ([DIAGNOSTICS.md](DIAGNOSTICS.md)) and the assistants Voxshift
-ships ([BUILTIN-AGENTS.md](BUILTIN-AGENTS.md)) exist, and the same API is available as MCP tools ([MCP.md](MCP.md)).
+The diagnostic runbooks ([DIAGNOSTICS.md](DIAGNOSTICS.md)) and the assistants Voxshift ships ([BUILTIN-AGENTS.md](BUILTIN-AGENTS.md))
+exist, and the same API is available as MCP tools ([MCP.md](MCP.md)). Monitoring tools that are not assistants raise incidents through
+alert sources, and Monitoring can raise one when a device goes down ([INTAKE.md](INTAKE.md)).
+
+Not built: an assistant raising a service request, attaching files to an incident, or sharing one de-duplication key with another
+assistant or alert source.

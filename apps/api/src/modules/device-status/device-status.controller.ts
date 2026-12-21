@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, UseGuards } from '@nestjs/common';
-import { deviceAlertSettingsSchema, deviceAutoSetupSchema, deviceInventoryInputSchema, deviceMonitorSettingsSchema, type DeviceAlertSettingsInput, type DeviceAutoSetupInput, type DeviceInventoryInput, type DeviceMonitorSettingsInput } from '@tvmf/shared';
+import { deviceAlertSettingsSchema, deviceAutoSetupSchema, deviceIncidentSettingsSchema, deviceInventoryInputSchema, deviceMonitorSettingsSchema, type DeviceAlertSettingsInput, type DeviceAutoSetupInput, type DeviceIncidentSettingsInput, type DeviceInventoryInput, type DeviceMonitorSettingsInput } from '@tvmf/shared';
 import { CurrentUser, TenantCtx } from '../../auth/auth.decorators';
 import type { AuthedUser, TenantContext } from '../../common/request';
 import { ZodBody } from '../../common/zod.pipe';
@@ -45,6 +45,19 @@ export class DeviceStatusController {
   @RequirePermission('monitoring:manage')
   testAlert(@TenantCtx() t: TenantContext, @CurrentUser() u: AuthedUser) {
     return this.svc.testAlert(t, u);
+  }
+
+  /** Whether a device going down raises an incident (docs/INTAKE.md "Devices that go down"). Off by default. */
+  @Get('incidents')
+  @RequirePermission('monitoring:manage')
+  incidents(@TenantCtx() t: TenantContext) {
+    return this.svc.incidents(t);
+  }
+
+  @Put('incidents')
+  @RequirePermission('monitoring:manage')
+  saveIncidents(@TenantCtx() t: TenantContext, @CurrentUser() u: AuthedUser, @Body(new ZodBody(deviceIncidentSettingsSchema)) body: DeviceIncidentSettingsInput) {
+    return this.svc.saveIncidents(t, u, body);
   }
 
   @Put('settings')

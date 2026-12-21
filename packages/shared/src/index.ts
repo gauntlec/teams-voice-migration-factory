@@ -28,6 +28,7 @@ export * from './diagnostics';
 export * from './builtin-agents';
 export * from './service-request-agents';
 export * from './incident-intake';
+export * from './incident-raise';
 export * from './inbound-email';
 export * from './incident-knowledge';
 export * from './msp-notify';

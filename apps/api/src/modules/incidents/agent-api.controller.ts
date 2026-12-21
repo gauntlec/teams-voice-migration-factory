@@ -11,6 +11,7 @@ import {
   agentPrioritySchema,
   agentProposalResultSchema,
   agentProposalSchema,
+  agentRaiseIncidentSchema,
   agentStatusSchema,
   type AgentClaimInput,
   type AgentDiagnosticInput,
@@ -23,6 +24,7 @@ import {
   type AgentPriorityInput,
   type AgentProposalInput,
   type AgentProposalResultInput,
+  type AgentRaiseIncidentInput,
   type AgentStatusInput,
 } from '@tvmf/shared';
 import { CurrentAgent, Public } from '../../auth/auth.decorators';
@@ -47,6 +49,12 @@ export class AgentApiController {
   @Get('incidents')
   list(@CurrentAgent() agent: AgentPrincipal, @Query(new ZodBody(agentIncidentsQuerySchema)) q: AgentIncidentsQuery) {
     return this.svc.list(agent, q);
+  }
+
+  /** Raise an incident at a customer this assistant is allowed on, or count the report on the open one with the same dedupKey. */
+  @Post('incidents')
+  raise(@CurrentAgent() agent: AgentPrincipal, @Body(new ZodBody(agentRaiseIncidentSchema)) body: AgentRaiseIncidentInput, @Headers('idempotency-key') key?: string) {
+    return this.svc.raise(agent, body, key);
   }
 
   /** Who am I: this assistant's name, where it may work, its scopes, and the customers and levels it has. Every assistant may call it. */

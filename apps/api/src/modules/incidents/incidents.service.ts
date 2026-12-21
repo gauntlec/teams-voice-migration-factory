@@ -23,6 +23,8 @@ import {
   incPriority,
   incReference,
   AGENT_CUSTOMER_LABEL,
+  DEVICE_MONITORING_ACTOR_ID,
+  DEVICE_MONITORING_ACTOR_NAME,
   agentLabel,
   incCategoryLabel,
   incMajorUpdateClock,
@@ -97,6 +99,8 @@ export class IncidentsService {
     // Monitoring alert sources and the inbound mailbox author events too.
     const rest = unique.filter((id) => !out.has(id));
     if (rest.length) for (const r of await platformDb(this.db).selectFrom('intake_sources').select(['id', 'name']).where('id', 'in', rest).execute()) out.set(r.id, `${r.name} (monitoring)`);
+    // Monitoring raising incidents for devices that go down.
+    if (unique.includes(DEVICE_MONITORING_ACTOR_ID)) out.set(DEVICE_MONITORING_ACTOR_ID, DEVICE_MONITORING_ACTOR_NAME);
     return out;
   }
 
@@ -345,7 +349,8 @@ export class IncidentsService {
     ]);
     const watcherIds = watchers.map((w) => w.user_id);
     const names = await this.names([row.reporter_id, row.assigned_to, ...events.filter((e) => e.actor_type !== 'agent').map((e) => e.author_id), ...(canManage ? watcherIds : [])]);
-    const agentNames = await this.agentNames([row.assigned_agent_id, ...events.filter((e) => e.actor_type === 'agent').map((e) => e.author_id)]);
+    // An incident an assistant raised has the assistant as its reporter.
+    const agentNames = await this.agentNames([row.assigned_agent_id, row.source === 'agent' ? row.reporter_id : null, ...events.filter((e) => e.actor_type === 'agent').map((e) => e.author_id)]);
     // A person is named; an assistant is "(AI)" to the team and just "Voxshift assistant" to a customer.
     const agentName = (id: string | null) => (id ? (canManage ? agentLabel(agentNames.get(id) ?? 'Assistant') : AGENT_CUSTOMER_LABEL) : null);
     const settings = await this.settingsRaw(t);
@@ -359,7 +364,7 @@ export class IncidentsService {
         category_label: incCategoryLabel(row.category, row.subcategory),
         sitecode: site?.sitecode ?? null,
         site_name: site?.name ?? null,
-        reporter_name: names.get(row.reporter_id) ?? null,
+        reporter_name: row.source === 'agent' ? agentName(row.reporter_id) : (names.get(row.reporter_id) ?? null),
         assigned_to_name: row.assigned_to ? (names.get(row.assigned_to) ?? null) : null,
         assigned_agent_name: agentName(row.assigned_agent_id),
       },
@@ -466,7 +471,7 @@ export class IncidentsService {
   async createFromIntake(
     t: TenantContext,
     actor: AuthedUser,
-    input: { title: string; description: string; category: string; impact: IncImpact; urgency: IncUrgency; siteId: string | null; source: 'monitor' | 'email'; dedupKey: string | null; reporterId: string; staffRaised: boolean; details?: Record<string, unknown> },
+    input: { title: string; description: string; category: string; impact: IncImpact; urgency: IncUrgency; siteId: string | null; source: 'monitor' | 'email' | 'agent'; dedupKey: string | null; reporterId: string; staffRaised: boolean; details?: Record<string, unknown> },
   ): Promise<{ created: boolean; row: Awaited<ReturnType<IncidentsService['load']>> & { reference: string } }> {
     this.assertEnabled(t);
     const settings = await this.settingsRaw(t);

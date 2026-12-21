@@ -4,6 +4,9 @@ How incidents get into Voxshift from places other than the "Raise an incident" f
 [INCIDENT-MANAGEMENT.md](INCIDENT-MANAGEMENT.md). Everything here is **off until someone sets it up** (an alert source, a forwarder
 and two environment values, a Teams webhook); nothing changes for a customer who does not use it.
 
+Version 1.1, 21 December 2026. 1.1: assistants raise incidents with a de-duplication key, and Monitoring can raise one when a device goes
+down (section 1a); the rule for a closed incident corrected (a new incident, not a reopen).
+
 ## 1. Monitoring alerts (`/api/intake/v1`)
 
 A Super Admin (`intake:manage`) creates **alert sources** per customer under Incidents -> Settings -> Alert sources. Each source has a
@@ -36,7 +39,7 @@ What happens (the API, `incident-intake.service.ts`):
 - **Fires again while open**: a "still firing" note (at most one every 10 minutes); a **worse** severity raises the priority unless staff
   overrode it.
 - **Resolved**: a note; with "move to Restored" on, an incident that is In progress or On hold moves to Restored (never straight to
-  Resolved or Closed; a person confirms the fix). Resolved or closed incidents re-open if the same alert fires again.
+  Resolved or Closed; a person confirms the fix). A resolved incident re-opens if the same alert fires again; once it is closed, the same alert raises a new incident.
 - Everything is on the timeline as the system actor, never as a person, and a re-fired alert never overwrites a person's edits.
 
 **Microsoft 365 service health.** A source of kind *Microsoft 365 service health* (or *Teams health*) accepts the Graph
@@ -44,6 +47,41 @@ What happens (the API, `incident-intake.service.ts`):
 dedup key (`ms:<id>`), classification *incident* is Major and *advisory* is Minor, and `isResolved` / `status` decides firing or resolved.
 Voxshift does **not** poll Graph itself for service health (that needs tenant-wide consent for every customer); the flow pushes to the
 endpoint. Call quality (CQD) and SBC alerts arrive the same way as canonical alerts from whatever sends them.
+
+## 1a. Assistants and devices that go down
+
+Two more things raise incidents with a de-duplication key, using the same rules as alert sources (`IncidentIntakeService.report`):
+
+| Same key, and the incident is ... | What happens |
+|---|---|
+| open (new, in progress, on hold, restored) | counted on it (`details.intake.count` and `lastAt`; the incident page shows "Reported N times" to the team), an internal "Reported again" note at most every 10 minutes, the priority raised if the report is more serious (unless a person set it); an `incident.updated` event (`change: reported_again`) and an audit entry |
+| resolved | counted and **reopened** (the fix did not hold) |
+| closed, cancelled or a duplicate | a **new** incident, with `details.intake.previous` and an internal note naming the earlier one |
+
+The unique index on `incidents.dedup_key` (open and resolved incidents) decides a race, so two reports at once are one incident.
+
+**Assistants** raise incidents through `POST /api/agent/v1/incidents` ([AGENTS.md](AGENTS.md) section 5a, MCP tool `raise_incident`). It
+needs the `act` scope and "act alone" for triage at the customer. Keys are stored as `agent:<assistant id>:<key>`, so each assistant's keys
+are its own. The reporter is the assistant ("Name (AI)" to the team, "Voxshift assistant" to the customer).
+
+**Devices that go down.** On **Monitoring > Alerts > Incidents** (people with `monitoring:manage`), a customer can switch on "Raise an
+incident when a device goes down", **off by default**, with a wait (straight away, or after 5, 15 or 30 minutes down; 5 by default) so a
+blip does not raise one. The API checks every 30 seconds (`DEVICE_INCIDENTS_INTERVAL_SECONDS`, 0 = off):
+
+- A device that has been down for the wait, and went down **after** the setting was switched on, raises an incident as **Device
+  monitoring** (a system actor), with the key `device:<monitor id>`. Title "Device down: <name> (<site>)", the site from the device's
+  site tag; an AudioCodes gateway or SBC is a site problem under Direct Routing (site, degraded: P2 on the default matrix), anything else a
+  team problem under "Phones, devices and the Teams app" (team, a feature not working: P3).
+- Once per down spell (`device_monitors.incident_since`). A device that keeps going down and coming back is **one incident** while it is
+  open: each new spell is counted on it.
+- When the device is back up, the open incident gets an internal note; its status is left to a person.
+- Nothing happens while Monitoring is off for the installation or the customer, or Managed Services is off for the customer; the setting
+  cannot be switched on without Managed Services. Devices already down when it is switched on do not raise one.
+- The rules are in `packages/shared/src/incident-raise.ts` (`planDeviceIncidents`, `deviceIncidentFields`); the pass is
+  `apps/api/src/modules/incidents/device-incidents.service.ts`; tenant migration `0113`.
+
+Text from an assistant is treated like a customer's: plain text on the page, escaped in emails, and a Markdown link in a title or fact on
+the MSP's Teams channel card is broken up (`cardText`) so it cannot disguise where it goes. Voxshift never opens a link it contains.
 
 ## 2. Email
 
@@ -147,10 +185,12 @@ those away and leaves anything real. It refuses to add twice. API: `GET/POST/DEL
 
 | Variable | Used by | Meaning |
 |---|---|---|
+| `DEVICE_INCIDENTS_INTERVAL_SECONDS` | api | How often devices that went down are checked for incidents (default 30; 0 = never). |
 | `INBOUND_EMAIL_ADDRESS` | api | The incidents address, e.g. `incidents@mail.voxshift.io`. Empty = inbound email off. |
 | `INBOUND_EMAIL_SECRET` | api | Shared secret the forwarder sends as `x-inbound-secret`. Empty = inbound email off. |
 
 ## Permissions
 
-`intake:manage` (Super Admin) creates, edits, rotates and deletes alert sources and adds demo incidents. Setting up an MSP's Teams
+`intake:manage` (Super Admin) creates, edits, rotates and deletes alert sources and adds demo incidents. `monitoring:manage` (engineers
+and administrators) switches incidents for devices that go down on and off. Setting up an MSP's Teams
 channel is `msp:update`. Knowledge is part of `inc:manage` (staff) and `inc:read` (customers see customer text only).

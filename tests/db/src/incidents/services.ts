@@ -16,6 +16,7 @@ import { IncidentDiagnosticsService } from '../../../../apps/api/src/modules/inc
 import { InboundEmailService } from '../../../../apps/api/src/modules/incidents/inbound-email.service';
 import { InboundReplyService } from '../../../../apps/api/src/modules/incidents/inbound-reply.service';
 import { IncidentIntakeService } from '../../../../apps/api/src/modules/incidents/incident-intake.service';
+import { DeviceIncidentsService } from '../../../../apps/api/src/modules/incidents/device-incidents.service';
 import { IntakeAdminService } from '../../../../apps/api/src/modules/incidents/intake-admin.service';
 import { IntakeAuthGuard } from '../../../../apps/api/src/modules/incidents/intake-auth.guard';
 import { IncidentKnowledgeService } from '../../../../apps/api/src/modules/incidents/incident-knowledge.service';
@@ -52,7 +53,8 @@ export function incidentServices(handle: DbHandle, mail: Pick<MailService, 'enqu
   const diagnostics = new IncidentDiagnosticsService(handle.db);
   const proposals = new IncidentProposalsService(handle.db, audit, svc, major, problems, claims, events, notifier);
   const knowledge = new IncidentKnowledgeService(handle.db, audit);
-  const agentApi = new AgentApiService(handle.db, svc, claims, proposals, events, problems, notifier, diagnostics, knowledge);
+  const intake = new IncidentIntakeService(handle.db, svc, audit, events);
+  const agentApi = new AgentApiService(handle.db, svc, claims, proposals, events, problems, notifier, diagnostics, knowledge, intake);
   return {
     svc,
     notifier,
@@ -69,7 +71,8 @@ export function incidentServices(handle: DbHandle, mail: Pick<MailService, 'enqu
     humanAgents: new IncidentAgentsService(handle.db, audit, claims, svc, events),
     agentApi,
     knowledge,
-    intake: new IncidentIntakeService(handle.db, svc),
+    intake,
+    deviceIncidents: new DeviceIncidentsService(handle.db, intake),
     replies,
     inbound: new InboundEmailService(handle.db, svc, replies, cfg),
     demo: new IncidentDemoService(handle.db, svc, major, knowledge),

@@ -10,6 +10,7 @@ import {
   agentMayExecuteApproved,
   agentMayActDirectly,
   agentMayNote,
+  agentIncidentDedupKey,
   agentProposalClass,
   incCategoryLabel,
   incNextClock,
@@ -28,6 +29,8 @@ import {
   type AgentPriorityInput,
   type AgentProposalInput,
   type AgentProposalResultInput,
+  type AgentRaiseIncidentInput,
+  type AgentRaiseIncidentResult,
   type AgentScope,
   type AgentStatusInput,
   type IncSettings,
@@ -40,6 +43,7 @@ import { AgentEventsService } from './agent-events.service';
 import { IncidentProposalsService } from './agent-proposals.service';
 import { IncidentClaimsService } from './incident-claims.service';
 import { IncidentDiagnosticsService } from './incident-diagnostics.service';
+import { IncidentIntakeService } from './incident-intake.service';
 import { IncidentKnowledgeService } from './incident-knowledge.service';
 import { IncidentNotifier } from './incident-notifier';
 import { IncidentsService } from './incidents.service';
@@ -69,6 +73,7 @@ export class AgentApiService {
     private readonly notify: IncidentNotifier,
     private readonly diagnostics: IncidentDiagnosticsService,
     private readonly knowledge: IncidentKnowledgeService,
+    private readonly intake: IncidentIntakeService,
   ) {}
 
   /* ------------------------------ checks ------------------------------ */
@@ -269,6 +274,43 @@ export class AgentApiService {
           return { tenantId: c.id, name: c.name, autonomy: Object.fromEntries(classes.map((k) => [k, levels[k]])) };
         }),
     };
+  }
+
+  /* ------------------------------ raising an incident ------------------------------ */
+
+  /**
+   * Raises an incident at a customer this assistant is allowed on (docs/AGENTS.md "Raising an incident"). Needs the "act" scope and "act
+   * alone" (3) for triage there: an assistant at a lower level has never been allowed to change the queue by itself, so it does not gain
+   * that just because this call exists. With a dedupKey, the same problem reported again while its incident is open is counted on that
+   * incident instead of raising another. The text is the assistant's, so it is treated like a customer's: plain text, and the priority
+   * comes from impact and urgency through the customer's matrix (emergency calling is always P1). No lease is taken: claim it to work it.
+   */
+  async raise(agent: AgentPrincipal, input: AgentRaiseIncidentInput, key?: string): Promise<AgentRaiseIncidentResult> {
+    this.scope(agent, 'act');
+    const { t, autonomy } = await this.tenantFor(agent, input.tenantId);
+    const level = agentLevel(autonomy, 'triage');
+    if (!agentMayActDirectly(level)) {
+      throw new ForbiddenException({
+        message: `Your autonomy for "triage" on this customer is ${level}. Raising an incident needs "act alone" (3). Tell a person what you found instead: they can raise it, or a Super Admin can raise your level.`,
+        code: 'raise_not_allowed',
+      });
+    }
+    return this.once(agent.agentId, key, async () => {
+      const r = await this.intake.report(t, {
+        actor: agentActor(ref(agent)),
+        source: 'agent',
+        key: input.dedupKey ? agentIncidentDedupKey(agent.agentId, input.dedupKey) : null,
+        title: input.title,
+        description: input.description,
+        category: input.category,
+        impact: input.impact,
+        urgency: input.urgency,
+        siteCode: input.siteCode ?? null,
+        // The key itself stays out of details: customers can read details, and the key is hidden from them like the dedup_key column.
+        againText: input.title,
+      });
+      return { action: r.action, tenantId: t.id, id: r.id, reference: r.reference, status: r.status, version: r.version, count: r.count, previous: r.previous };
+    });
   }
 
   /* ------------------------------ working an incident ------------------------------ */

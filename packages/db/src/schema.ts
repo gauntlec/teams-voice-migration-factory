@@ -793,6 +793,17 @@ export interface DeviceMonitorsTable {
   updated_at: ColumnType<string, string | undefined, string>;
   /** When an alert email last said this device was down (migration 0072). */
   last_alerted_at: ColumnType<string | null, string | null | undefined, string | null>;
+  /** The start of the down spell an incident was raised (or counted) for; null = none outstanding (migration 0113). */
+  incident_since: ColumnType<string | null, string | null | undefined, string | null>;
+}
+
+/** Whether Monitoring raises an incident when a device goes down; one row (migration 0113). */
+export interface DeviceIncidentSettingsTable {
+  id: ColumnType<boolean, boolean | undefined, boolean>;
+  enabled: ColumnType<boolean, boolean | undefined, boolean>;
+  after_minutes: ColumnType<number, number | undefined, number>;
+  enabled_at: ColumnType<string | null, string | null | undefined, string | null>;
+  updated_at: ColumnType<string, string | undefined, string>;
 }
 
 /** Who is emailed when a device goes down or comes back, and how often; one row (migration 0072). */
@@ -2186,6 +2197,7 @@ export interface DB {
   device_monitors: DeviceMonitorsTable;
   device_status_changes: DeviceStatusChangesTable;
   device_alert_settings: DeviceAlertSettingsTable;
+  device_incident_settings: DeviceIncidentSettingsTable;
   device_inventory: DeviceInventoryTable;
   voice_audio_files: VoiceAudioFilesTable;
   deployment_scripts: DeploymentScriptsTable;
