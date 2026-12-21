@@ -1302,7 +1302,10 @@ export class TelephonyService {
       .set(set)
       .where('id', '=', id)
       .returningAll()
-      .executeTakeFirst();
+      .executeTakeFirst()
+      .catch((e) => {
+        throw this.dupName(e, 'user (UPN)');
+      });
     if (!row) throw new NotFoundException('user not found');
     if ('phone_number_id' in patch) {
       await this.setSingleNumber(t, 'user', id, nz(patch.phone_number_id ?? null));

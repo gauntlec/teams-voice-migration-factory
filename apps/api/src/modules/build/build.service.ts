@@ -104,6 +104,7 @@ import { DeploymentDocumentService } from '../deployment/deployment-document.ser
 import { FilesService } from '../files/files.service';
 import { TenantDiscoveryService } from '../tenant-discovery/tenant-discovery.service';
 import { assertSiteInScope } from '../data-collection/site-scope';
+import { TelephonyService } from '../data-collection/data-collection.telephony.service';
 import { BuildValidationService } from './build-validation.service';
 import { e911SiteIssues } from './build-e911';
 
@@ -133,6 +134,8 @@ export class BuildService {
     private readonly files: FilesService,
     /** whose branding resource account requests carry (docs/BRANDING.md); optional so tests can leave it out (Voxshift's) */
     @Optional() private readonly branding?: DocumentBrandingService,
+    /** Site Data's own edits: a UPN changed here can be changed there too (syncSiteDataUpn); optional so older tests can leave it out */
+    @Optional() private readonly telephony?: TelephonyService,
   ) {}
   /** The open transaction, while inTx is running - see inTx. */
   private readonly tx = new AsyncLocalStorage<Scoped>();
@@ -1060,7 +1063,7 @@ export class BuildService {
     body: BuildIdentityPatchInput & Record<string, unknown>,
   ) {
     await this.assertNotSrLocked(t, [id]);
-    const { phone_number_id, policy_ids, ...rest } = body;
+    const { phone_number_id, policy_ids, sync_site_data, ...rest } = body;
     const patch: Record<string, unknown> = { ...rest, updated_at: new Date().toISOString() };
     // pg serialises a plain object to jsonb fine, but a top-level array value
     // gets bound as a native Postgres array instead of JSON text unless
@@ -1068,7 +1071,9 @@ export class BuildService {
     // field here (call_forwarding/pickup_group are plain objects).
     if (patch.delegates !== undefined) patch.delegates = JSON.stringify(patch.delegates);
     // One transaction: a number change only sticks if the row update does too.
-    const row = await this.inTx(t, async () => {
+    const { row, synced } = await this.inTx(t, async () => {
+      // The row as it was, when the UPN may need changing in Site Data too.
+      const before = sync_site_data && rest.upn !== undefined ? await this.siteDataLinkOf(t, table, id) : null;
       if (phone_number_id !== undefined) {
         Object.assign(patch, await this.applyNumberChange(t, table, holderType, id, phone_number_id, 'number_type' in rest));
       }
@@ -1085,7 +1090,12 @@ export class BuildService {
           throw isUniqueViolation(err) ? new ConflictException('That UPN is already on this site’s Build grid.') : err;
         });
       if (!updated) throw new NotFoundException('row not found');
-      return updated;
+      // Inside the transaction: if Site Data refuses the UPN, this row keeps its old one too.
+      const synced =
+        before?.linkId && rest.upn !== undefined && rest.upn !== before.upn
+          ? await this.syncSiteDataUpn(t, u, holderType === 'cap' ? 'cap' : 'user', before.linkId, rest.upn)
+          : null;
+      return { row: updated, synced };
     });
     await this.audit.tenant(t.schema, `build.${holderType}_updated`, {
       actor: actorOf(u),
@@ -1093,7 +1103,57 @@ export class BuildService {
       targetId: id,
       detail: { fields: Object.keys(patch) },
     });
+    if (synced) {
+      const { linkId, from, linked } = synced;
+      await this.audit.tenant(t.schema, `discovery.${holderType}_upn_changed`, {
+        actor: actorOf(u),
+        targetType: `discovery_${holderType}`,
+        targetId: linkId,
+        detail: { from: 'design_and_build', buildRowId: id, previousUpn: from, upn: rest.upn, linkedToTenant: linked },
+      });
+    }
     return row;
+  }
+
+  /** A Design & Build user or CAP row's UPN and the Site Data entry it came from (null when it has none). */
+  private async siteDataLinkOf(t: TenantContext, table: 'build_users' | 'build_caps', id: string) {
+    const row =
+      table === 'build_users'
+        ? await this.s(t).selectFrom('build_users').select(['upn', 'discovery_user_id as linkId']).where('id', '=', id).executeTakeFirst()
+        : await this.s(t).selectFrom('build_caps').select(['upn', 'discovery_cap_id as linkId']).where('id', '=', id).executeTakeFirst();
+    return row ?? null;
+  }
+
+  /**
+   * A UPN corrected in Design & Build is changed on the Site Data entry the row came from too, through Site Data's own edit
+   * (TelephonyService.updateUser / updateCap), so it is re-matched to the tenant (the Tenant column) and recorded in "Changes
+   * since submitted" exactly as if it had been typed there. Refused, in plain words, when another Site Data entry of the
+   * customer already has that UPN.
+   */
+  private async syncSiteDataUpn(t: TenantContext, u: AuthedUser, kind: 'user' | 'cap', linkId: string, upn: string) {
+    if (!this.telephony) throw new Error('Site Data is not available to Design & Build here.');
+    const s = this.s(t);
+    const key = upn.trim().toLowerCase();
+    const current =
+      kind === 'user'
+        ? await s.selectFrom('discovery_users').select('upn').where('id', '=', linkId).executeTakeFirst()
+        : await s.selectFrom('discovery_caps').select('upn').where('id', '=', linkId).executeTakeFirst();
+    if (!current) return null; // the Site Data entry has gone: nothing to change
+    const clash =
+      kind === 'user'
+        ? await s.selectFrom('discovery_users').select('id').where(sql`lower(upn)`, '=', key).where('id', '<>', linkId).executeTakeFirst()
+        : await s.selectFrom('discovery_caps').select('id').where(sql`lower(upn)`, '=', key).where('id', '<>', linkId).executeTakeFirst();
+    if (clash) {
+      const noun = kind === 'user' ? 'user' : 'common area phone';
+      throw new ConflictException(
+        `Site Data already has another ${noun} with the UPN ${upn}, so it can't be changed there too. Fix or remove that entry in Site Data first, or turn off "When the UPN changes, change it in Site Data too".`,
+      );
+    }
+    const updated =
+      kind === 'user'
+        ? await this.telephony.updateUser(t, u, linkId, { upn }, true)
+        : await this.telephony.updateCap(t, u, linkId, { upn }, true);
+    return { linkId, from: current.upn, linked: !!updated.tenant_user_id };
   }
 
   /**

@@ -38,9 +38,18 @@ export function policyColumns(): ColumnDef[] {
 // only warning about it after (identityRowWarnings).
 const disabledForSharedCalling = (values: Record<string, string>) => !!values['policy_ids.shared_calling_policy'];
 
-export function identityFields(policyFields: FieldDef[], numberChoicesFor: (row: Row | null) => Choice[], opts: { unanswered?: boolean } = {}): FieldDef[] {
+export function identityFields(
+  policyFields: FieldDef[],
+  numberChoicesFor: (row: Row | null) => Choice[],
+  opts: { unanswered?: boolean; siteDataLink?: 'discovery_user_id' | 'discovery_cap_id' } = {},
+): FieldDef[] {
+  const linkKey = opts.siteDataLink;
   return [
     { key: 'upn', label: 'UPN', required: true, placeholder: 'user@customer.com' },
+    // The engineer's correction wins: a fixed UPN goes back to the Site Data entry this row came from (and is matched to the tenant there).
+    ...(linkKey
+      ? [{ key: 'sync_site_data', label: 'When the UPN changes, change it in Site Data too', type: 'boolean', default: 'true', editOnlyIf: (r: Row) => !!r[linkKey] } satisfies FieldDef]
+      : []),
     { key: 'phone_number_id', label: 'Phone number', type: 'ref', searchable: true, choices: numberChoicesFor, disabledWhen: disabledForSharedCalling },
     { key: 'number_type', label: 'Number type', type: 'select', options: NUMBER_TYPES, disabledWhen: disabledForSharedCalling },
     { key: 'revoke_ev', label: 'Revoke Enterprise Voice', type: 'boolean' },
