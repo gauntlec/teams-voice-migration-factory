@@ -54,6 +54,20 @@
   held in memory by the SPA; rotating refresh token in an `HttpOnly`, `Secure`,
   `SameSite=Lax` cookie, one row per session in `auth_sessions` so it can be
   revoked. Refresh rotates the token and detects reuse (revoke the family).
+- Renewing without signing people out (2026-12-21). The same browser can send the same refresh cookie twice at
+  almost the same moment: a page polling several things when the access token runs out, or two tabs. That used to
+  look like a stolen cookie and signed the person out while they were working. Now:
+  - The page renews once for all its requests (`apps/web/src/api.ts`, `refreshSession`), and tabs take turns
+    through a browser lock (`navigator.locks`, name `tvmf-refresh`) where the browser has one.
+  - The server allows a cookie that was rotated **less than 30 seconds ago**, while the session it was rotated
+    into is still signed in: it answers with a new access token and **no new cookie** (the browser keeps the one
+    it was just given), and revokes nothing (`TokenService.rotate`, `REFRESH_REUSE_GRACE_SECONDS`). Two renewals
+    racing on the server cannot both rotate the cookie: only the first does. An older cookie, a signed-out cookie
+    or a cookie with the wrong secret still ends the whole sign-in, as before. The single sign-on checks at every
+    renewal and the absolute session cap are unchanged.
+  - Only a 401 or 403 from `/auth/refresh` signs the person out. A network error or a 5xx (for example while
+    the server is being updated) is tried again after 1, 2 and 4 seconds; if it still fails, the request that
+    needed it fails with a message and the person stays on the page, signed in.
 - Lockout: 10 failed attempts lock the account for 15 min. The count is cumulative,
   not a rolling window: it is only reset by a sign-in that fully succeeds, so ten
   failures spread over days still lock the account, and after the 15 minutes

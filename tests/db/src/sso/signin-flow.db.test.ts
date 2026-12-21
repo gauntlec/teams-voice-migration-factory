@@ -321,13 +321,13 @@ describe('the session', () => {
       expect(new Date(row.expires_at).getTime()).toBeLessThanOrEqual(new Date(row.absolute_expires_at!).getTime()); // the refresh cookie does not outlive it
 
       const next = await sso.auth.refresh(result.refreshCookieValue, META);
-      const [nextId] = next.refreshCookieValue.split('.');
+      const [nextId] = next.refreshCookieValue!.split('.');
       const nextRow = await db.selectFrom('auth_sessions').select(['absolute_expires_at', 'idp', 'amr']).where('id', '=', nextId!).executeTakeFirstOrThrow();
       expect(new Date(nextRow.absolute_expires_at!).getTime()).toBe(new Date(row.absolute_expires_at!).getTime()); // carried, not extended
       expect(nextRow.idp).toBe(providerId);
 
       await db.updateTable('auth_sessions').set({ absolute_expires_at: new Date(Date.now() - 1000).toISOString() }).where('id', '=', nextId!).execute();
-      await expect(sso.auth.refresh(next.refreshCookieValue, META)).rejects.toThrow(/expired/i);
+      await expect(sso.auth.refresh(next.refreshCookieValue!, META)).rejects.toThrow(/expired/i);
     } finally {
       await db.updateTable('app_settings').set({ sso_session_max_hours: 12 }).execute();
     }

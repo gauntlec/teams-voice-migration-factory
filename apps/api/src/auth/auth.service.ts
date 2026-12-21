@@ -347,6 +347,10 @@ export class AuthService {
     return this.issueLogin(userId, role, email, meta);
   }
 
+  /**
+   * A new access token from the refresh cookie. `refreshCookieValue` is null when the cookie had been rotated a moment before by another
+   * request from the same browser (TokenService.rotate): the browser already holds the new cookie, so none is set.
+   */
   async refresh(cookieValue: string, meta: Meta) {
     const rotated = await this.tokens.rotate(cookieValue, meta);
     const user = await platformDb(this.db)
