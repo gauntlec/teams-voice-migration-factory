@@ -157,8 +157,11 @@ so the lookup returns everything the diagram reads and the diagram comes out the
 People are found through an index on `lower(entra_id)` (migration 0114). With 50,000 people the lookup for an attendant, a queue of
 150 agents and a second attendant takes a few milliseconds (`LIST_SPEED=1` speed test in `tests/db/src/lists`).
 
-Design & Build's own call flow, for a voice app it reaches in Teams, still reads Discovery's lists page by page; it can move to the
-same lookup.
+Design & Build's own call flow uses the same lookup. Its diagram is drawn from the design, and needs Discovery only when a menu option
+or operator goes to a voice app that is in Teams but not on the site (kept by its Teams id). It sends those ids
+(`designLiveVoiceAppIds`: the attendant's own and those of every site attendant it leads to) with `follow`, and makes no Discovery
+request when there are none. If the lookup fails, or Discovery doesn't know the voice app, the rest is still drawn and that box says
+"Voice app in Teams (1a2b3c4d…)".
 
 ## Microsoft 365 groups
 
