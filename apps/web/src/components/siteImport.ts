@@ -110,7 +110,7 @@ export const IMPORT_SETUP: Record<ImportKind, ImportSetup> = {
     templateNotes: [
       ['Column', 'Required', 'Notes'],
       ['UPN', 'Yes', 'The user’s Microsoft 365 sign-in address.'],
-      ['Phone number', 'Yes', 'The number the customer wants. E.164 (+441234567890) is best. If it isn’t already in this site’s number ranges it’s still imported and flagged for Design & Build.'],
+      ['Phone number', 'Yes', 'The number the customer wants. E.164 (+441234567890) is best. When it is free in this site’s number ranges the user is given it as their phone number. When it isn’t, it is kept as the number they asked for, flagged on the Users list, and given to them if a range holding it is added later.'],
       ['Calling policy', 'No', 'Name of an existing calling policy for this customer. Unknown names are ignored.'],
       ['Caller ID', 'No', 'user | anonymous | main number'],
       ['Voicemail enabled', 'No', 'yes / no (defaults to yes)'],
@@ -266,7 +266,7 @@ export function parseImportGrid(
       const otherSite = otherSiteByNumKey.get(numKey(number));
       numberFlag = otherSite ? 'other-site' : 'unknown';
       if (kind === 'users') {
-        notes.push(otherSite ? `number belongs to site ${otherSite} — confirm with customer before import` : 'number not free in this site’s inventory — flag for Design & Build');
+        notes.push(otherSite ? `number belongs to site ${otherSite} — confirm with customer before import` : 'number not free in this site’s ranges — kept as the number asked for, not given yet');
       } else {
         notes.push(otherSite ? `number belongs to site ${otherSite} — imported without a number` : 'number not free in this site’s inventory — imported without a number');
       }

@@ -52,7 +52,17 @@ const useStyles = makeStyles({
   muted: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
 });
 
-type ImportResult = { created: number; skipped: number; numbersNotGiven?: number; errors: { row: number; message: string }[] };
+type ImportResult = {
+  created: number;
+  skipped: number;
+  /** common area phones: imported without a number */
+  numbersNotGiven?: number;
+  /** users: given the sheet's number as their phone number */
+  numbersGiven?: number;
+  /** users: the sheet's number wasn't free in the site's ranges, so it was kept as their requested number */
+  numbersRequested?: number;
+  errors: { row: number; message: string }[];
+};
 
 export function ImportUsersDialog({
   kind = 'users',
@@ -243,6 +253,10 @@ export function ImportUsersDialog({
                 <Text>
                   Imported <b>{result.created}</b> · skipped <b>{result.skipped}</b> ({setup.skippedBecause})
                   {result.numbersNotGiven ? ` · ${result.numbersNotGiven} without a number (not free on this site)` : ''}
+                  {result.numbersGiven ? ` · ${result.numbersGiven} given their phone number` : ''}
+                  {result.numbersRequested
+                    ? ` · ${result.numbersRequested} without a number yet: theirs isn’t free in this site’s ranges, so it is kept as the number they asked for and given to them if a range holding it is added`
+                    : ''}
                   {result.errors.length ? ` · ${result.errors.length} failed: ${result.errors.map((x) => x.message).filter((m, i, a) => a.indexOf(m) === i).join('; ')}` : ''}.
                 </Text>
               )}
