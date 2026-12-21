@@ -42,7 +42,6 @@ export function identityFields(policyFields: FieldDef[], numberChoicesFor: (row:
   return [
     { key: 'upn', label: 'UPN', required: true, placeholder: 'user@customer.com' },
     { key: 'phone_number_id', label: 'Phone number', type: 'ref', searchable: true, choices: numberChoicesFor, disabledWhen: disabledForSharedCalling },
-    { key: 'did', label: 'DID (if not yet in inventory)', disabledWhen: disabledForSharedCalling },
     { key: 'number_type', label: 'Number type', type: 'select', options: NUMBER_TYPES, disabledWhen: disabledForSharedCalling },
     { key: 'revoke_ev', label: 'Revoke Enterprise Voice', type: 'boolean' },
     { key: 'migration_wave', label: 'Migration wave' },
@@ -61,12 +60,17 @@ export function identityFields(policyFields: FieldDef[], numberChoicesFor: (row:
 
 /**
  * The fields bulk edit exposes - identityFields() (shared by Users and
- * CAPs) minus upn/phone_number_id/did. Those three are per-row-unique
- * identifiers - bulk-applying the same UPN, phone number, or raw DID text
- * to many rows would be destructive, not a real bulk operation (see
- * buildBulkPatchSchema, packages/shared/src/dto.ts). numberChoicesFor isn't
- * needed since phone_number_id is excluded.
+ * CAPs) minus upn/phone_number_id. Those are per-row-unique identifiers -
+ * bulk-applying the same UPN or phone number to many rows would be
+ * destructive, not a real bulk operation (see buildBulkPatchSchema,
+ * packages/shared/src/dto.ts). numberChoicesFor isn't needed since
+ * phone_number_id is excluded.
+ *
+ * The form has no DID box any more (bug report: one phone number field): the
+ * number is picked from the site's ranges in the searchable Phone number box.
+ * The stored `did` column stays (Populate copies the Site Data request into
+ * it, and the grid's search still finds it).
  */
 export function bulkIdentityFields(policyFields: FieldDef[]): FieldDef[] {
-  return identityFields(policyFields, () => []).filter((f) => !['upn', 'phone_number_id', 'did'].includes(f.key));
+  return identityFields(policyFields, () => []).filter((f) => !['upn', 'phone_number_id'].includes(f.key));
 }

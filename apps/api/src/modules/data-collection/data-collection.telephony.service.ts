@@ -1281,10 +1281,23 @@ export class TelephonyService {
       }
     }
     if ('site_id' in patch) set.site_id = await this.resolveHolderSite(t, patch.site_id);
+    let answersRequest = false;
     if ('phone_number_id' in patch && nz(patch.phone_number_id ?? null)) {
       await this.assertNumberInScope(t, nz(patch.phone_number_id ?? null)!);
+      // Picking a different phone number answers any number the user asked for (from an Excel import): the form has no
+      // requested-number box to clear it from, and a request left behind would keep flagging the user in Design & Build.
+      // Cleared only once the new number is theirs (below), so a number that can't be given leaves the request alone.
+      if (!('requested_number' in patch)) {
+        const held = await this.s(t)
+          .selectFrom('phone_numbers')
+          .select('id')
+          .where('holder_type', '=', 'user')
+          .where('holder_id', '=', id)
+          .executeTakeFirst();
+        answersRequest = held?.id !== nz(patch.phone_number_id ?? null);
+      }
     }
-    const row = await this.s(t)
+    let row = await this.s(t)
       .updateTable('discovery_users')
       .set(set)
       .where('id', '=', id)
@@ -1293,6 +1306,9 @@ export class TelephonyService {
     if (!row) throw new NotFoundException('user not found');
     if ('phone_number_id' in patch) {
       await this.setSingleNumber(t, 'user', id, nz(patch.phone_number_id ?? null));
+    }
+    if (answersRequest && row.requested_number) {
+      row = await this.s(t).updateTable('discovery_users').set({ requested_number: null }).where('id', '=', id).returningAll().executeTakeFirstOrThrow();
     }
     await this.audit.tenant(t.schema, 'discovery.user_updated', {
       actor: actorOf(u),
@@ -1432,9 +1448,13 @@ export class TelephonyService {
   /**
    * Bulk-create users for one site from parsed spreadsheet rows. Per row:
    * de-dup on UPN (case-insensitive), resolve the calling-policy *name* to an id,
-   * store the requested number verbatim and link a free inventory number for the
-   * site when it matches. Not transactional - a partial import is re-runnable
-   * (existing UPNs are skipped).
+   * and deal with the sheet's phone number: when it is free in the site's ranges
+   * the user is given it straight away as their phone number (`numbersGiven`);
+   * when it isn't, it is kept as the user's requested number (`numbersRequested`),
+   * so it is flagged in Site Data and given later if a range that holds it is
+   * added (giveRequestedNumbers). The Site Data form has no requested-number box
+   * any more; the import is the one way in. Not transactional - a partial import
+   * is re-runnable (existing UPNs are skipped).
    */
   async importUsers(
     t: TenantContext,
@@ -1478,6 +1498,8 @@ export class TelephonyService {
 
     let created = 0;
     let skipped = 0;
+    let numbersGiven = 0;
+    let numbersRequested = 0;
     const errors: { row: number; upn: string; message: string }[] = [];
 
     for (let idx = 0; idx < rows.length; idx++) {
@@ -1510,15 +1532,25 @@ export class TelephonyService {
             handset_model: nz(row.handset_model),
             access_port_id: nz(row.access_port_id),
             comments: nz(row.comments),
-            requested_number: reqNum,
+            // a free number is given below and needs no request kept; any other is kept as asked for
+            requested_number: numId ? null : reqNum,
             tenant_user_id: tenantUserId,
           })
           .returning('id')
           .executeTakeFirstOrThrow();
+        let given = false;
         if (numId) {
-          await this.setSingleNumber(t, 'user', rec.id, numId);
           numById.delete(numKey(reqNum!)); // never hand the same number to two rows
+          try {
+            await this.setSingleNumber(t, 'user', rec.id, numId);
+            given = true;
+          } catch {
+            // cooling off, or taken a moment ago: kept as a request instead, and the Users list says why
+            await s.updateTable('discovery_users').set({ requested_number: reqNum }).where('id', '=', rec.id).execute();
+          }
         }
+        if (given) numbersGiven += 1;
+        else if (reqNum && numKey(reqNum) !== '') numbersRequested += 1;
         existing.add(upn);
         created += 1;
       } catch (e) {
@@ -1530,10 +1562,10 @@ export class TelephonyService {
       actor: actorOf(u),
       targetType: 'discovery_site',
       targetId: siteId,
-      detail: { created, skipped, errors: errors.length },
+      detail: { created, skipped, numbersGiven, numbersRequested, errors: errors.length },
     });
     if (created > 0) await this.base.trackChange(t, u, { siteId, entity: 'User', action: 'added', label: `${created} user${created === 1 ? '' : 's'} imported` });
-    return { created, skipped, errors };
+    return { created, skipped, numbersGiven, numbersRequested, errors };
   }
 
   /* ============================== caps ============================== */

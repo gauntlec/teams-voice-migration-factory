@@ -27,6 +27,7 @@ import { goLiveQueryKey, SiteGoLive } from './site/siteGoLive';
 import { SiteE911Card } from './site/siteE911';
 import { EmergencyLocationsTab } from './site/siteEmergencyLocations';
 import { NumberInventory, FlowImportButton, RaNumbersButton } from './site/siteNumbers';
+import { siteCapFields, siteUserFields } from './site/siteFields';
 
 const useLocalStyles = makeStyles({
   inlineFlexItemsCenterGap6: { display: "inline-flex", ...shorthands.gap('6px'), alignItems: "center" },
@@ -477,13 +478,14 @@ export function SiteWorkspace() {
                         size="small"
                         icon={<WarningRegular />}
                         title={
+                          // requested_number comes from Import from Excel (there is no box for it on the form): say how to answer it
                           r.requested_number_state === 'outside_site_ranges'
-                            ? 'The number requested is not within the ranges defined for the site.'
+                            ? 'The number this user asked for (in the Excel import) is not in any of this site’s ranges. Add a range that holds it and they are given it, or edit the user and pick another phone number.'
                             : r.requested_number_state === 'taken'
-                              ? 'The number requested is in this site’s ranges, but it’s already assigned, parked or reserved.'
+                              ? 'The number this user asked for (in the Excel import) is in this site’s ranges, but it’s already assigned, parked or reserved. Edit the user and pick another phone number.'
                               : r.requested_number_state === 'free'
-                                ? 'The number requested is free in this site’s ranges but not given to this user. Edit the user and pick it as their phone number.'
-                                : 'The number requested isn’t the one assigned here. Reconcile it in Design & Build.'
+                                ? 'The number this user asked for (in the Excel import) is free in this site’s ranges but not given to them yet. Edit the user and pick it as their phone number.'
+                                : 'The number this user asked for isn’t the one assigned here. Edit the user and pick their phone number, or reconcile it in Design & Build.'
                         }
                       >
                         Requested {requested}
@@ -540,31 +542,7 @@ export function SiteWorkspace() {
               };
             },
           }}
-          fields={[
-            { key: 'upn', label: 'M365 UPN', required: true, placeholder: 'user@customer.com' },
-            { key: 'display_name', label: 'Display name' },
-            { key: 'phone_number_id', label: 'Phone number', type: 'ref', choices: numberChoicesFor },
-            {
-              key: 'requested_number',
-              label: 'Requested number',
-              placeholder: '+441234567890',
-            },
-            { key: 'calling_policy_id', label: 'Calling policy', type: 'ref', choices: policyChoices },
-            { key: 'caller_id', label: 'Caller ID', type: 'select', options: CALLER_ID_OPTIONS },
-            { key: 'voicemail_enabled', label: 'Voicemail enabled', type: 'boolean', default: 'true' },
-            {
-              key: 'voicemail_language',
-              label: 'Voicemail language',
-              type: 'ref',
-              // Culture codes only - Teams rejects a plain name like "English".
-              choices: VOICEMAIL_PROMPT_LANGUAGES.map((l) => ({ value: l.code, label: `${l.label} (${l.code})` })),
-            },
-            { key: 'call_forwarding', label: 'If a call is unanswered', type: 'unanswered', voicemailKey: 'voicemail_enabled', full: true },
-            { key: 'requires_handset', label: 'Requires a physical handset', type: 'boolean' },
-            { key: 'handset_model', label: 'Handset model' },
-            { key: 'access_port_id', label: 'Access port ID' },
-            { key: 'comments', label: 'Comments', type: 'textarea', full: true },
-          ]}
+          fields={siteUserFields(numberChoicesFor, policyChoices)}
         />
       )}
 
@@ -686,16 +664,7 @@ export function SiteWorkspace() {
                 ),
             },
           ]}
-          fields={[
-            { key: 'display_name', label: 'Display name', required: true },
-            { key: 'upn', label: 'UPN (if known)' },
-            { key: 'phone_number_id', label: 'Phone number', type: 'ref', choices: numberChoicesFor },
-            { key: 'device_model', label: 'Device model' },
-            { key: 'calling_policy_id', label: 'Calling policy', type: 'ref', choices: policyChoices },
-            { key: 'caller_id', label: 'Caller ID', type: 'select', options: CALLER_ID_OPTIONS },
-            { key: 'access_port_id', label: 'Access port ID' },
-            { key: 'comments', label: 'Comments', type: 'textarea', full: true },
-          ]}
+          fields={siteCapFields(numberChoicesFor, policyChoices)}
         />
       )}
 

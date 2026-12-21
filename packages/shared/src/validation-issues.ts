@@ -138,8 +138,8 @@ export function validationIssues(v: BuildRowValidation | null | undefined): Vali
       severity: 'blocking',
       label: 'Requested number differs',
       detail: rn.assigned
-        ? `The customer asked for ${rn.requested} but ${rn.assigned} is assigned. Assign the requested number or clear the request.`
-        : `The customer asked for ${rn.requested} but no number is assigned. Assign it or clear the request.`,
+        ? `The customer asked for ${rn.requested} but ${rn.assigned} is assigned. Give them the requested number, or pick another number for them in Site Data or Design & Build.`
+        : `The customer asked for ${rn.requested} but no number is assigned. Give them it, or pick another number for them in Site Data or Design & Build.`,
     });
   }
   const nc = v.numberChange;
