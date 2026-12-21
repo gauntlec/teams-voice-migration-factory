@@ -212,7 +212,7 @@ export function NumberInventory({
         </Text>
       ) : (
         <>
-          <DataTable size="small" minWidth={640}>
+          <DataTable size="small" minWidth={640} stickyHeader>
               <TableHeader>
                 <TableRow>
                   <TableHeaderCell>Number</TableHeaderCell>

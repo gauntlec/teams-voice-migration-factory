@@ -219,7 +219,7 @@ export function HandsetInstallCard({ base, siteId, canEdit }: { base: string; si
           {filter === 'installed' ? 'None ticked as installed yet.' : 'Every handset is installed.'}
         </Text>
       ) : (
-        <DataTable aria-label="Handsets to install" size="small" minWidth={640}>
+        <DataTable aria-label="Handsets to install" size="small" minWidth={640} stickyHeader>
           <TableHeader>
             <TableRow>
               <TableHeaderCell style={{ width: 110 }}>Installed</TableHeaderCell>

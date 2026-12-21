@@ -902,9 +902,9 @@ export function PagedSection({
    */
   bulkDelete?: { noun: string; plural: string; note?: string };
   /**
-   * For a long, wide list that stays one list: the table scrolls inside a box that ends at the bottom of the window (so its sideways
-   * scrollbar is always on screen), keeps its headings in view, packs the cells closer, and leaves out policy columns nobody has filled
-   * in (a "Show empty columns" link brings them back).
+   * For a long, wide list (Design & Build): packs the cells closer, and leaves out policy columns nobody has filled in (a "Show empty
+   * columns" link brings them back). Every PagedSection already scrolls inside a box that ends at the bottom of the window, with its
+   * column headings kept in view and its sideways scrollbar on screen (DataTable's stickyHeader).
    */
   fitScreen?: boolean;
 }) {
@@ -1058,6 +1058,7 @@ export function PagedSection({
             selected={sel}
             onSelectedChange={setSel}
             fitScreen={fitScreen}
+            stickyHeader
           />
           {pages > 1 && (
             <div className={s.pager}>
@@ -1303,6 +1304,7 @@ function RecordTable({
   selected,
   onSelectedChange,
   fitScreen,
+  stickyHeader,
 }: {
   /** Names this table for remembering which columns a person hid. */
   tableId?: string;
@@ -1317,6 +1319,8 @@ function RecordTable({
   selected?: Set<string>;
   onSelectedChange?: (next: Set<string>) => void;
   fitScreen?: boolean;
+  /** Column headings stay on screen while the rows scroll (DataTable's stickyHeader). */
+  stickyHeader?: boolean;
 }) {
   const s = useRecordStyles();
   // Delete asks once, in the row itself - a stray click used to remove the row (and free its number) outright.
@@ -1345,6 +1349,10 @@ function RecordTable({
     return [...rows].sort((a, b) => compareSorted(sortValueOf(col, a), sortValueOf(col, b), sign));
   }, [rows, columns, sort]);
   const stickyIdentifier = columns.length >= 6;
+  // Pinned headings are positioned by DataTable (sticky), which also anchors the resize handle; only unpinned ones need 'relative'. The
+  // headings pinned to the left as well sit above the others, which slide under them when the list scrolls sideways.
+  const pinned = !!(fitScreen || stickyHeader);
+  const cornerZ = pinned ? { zIndex: 4 } : {};
   const minWidth = Math.max(560, visible.length * (fitScreen ? 108 : 132) + (readOnly ? 0 : 96) + (selectable ? 40 : 0));
   const allOnPageSelected = selectable && rows.length > 0 && rows.every((r) => selected?.has(r.id));
   const someOnPageSelected = selectable && rows.some((r) => selected?.has(r.id));
@@ -1392,11 +1400,11 @@ function RecordTable({
           </Menu>
         </div>
       )}
-    <DataTable size="small" minWidth={minWidth} fitScreen={fitScreen}>
+    <DataTable size="small" minWidth={minWidth} fitScreen={fitScreen} stickyHeader={stickyHeader}>
       <TableHeader>
         <TableRow>
           {selectable && (
-            <TableHeaderCell className={stickyIdentifier ? s.stickyCheck : undefined}>
+            <TableHeaderCell className={stickyIdentifier ? s.stickyCheck : undefined} style={stickyIdentifier ? cornerZ : undefined}>
               <Checkbox
                 checked={allOnPageSelected ? true : someOnPageSelected ? 'mixed' : false}
                 onChange={toggleAll}
@@ -1411,7 +1419,7 @@ function RecordTable({
               <TableHeaderCell
                 key={c.key}
                 className={stickyIdentifier && i === 0 ? s.stickyFirst : undefined}
-                style={{ position: stickyIdentifier && i === 0 ? undefined : 'relative', ...(stickyIdentifier && i === 0 ? { left: selectable ? 40 : 0 } : {}), ...widthStyle(c.key) }}
+                style={{ position: (stickyIdentifier && i === 0) || pinned ? undefined : 'relative', ...(stickyIdentifier && i === 0 ? { left: selectable ? 40 : 0, ...cornerZ } : {}), ...widthStyle(c.key) }}
                 aside={<ColumnResizeHandle label={c.label} onResize={(w, persist) => setWidth(c.key, w, persist)} onReset={() => setWidth(c.key, null)} />}
                 sortable={canSort}
                 sortDirection={dir}
