@@ -1133,6 +1133,25 @@ export type TenantGroupsQuery = z.infer<typeof tenantGroupsQuerySchema>;
 export const tenantUserCompareSchema = z.object({ a: z.guid(), b: z.guid() });
 export type TenantUserCompareQuery = z.infer<typeof tenantUserCompareSchema>;
 
+/** GET tenant-discovery/compare/people - the "compare with" picker: switched-on people in Discovery whose name or address matches. */
+export const comparePeopleQuerySchema = z.object({
+  q: z.string().trim().max(160).default(''),
+  /** leave this person out (the one already on the other side) */
+  exclude: z.guid().optional(),
+});
+export type ComparePeopleQuery = z.infer<typeof comparePeopleQuerySchema>;
+
+/**
+ * GET tenant-discovery/compare/design - a Design & Build user or common area phone next to Teams for its own sign-in address, or, with
+ * `with` (tenant_users.id), next to another person.
+ */
+export const designCompareQuerySchema = z.object({
+  sheet: z.enum(['users', 'caps']),
+  rowId: z.guid(),
+  with: z.guid().optional(),
+});
+export type DesignCompareQuery = z.infer<typeof designCompareQuerySchema>;
+
 export const tenantUserLookupSchema = z.object({
   upn: z.string().trim().min(3).max(320),
 });

@@ -668,6 +668,7 @@ export * from './calling-settings';
 export * from './deployment-groups';
 export * from './drift';
 export * from './voice-compare';
+export * from './design-compare';
 export * from './licence-report';
 export * from './number-cooloff';
 export * from './number-parking';

@@ -5,7 +5,7 @@ import { Link, useParams, useSearchParams } from 'react-router';
 import { Badge, Button, Card, Checkbox, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger, Spinner, Tab, TabList, Text, Tooltip, tokens, makeStyles } from '@fluentui/react-components';
 import { Dialog } from '../components/AppDialog';
 import { useNotify } from '../hooks/useNotify';
-import { ArrowLeftRegular } from '@fluentui/react-icons';
+import { ArrowLeftRegular, BranchCompareRegular } from '@fluentui/react-icons';
 import { BUILD_VALIDATION_FILTERS, CALL_QUEUE_ROUTING_METHODS, numberTypeLabel, NUMBER_TYPES, POLICY_KIND_GROUPS, POLICY_KIND_TO_TENANT_TYPE, POLICY_KINDS, RESOURCE_ACCOUNT_KINDS, type AutoAttendantCallFlow, type BuildIssueRow, type BuildRowValidation, type E911BuildView, type BuildSiteRollup, type BuildAssignSpareNumbersResult, type CallQueueActionSettings, type FileRow, type Paginated, type TenantPolicySummary } from '@tvmf/shared';
 import { api, apiDownload, ApiError } from '../api';
 import { fetchAvailableNumbers } from '../lib/fetchAllPages';
@@ -33,6 +33,7 @@ import { SharedCallingPopulateButton } from './build/sharedCallingPopulate';
 import { E911BuildTab } from './build/e911Tab';
 import { E911PoliciesTab } from './build/e911PoliciesTab';
 import { BuildExportButton } from './build/buildExport';
+import { DesignCompareDialog } from './build/compareWithTeams';
 
 
 /** The Kind column of the resource account list. */
@@ -453,6 +454,22 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
     row: Row;
   } | null>(null);
 
+  // "Compare with Teams" (build/compareWithTeams.tsx): needs Discovery read as well as Design & Build.
+  const [compareFor, setCompareFor] = useState<{ sheet: 'users' | 'caps'; row: { id: string; upn: string } } | null>(null);
+  const compareAction = (sheet: 'users' | 'caps') =>
+    can('tenantdiscovery:read')
+      ? (r: Row) => (
+          <Button
+            size="small"
+            appearance="subtle"
+            icon={<BranchCompareRegular />}
+            aria-label="Compare with Teams"
+            title="Compare with Teams"
+            onClick={() => setCompareFor({ sheet, row: { id: String(r.id), upn: String(r.upn ?? '') } })}
+          />
+        )
+      : undefined;
+
   // Agents/overflow/timeout/linked resource accounts - see CallQueueSettingsDialog
   // below, same "compound JSON needs its own dialog" reasoning as above.
   const [callQueueSettingsFor, setCallQueueSettingsFor] = useState<Row | null>(null);
@@ -693,6 +710,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
           }}
         />
       )}
+      {compareFor && tid && <DesignCompareDialog tid={tid} sheet={compareFor.sheet} row={compareFor.row} onClose={() => setCompareFor(null)} />}
       {callingSettingsFor && tid && (
         <CallingSettingsDialog
           tenantId={tid}
@@ -837,6 +855,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
           selected={usersSelected}
           onSelectedChange={setUsersSelected}
           onListStateChange={setUsersList}
+          extraRowAction={compareAction('users')}
           headerActions={
             <>
               <HandsetListFilterDropdown value={usersHandset} onChange={setUsersHandset} />
@@ -937,6 +956,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
           selected={capsSelected}
           onSelectedChange={setCapsSelected}
           onListStateChange={setCapsList}
+          extraRowAction={compareAction('caps')}
           headerActions={
             <>
               <BuildExportButton

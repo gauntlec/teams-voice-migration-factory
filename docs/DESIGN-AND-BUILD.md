@@ -113,3 +113,42 @@ needs no new permission.
 
 - 1.0 (21 December 2026): Export to Excel on the Users and Common area phones tabs.
 - 1.1 (21 December 2026): sorting and filtering the whole list, on Design & Build, Site Data and Deployment.
+
+## Compare with Teams (Users and Common area phones)
+
+Each user and common area phone row has a **Compare with Teams** button (the compare icon, next to Edit) for anyone who can
+also read Discovery (engineers and Super Admins). It opens the designed values next to what Teams has for that sign-in
+address now, from the last Discovery sync:
+
+- the account (switched on, switched off, or not in Teams), Enterprise Voice, phone number, number type and emergency
+  location;
+- every policy in the edit dialog, and where the design and Teams name different policies, the settings inside them that
+  differ (the same detail Compare users gives);
+- call forwarding, unanswered calls (with the Voxshift default when it applies), when busy, call group and delegates (these
+  two only when either side has one);
+- voicemail and its prompt language.
+
+Above the table, every difference is listed in plain words, for example "Voice Routing Policy - Design: UK-International -
+Teams: UK-National", with any warnings (not in Teams, switched off, settings not read yet, why a deployment would leave the
+row out). **Show only what differs** is on by default.
+
+**It never disagrees with Planned changes.** Whether a setting differs is the deployment planner's answer, not a second
+comparison: the API plans the row with `planIdentityRows` (`packages/db/src/plan-rows.ts`, the same planner a deployment
+run and Planned changes use) and marks a row "deployment changes this" exactly when a planned command changes that setting.
+The commands themselves are at the bottom of the dialog. A few rows the planner never changes are shown for information
+and say so: an account that is switched off or missing (a deployment does not create or switch on accounts), and the
+same number with another number type (the type is only set with the number). A setting left out of the design is never a
+difference: a deployment leaves it as it is.
+
+**Another person.** The dialog can also compare the design with another person in the tenant, for example a colleague set
+up the way this person should be. The picker offers switched-on accounts only. Values are compared as written (nothing is
+planned against another person); the phone number is shown but never counted, and a setting the design leaves out counts
+as a difference only when the colleague has something other than the default.
+
+`GET /t/:tenantId/tenant-discovery/compare/design?sheet=users|caps&rowId=&with=` (`tenantdiscovery:read` and
+`build:read`; `VoiceCompareService.design`). The comparison is `compareDesignWithProfile` in
+`packages/shared/src/design-compare.ts` (tested in `design-compare.test.ts`); the dialog is
+`apps/web/src/pages/build/compareWithTeams.tsx`. Database tests: `tests/db/src/discovery/compare-design.db.test.ts`.
+
+Not built: the button is not shown in a read-only view of Design & Build (a locked service request's Design tab), because
+row buttons only appear where rows can be edited.

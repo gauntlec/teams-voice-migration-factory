@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { sql, type Kysely, type SqlBool } from 'kysely';
-import { customerMicrosoftTenant, forgetMicrosoftTenant, forgetTeamsNumbers, platformDb, siteSuggestions, tenantDb, type DB } from '@tvmf/db';
+import { customerMicrosoftTenant, forgetMicrosoftTenant, forgetTeamsNumbers, lastDiscoverySyncAt, loadVoiceProfiles, platformDb, siteSuggestions, tenantDb, type DB } from '@tvmf/db';
 import {
   matchSitecodeFromName,
   RESOURCE_ACCOUNT_APPLICATION_IDS,
@@ -1085,44 +1085,12 @@ export class TenantDiscoveryService {
    */
   async compareUsers(t: TenantContext, aId: string, bId: string): Promise<{ a: VoiceProfile; b: VoiceProfile; rows: VoiceCompareRow[]; dataAsOf: string | null }> {
     const s = this.s(t);
-    const users = await s.selectFrom('tenant_users').selectAll().where('id', 'in', [aId, bId]).execute();
-    const ua = users.find((u) => u.id === aId);
-    const ub = users.find((u) => u.id === bId);
-    if (!ua || !ub) throw new NotFoundException('User not found in Discovery');
-    const policies = await s.selectFrom('tenant_policies').select(['policy_type', 'name', 'data']).where('removed_at', 'is', null).execute();
-    const byKey = new Map(policies.map((p) => [`${p.policy_type}:${p.name.toLowerCase()}`, p.data as Record<string, unknown>]));
-    const profile = (u: (typeof users)[number]): VoiceProfile => {
-      const assigned = (u.policies as Record<string, string | null> | null) ?? {};
-      const out: VoiceProfile['policies'] = {};
-      for (const type of TENANT_POLICY_TYPES) {
-        const name = assigned[type] ?? 'Global';
-        out[type] = { name, settings: byKey.get(`${type}:${name.toLowerCase()}`) ?? null };
-      }
-      return {
-        id: u.id,
-        upn: u.upn,
-        displayName: u.display_name,
-        accountEnabled: u.account_enabled,
-        accountType: u.account_type,
-        enterpriseVoice: u.enterprise_voice_enabled,
-        number: u.line_uri ? u.line_uri.replace(/^tel:/i, '') : null,
-        usageLocation: u.usage_location,
-        featureTypes: u.feature_types ?? [],
-        policies: out,
-        callingSettings: (u.calling_settings as LiveCallingSettings | null) ?? null,
-        voicemail: { enabled: u.voicemail_enabled, language: u.voicemail_prompt_language },
-        voiceSettingsAt: u.voice_settings_at ? new Date(u.voice_settings_at).toISOString() : null,
-      };
-    };
-    const a = profile(ua);
-    const b = profile(ub);
-    const run = await s
-      .selectFrom('tenant_discovery_runs')
-      .select(sql<string | null>`max(finished_at)`.as('at'))
-      .where('kind', '=', 'sync')
-      .where('status', '=', 'completed')
-      .executeTakeFirst();
-    return { a, b, rows: compareVoiceProfiles(a, b), dataAsOf: run?.at ? new Date(run.at).toISOString() : null };
+    // packages/db/src/voice-profiles.ts - shared with Design & Build's "Compare with Teams" and the incident page's "Compare with..."
+    const profiles = await loadVoiceProfiles(s, { ids: [aId, bId] });
+    const a = profiles.get(aId);
+    const b = profiles.get(bId);
+    if (!a || !b) throw new NotFoundException('User not found in Discovery');
+    return { a, b, rows: compareVoiceProfiles(a, b), dataAsOf: await lastDiscoverySyncAt(s) };
   }
 
   /**
