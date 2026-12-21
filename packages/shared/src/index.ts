@@ -5,6 +5,7 @@ export * from './board-replies';
 export * from './email';
 export * from './deployment';
 export * from './deployment-verify';
+export * from './number-handoff';
 export * from './deployment-rollback';
 export * from './deployment-status';
 export * from './deployment-live';

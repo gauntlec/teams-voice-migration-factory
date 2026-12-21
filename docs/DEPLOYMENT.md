@@ -1,6 +1,7 @@
 # Deployment
 
-Version 1.1, 21 December 2026. 1.1: number changes, Accept and Reject, and picking the person's own number back.
+Version 1.2, 21 December 2026. 1.2: a number still held by someone else in Teams (warned about, deployed in the right order, or held
+back). 1.1: number changes, Accept and Reject, and picking the person's own number back.
 
 How a Design & Build target configuration gets applied to a customer tenant.
 Grounded in the real `Teams-Migration-Build.ps1` script and `ATTC MS Teams
@@ -101,6 +102,13 @@ new one's grant failed on the first run). Within that:
   later row in the batch can resolve it. A same-batch cycle (A transfers to
   B, B transfers to A) can't be fully ordered either way and is left as
   encountered - exactly as before this ordering existed, just no worse.
+
+- **A number that one row gives up and another row takes.** Users, common
+  area phones and resource accounts run as one list. When a row's number is
+  still held in Teams by another row of the same run that moves off it, the
+  row giving it up runs first (`planNumberHandoffs` in
+  `packages/shared/src/number-handoff.ts`). See "A number still held by
+  someone else" below.
 
 None of this is needed for a Call Queue's own overflow/timeout/no-agent
 targets - those are plain PSTN numbers/SIP addresses
@@ -389,6 +397,42 @@ site's ranges:
 Another person's Site Data number is still refused. Populate from Site Data only adds rows it hasn't made yet: it doesn't change the
 number on a row that is already in Design & Build, so a number changed in Site Data afterwards is picked here (the Validation issue
 points to it).
+
+### A number still held by someone else
+
+Teams refuses `Set-CsPhoneNumberAssignment` for a number that another user, common area phone or resource account still has ("Telephone
+Number ... has already been assigned to another target"). This happens when the design moves the other holder to a new number but that
+change hasn't gone out yet. Before 1.2 the run sent the command anyway, it failed, and the rest of that row was skipped.
+
+Who has each number is worked out from the last Discovery sync (`liveNumberHolders` in `packages/db/src/number-handoff.ts`): each
+user's or resource account's own number first (a deployment's re-check and Design & Build's Validate refresh these for the rows they
+read), then the number inventory's live holder for anything else Teams has a number on. A holder the sync also read as a user whose
+own number is now something else no longer counts. For each user, common area phone or resource account whose planned number is still
+held by someone else, Planned changes says so on the row:
+
+| The holder | What happens | What the row says |
+|---|---|---|
+| Moves to another number (or has its number removed) in this deployment | Deployed: the holder runs first | "+N is still held in Teams by Name (upn). It moves to +M in this deployment, so that runs first." |
+| Moves, but is not in this deployment | Not deployed | "... Deploy Name (upn) first, or include it in this deployment." (or "their change is on another site") |
+| Is in this deployment but left out for its own problems | Not deployed | "... Its own change is left out of this deployment ..." |
+| Keeps the number in the design, or isn't in the design | Not deployed | "... Nothing in the design moves it off this number. Change one of the two designs." (or "Free the number in Teams, or give this row a different number.") |
+| Two rows swap numbers | Both not deployed | "... Teams can't swap numbers in one step: give one of them a spare number first and deploy it, then finish the swap." |
+
+A row waiting for one that is held back is held back too. "Not deployed" means the whole row is left out, as for a row with a
+blocking problem, and it is listed under "Not deployed: held back, and why": its other commands (policies, voicemail, call forwarding)
+usually need the number and the Enterprise Voice it brings, the same reason a failed number assignment stops the rest of a row.
+
+In the run (`apps/worker/src/deployment-identity.ts`):
+
+- Because Discovery can be out of date, a row Planned changes holds back is checked with Teams first (`Get-CsPhoneNumberAssignment
+  -TelephoneNumber`). If Teams says the number is free now, or already on this row, the row goes ahead. If Teams says someone else
+  still has it, or can't be asked, nothing is sent for the row and it is recorded as Not deployed with the reason above.
+- A row waiting for another row's number change is held back if that change failed or didn't run.
+- If Teams still refuses a number as "assigned to another target" (someone took it since the sync), the row stops there as before,
+  and its Not deployed reason names the number: "+N is still held in Teams by another user or resource account, so Teams refused it.
+  ..."
+
+Swaps are not done automatically: it would mean taking a live number off someone part way through a run.
 
 ### Voicemail and unanswered calls
 
