@@ -30,6 +30,7 @@ export * from './site-suggestions';
 export * from './site-handsets';
 export * from './voice-audio';
 export * from './voice-app-needs';
+export * from './voice-app-link';
 export { migratePlatform, provisionTenant, migrateAllTenants, dropTenantSchema } from './migrate';
 
 export interface DbHandle {

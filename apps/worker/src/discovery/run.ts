@@ -1133,7 +1133,7 @@ function fallbackKey(r: Rec): string {
  */
 async function upsertObject(
   s: Scoped,
-  runId: string,
+  runId: string | null,
   objectType: TenantObjectType,
   objectKey: string,
   displayName: string | null,
@@ -1458,9 +1458,70 @@ export async function runTargetedUserSync(
 }
 
 /**
+ * Stores one record read from Teams in the current snapshot exactly as a sync would (tenant_objects, and a tenant_object_versions row
+ * when it changed). `runId` is the Discovery run doing it, or null for a deployment reading back what it just created. Returns the
+ * stored object's id, or undefined when the record has no key.
+ */
+export async function saveDiscoveredRecord(s: Scoped, runId: string | null, type: TenantObjectType, r: Rec, progress?: TenantDiscoveryProgress): Promise<string | undefined> {
+  const spec = specForType(type);
+  const key = spec.key(r);
+  if (!key) return undefined;
+  const name = spec.name(r) ?? null;
+  const prevRow = await s.selectFrom('tenant_objects').select(['data', 'display_name', 'removed_at']).where('object_type', '=', type).where('object_key', '=', key).executeTakeFirst();
+  const prev = prevRow ? { data: prevRow.data as Rec, display_name: prevRow.display_name, removed_at: prevRow.removed_at } : undefined;
+  const { id, change } = await upsertObject(s, runId, type, key, name, r, prev);
+  if (progress) progress.counts[type] = (progress.counts[type] ?? 0) + 1;
+  if (!change) return id;
+  if (progress) progress.changed[change] += 1;
+  await s
+    .insertInto('tenant_object_versions')
+    .values({
+      object_id: id,
+      run_id: runId,
+      object_type: type,
+      object_key: key,
+      display_name: name,
+      change_kind: change,
+      changed_fields: change === 'updated' ? diffKeys(prev?.data ?? null, r) : [],
+      before: prev?.data ?? null,
+      after: r,
+      changed_at: new Date().toISOString(),
+    })
+    .execute();
+  return id;
+}
+
+/** The cmdlet Discovery reads a type with, and how it keys and names each record. */
+export function specForType(type: TenantObjectType): CmdletSpec {
+  for (const list of Object.values(STEP_CMDLETS)) {
+    const spec = list.find((sp) => sp.objectType === type);
+    if (spec) return spec;
+  }
+  throw new Error(`no discovery cmdlet for ${type}`);
+}
+
+/** An auto attendant's hours and holidays are schedules of their own: without them it can't be compared with its design. */
+export async function saveAutoAttendantSchedules(s: Scoped, exec: TeamsExecutor, runId: string | null, aa: Rec, progress?: TenantDiscoveryProgress) {
+  if (!Array.isArray(aa.CallHandlingAssociations)) return;
+  const scheduleSpec = specForType('schedule');
+  for (const a of aa.CallHandlingAssociations as Rec[]) {
+    if (typeof a?.ScheduleId !== 'string') continue;
+    const schedules = (await exec.query(scheduleSpec.command, { Id: a.ScheduleId }, { select: scheduleSpec.select, depth: scheduleSpec.depth })) as Rec[];
+    for (const sched of schedules) if (sched && typeof sched === 'object') await saveDiscoveredRecord(s, runId, 'schedule', sched, progress);
+  }
+}
+
+/** The records whose Name is exactly `name` (any case): -NameFilter also matches part of a name. */
+export function exactNameMatches(recs: unknown[], name: string): Rec[] {
+  const want = name.trim().toLowerCase();
+  return recs.filter((r): r is Rec => !!r && typeof r === 'object' && typeof (r as Rec).Name === 'string' && ((r as Rec).Name as string).trim().toLowerCase() === want);
+}
+
+/**
  * Reads these call queues and auto attendants back from Teams by name, plus each auto attendant's schedules, into the same stored state a
  * sync keeps: what a deployment's re-check compares with the design. There is no bulk form for "just these", and a sync would read every
- * voice app of the tenant. Something not found just isn't marked seen, and one failing doesn't stop the others.
+ * voice app of the tenant. Something not found just isn't marked seen, and one failing doesn't stop the others. When Teams has several
+ * with the exact name, all of them are kept, as a sync would keep them, so nothing later picks one of them by name.
  */
 export async function runTargetedVoiceAppSync(
   s: Scoped,
@@ -1470,50 +1531,15 @@ export async function runTargetedVoiceAppSync(
   progress: TenantDiscoveryProgress,
 ) {
   progress.step = 'voice_apps';
-  const specFor = (type: TenantObjectType) => STEP_CMDLETS.voice_apps.find((sp) => sp.objectType === type)!;
-  const save = async (type: TenantObjectType, spec: { key: (r: Rec) => string | null | undefined; name: (r: Rec) => string | null | undefined }, r: Rec) => {
-    const key = spec.key(r);
-    if (!key) return;
-    const prevRow = await s.selectFrom('tenant_objects').select(['data', 'display_name', 'removed_at']).where('object_type', '=', type).where('object_key', '=', key).executeTakeFirst();
-    const prev = prevRow ? { data: prevRow.data as Rec, display_name: prevRow.display_name, removed_at: prevRow.removed_at } : undefined;
-    const { id, change } = await upsertObject(s, runId, type, key, spec.name(r) ?? null, r, prev);
-    progress.counts[type] = (progress.counts[type] ?? 0) + 1;
-    if (!change) return;
-    progress.changed[change] += 1;
-    await s
-      .insertInto('tenant_object_versions')
-      .values({
-        object_id: id,
-        run_id: runId,
-        object_type: type,
-        object_key: key,
-        display_name: spec.name(r) ?? null,
-        change_kind: change,
-        changed_fields: change === 'updated' ? diffKeys(prev?.data ?? null, r) : [],
-        before: prev?.data ?? null,
-        after: r,
-        changed_at: new Date().toISOString(),
-      })
-      .execute();
-  };
-  const scheduleSpec = specFor('schedule');
   for (const [i, app] of apps.entries()) {
-    const spec = specFor(app.objectType);
+    const spec = specForType(app.objectType);
     progress.note = `Checking ${app.name} (${i + 1}/${apps.length})…`;
     await saveProgress(s, runId, progress);
     try {
-      // -NameFilter matches part of a name, so keep only the exact one.
-      const recs = (await exec.query(spec.command, { NameFilter: app.name }, { select: spec.select, depth: spec.depth })) as Rec[];
-      const hit = recs.find((r) => r && typeof r === 'object' && typeof r.Name === 'string' && r.Name.toLowerCase() === app.name.toLowerCase());
-      if (!hit) continue;
-      await save(app.objectType, spec, hit);
-      // An auto attendant's hours and holidays are schedules of their own: without them it can't be compared with its design.
-      if (app.objectType === 'auto_attendant' && Array.isArray(hit.CallHandlingAssociations)) {
-        for (const a of hit.CallHandlingAssociations as Rec[]) {
-          if (typeof a?.ScheduleId !== 'string') continue;
-          const schedules = (await exec.query(scheduleSpec.command, { Id: a.ScheduleId }, { select: scheduleSpec.select, depth: scheduleSpec.depth })) as Rec[];
-          for (const sched of schedules) if (sched && typeof sched === 'object') await save('schedule', scheduleSpec, sched);
-        }
+      const hits = exactNameMatches(await exec.query(spec.command, { NameFilter: app.name }, { select: spec.select, depth: spec.depth }), app.name);
+      for (const hit of hits) {
+        await saveDiscoveredRecord(s, runId, app.objectType, hit, progress);
+        if (app.objectType === 'auto_attendant') await saveAutoAttendantSchedules(s, exec, runId, hit, progress);
       }
     } catch (e) {
       const message = (e as Error).message ?? String(e);

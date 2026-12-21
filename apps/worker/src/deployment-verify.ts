@@ -1,5 +1,5 @@
 import { sql } from 'kysely';
-import { liveNumberLocations, planIdentityRows, planResourceAccountRows, previewSiteChanges, resolveLiveNumberTypes, type PlannedIdentityRow } from '@tvmf/db';
+import { linkVoiceAppRowFromStored, liveNumberLocations, planIdentityRows, planResourceAccountRows, previewSiteChanges, resolveLiveNumberTypes, type PlannedIdentityRow } from '@tvmf/db';
 import { NOTHING_CHANGED_REASON } from '@tvmf/shared';
 import {
   identityBeforeState,
@@ -197,6 +197,13 @@ export async function verifyDeployment(
       .where('id', '=', run.id)
       .execute();
     return stop('failed', `Could not re-read the changed accounts from Teams: ${message.slice(0, 300)}`);
+  }
+
+  // A queue or attendant this run created and could not link straight away (voice-app-link.ts) is linked now it has been read back,
+  // when that can be done without guessing. Best-effort: Discovery and Add to site still link it later.
+  for (const c of changes) {
+    if (c.result !== 'applied' || !c.object_id || !(c.cmdlet === 'New-CsCallQueue' || c.cmdlet === 'New-CsAutoAttendant')) continue;
+    await linkVoiceAppRowFromStored(s, c.cmdlet === 'New-CsCallQueue' ? 'call_queue' : 'auto_attendant', c.object_id).catch(() => undefined);
   }
 
   // Accounts the check actually re-read; anything else kept its old snapshot,
