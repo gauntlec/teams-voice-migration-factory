@@ -49,7 +49,7 @@ async function signInHub(kind: 'staff' | 'customer' = 'staff', role = 'ENGINEER'
   if (result.kind !== 'session') throw new Error(`no session: ${JSON.stringify(result)}`);
   const refreshed = await sso.auth.refresh(result.refreshCookieValue, META);
   const user = await db.selectFrom('users').selectAll().where('email', '=', email).executeTakeFirstOrThrow();
-  return { sub, email, user, cookie: refreshed.refreshCookieValue, access: refreshed.accessToken };
+  return { sub, email, user, cookie: refreshed.refreshCookieValue!, access: refreshed.accessToken };
 }
 const tokenWorks = async (access: string) => {
   const req = { headers: { authorization: `Bearer ${access}` } };

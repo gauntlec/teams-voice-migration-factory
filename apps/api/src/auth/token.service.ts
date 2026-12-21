@@ -32,6 +32,18 @@ export interface FederatedSession {
   absoluteExpiresAt: Date;
 }
 
+/**
+ * How long after a refresh cookie is rotated the old cookie still gets a new access token (without a new cookie), so that requests
+ * from the same browser that raced each other do not look like a stolen cookie. See TokenService.rotate.
+ */
+export const REFRESH_REUSE_GRACE_SECONDS = 30;
+
+function federatedOf(session: { idp: string | null; amr: string[]; absolute_expires_at: string | Date | null }): FederatedSession | null {
+  return session.idp && session.absolute_expires_at
+    ? { idp: session.idp, amr: session.amr, absoluteExpiresAt: new Date(session.absolute_expires_at) }
+    : null;
+}
+
 export interface IssuedTokens {
   accessToken: string;
   accessExpiresIn: number;
@@ -94,11 +106,17 @@ export class TokenService {
   /**
    * Validates a refresh cookie, rotates it, and returns the user id.
    * Detects token reuse and revokes the whole family.
+   *
+   * One exception, for the browser rather than a thief: a page that sends several requests when its access token runs out, or two tabs
+   * open on the app, can present the same cookie twice at almost the same moment. The first presentation rotates it; a second one that
+   * arrives within REFRESH_REUSE_GRACE_SECONDS of that rotation, while the session it was rotated into is still live, gets a new access
+   * token but no new cookie (`cookieValue` is null: the browser keeps the cookie the first answer gave it). Anything later, or a cookie
+   * that was signed out rather than rotated, is reuse and ends the family as before.
    */
   async rotate(
     cookieValue: string,
     meta: { userAgent?: string; ip?: string },
-  ): Promise<{ userId: string; cookieValue: string; expiresAt: Date; familyId: string; federated: FederatedSession | null }> {
+  ): Promise<{ userId: string; cookieValue: string | null; expiresAt: Date | null; familyId: string; federated: FederatedSession | null }> {
     const [sessionId, secret] = cookieValue.split('.');
     if (!sessionId || !secret) throw new UnauthorizedException('No session');
 
@@ -110,36 +128,71 @@ export class TokenService {
     if (!session) throw new UnauthorizedException('Unknown session');
 
     const presentedHash = sha256(secret);
-    if (session.revoked_at || presentedHash !== session.refresh_hash) {
-      // reuse / tampering -> nuke the family
-      await platformDb(this.db)
-        .updateTable('auth_sessions')
-        .set({ revoked_at: new Date().toISOString() })
-        .where('family_id', '=', session.family_id)
-        .where('revoked_at', 'is', null)
-        .execute();
-      throw new UnauthorizedException('Session invalidated');
-    }
+    if (presentedHash !== session.refresh_hash) return this.reused(session.family_id);
+    if (session.revoked_at) return this.recentlyRotated(session);
     if (new Date(session.expires_at).getTime() < Date.now()) {
       throw new UnauthorizedException('Session expired');
     }
-    const federated: FederatedSession | null =
-      session.idp && session.absolute_expires_at
-        ? { idp: session.idp, amr: session.amr, absoluteExpiresAt: new Date(session.absolute_expires_at) }
-        : null;
+    const federated = federatedOf(session);
     if (federated && federated.absoluteExpiresAt.getTime() <= Date.now()) {
       throw new UnauthorizedException('Session expired');
     }
 
     const next = await this.issueSession(session.user_id, { ...meta, familyId: session.family_id, federated: federated ?? undefined });
     const [nextId] = next.cookieValue.split('.');
-    await platformDb(this.db)
+    // Only the first of two requests racing with the same cookie may rotate it: the other finds the row already rotated, drops the
+    // session it just made, and is treated like any request that arrived just after a rotation.
+    const claimed = await platformDb(this.db)
       .updateTable('auth_sessions')
       .set({ revoked_at: new Date().toISOString(), replaced_by: nextId! })
       .where('id', '=', sessionId)
-      .execute();
+      .where('revoked_at', 'is', null)
+      .returning('id')
+      .executeTakeFirst();
+    if (!claimed) {
+      await platformDb(this.db).deleteFrom('auth_sessions').where('id', '=', nextId!).execute();
+      const now = await platformDb(this.db).selectFrom('auth_sessions').selectAll().where('id', '=', sessionId).executeTakeFirst();
+      if (!now) throw new UnauthorizedException('Unknown session');
+      return this.recentlyRotated(now);
+    }
 
     return { userId: session.user_id, cookieValue: next.cookieValue, expiresAt: next.expiresAt, familyId: session.family_id, federated };
+  }
+
+  /** A cookie that has already been rotated: allowed without a new cookie just after the rotation (see rotate), reuse otherwise. */
+  private async recentlyRotated(session: {
+    user_id: string;
+    family_id: string;
+    revoked_at: string | Date | null;
+    replaced_by: string | null;
+    expires_at: string | Date;
+    idp: string | null;
+    amr: string[];
+    absolute_expires_at: string | Date | null;
+  }): Promise<{ userId: string; cookieValue: null; expiresAt: null; familyId: string; federated: FederatedSession | null }> {
+    const rotatedAt = session.revoked_at ? new Date(session.revoked_at).getTime() : 0;
+    const withinGrace = !!session.replaced_by && Date.now() - rotatedAt <= REFRESH_REUSE_GRACE_SECONDS * 1000;
+    if (!withinGrace) return this.reused(session.family_id);
+    // The family must still be signed in: a session that is not revoked and has not run out.
+    const live = await platformDb(this.db)
+      .selectFrom('auth_sessions')
+      .select('id')
+      .where('family_id', '=', session.family_id)
+      .where('revoked_at', 'is', null)
+      .where('expires_at', '>', new Date().toISOString())
+      .executeTakeFirst();
+    if (!live) throw new UnauthorizedException('Session invalidated');
+    const federated = federatedOf(session);
+    if (federated && federated.absoluteExpiresAt.getTime() <= Date.now()) {
+      throw new UnauthorizedException('Session expired');
+    }
+    return { userId: session.user_id, cookieValue: null, expiresAt: null, familyId: session.family_id, federated };
+  }
+
+  /** Reuse or tampering: end every session of the family. */
+  private async reused(familyId: string): Promise<never> {
+    await this.revokeFamily(familyId);
+    throw new UnauthorizedException('Session invalidated');
   }
 
   /** Ends every session of a family (a sign-in and everything it was refreshed into). */

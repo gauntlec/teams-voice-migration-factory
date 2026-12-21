@@ -81,7 +81,7 @@ async function approvedSession(person = staff(), hours = 4) {
   const claimed = await sso.signIn.claimApproved({ waitToken: r.waitToken, meta: META });
   if (claimed.kind !== 'session') throw new Error('no session after approval');
   const refreshed = await sso.auth.refresh(claimed.refreshCookieValue, META);
-  return { person, req, waitToken: r.waitToken, cookie: refreshed.refreshCookieValue, access: refreshed.accessToken };
+  return { person, req, waitToken: r.waitToken, cookie: refreshed.refreshCookieValue!, access: refreshed.accessToken };
 }
 
 describe('allowed (the default): nothing changes', () => {
@@ -392,7 +392,7 @@ describe('changing the rule takes hold at once', () => {
     const coraTokens = await sso.auth.refresh(cora.result.refreshCookieValue, META);
     await setMode('needs_approval');
     expect(await guardOk(samTokens.accessToken)).toBe(false);
-    await expect(sso.auth.refresh(samTokens.refreshCookieValue, META)).rejects.toThrow();
+    await expect(sso.auth.refresh(samTokens.refreshCookieValue!, META)).rejects.toThrow();
     expect(await guardOk(coraTokens.accessToken)).toBe(true);
     expect((await audit('sso.revoked')).some((d) => d.reason === 'staff-access-restricted')).toBe(true);
     expect((await audit('sso.provider.changed')).some((d) => JSON.stringify(d).includes('staffAccess'))).toBe(true);

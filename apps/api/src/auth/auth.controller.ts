@@ -146,7 +146,8 @@ export class AuthController {
     const cookie = (req as AppRequest).cookies?.[this.cfg.REFRESH_COOKIE];
     if (!cookie) throw new UnauthorizedException('No session');
     const result = await this.auth.refresh(cookie, this.meta(req));
-    this.setRefreshCookie(res, result.refreshCookieValue, result.refreshExpiresAt);
+    // No new cookie when this request raced another that had just rotated it: the browser keeps the cookie that one set.
+    if (result.refreshCookieValue && result.refreshExpiresAt) this.setRefreshCookie(res, result.refreshCookieValue, result.refreshExpiresAt);
     return { accessToken: result.accessToken, expiresIn: result.accessExpiresIn };
   }
 
