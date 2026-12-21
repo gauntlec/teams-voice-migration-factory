@@ -12,7 +12,8 @@ import type { BuildRowValidation } from './index';
  *   undone), or a number given in Design & Build instead of the one the customer requested.
  *
  * What deployment will change (a policy that differs from live, a renamed policy) is not a validation issue: the Deployment module
- * shows it in its preview.
+ * shows it in its preview. The one exception is a policy where Site Data and Teams disagree (`policy_differs_from_teams`): the design
+ * takes Site Data's, and the engineer is told so they can check it is what the customer wants.
  */
 export type ValidationSeverity = 'blocking' | 'warning' | 'info';
 
@@ -26,6 +27,8 @@ export type ValidationIssueCode =
   | 'no_phone_licence'
   | 'usage_location'
   | 'number_type_missing'
+  /** Site Data asks for one policy and Teams has another for the user; the design uses Site Data's (BuildRowValidation.siteDataPolicyDiffers) */
+  | 'policy_differs_from_teams'
   /** an auto attendant or call queue sends calls to shared voicemail with no Microsoft 365 group chosen (voicemail-groups.ts) */
   | 'voicemail_group_missing'
   /** a call queue with no language: Teams makes it without one (callQueueLanguageIssue) */
@@ -193,6 +196,14 @@ export function validationIssues(v: BuildRowValidation | null | undefined): Vali
       severity: 'warning',
       label: 'No number type',
       detail: "A phone number is set but no number type: the number won't be assigned (and Enterprise Voice won't be enabled) on deployment.",
+    });
+  }
+  for (const p of v.siteDataPolicyDiffers ?? []) {
+    out.push({
+      code: 'policy_differs_from_teams',
+      severity: 'warning',
+      label: 'Policy differs from Teams',
+      detail: `${p.label}: Site Data asks for "${p.siteData}"; Teams has "${p.live}". Site Data's is used. To keep the one in Teams, change it on the row.`,
     });
   }
   return out;

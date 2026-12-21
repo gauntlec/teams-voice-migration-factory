@@ -223,7 +223,18 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
       setPopulateError(e instanceof ApiError ? e.message : 'Import failed');
     },
   });
-  type PopulateResult = { created: number; voiceApps?: { created: number; filled?: number; warnings?: string[] }; resourceAccounts?: { created: number } };
+  type PopulateResult = {
+    created: number;
+    skipped?: number;
+    /** users and common area phones: the migration wave everything added went into */
+    migrationWave?: string | null;
+    /** users and common area phones: rows that took a blank policy from Teams */
+    policiesFromTeams?: number;
+    /** users and common area phones: rows where Site Data's policy differs from Teams (Site Data's is used) */
+    policyDiffers?: number;
+    voiceApps?: { created: number; filled?: number; warnings?: string[] };
+    resourceAccounts?: { created: number };
+  };
   const populate = useMutation({
     mutationFn: (kind: 'users' | 'caps' | 'resource-accounts') =>
       api<PopulateResult>(`${base}/${kind}/populate`, { method: 'POST', body: JSON.stringify({ site_id: siteId }) }),
@@ -244,6 +255,17 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
         ].filter(Boolean).join(' ') || 'Nothing new to add from Site Data.';
         const w = r.voiceApps.warnings ?? [];
         setVoiceMessage(w.length ? `${added} To check: ${w.slice(0, 8).join(' ')}${w.length > 8 ? ` (and ${w.length - 8} more)` : ''}` : added);
+      } else if (kind === 'users' || kind === 'caps') {
+        // How many came across and which migration wave they went into; policies taken from Teams and any that differ from Site Data.
+        const noun = (n: number) => (kind === 'users' ? `user${n === 1 ? '' : 's'}` : `common area phone${n === 1 ? '' : 's'}`);
+        const parts = [
+          r.created ? `Added ${r.created} ${noun(r.created)}${r.migrationWave ? ` in ${r.migrationWave}` : ''}.` : `Nothing new to add from Site Data.`,
+          r.policiesFromTeams ? `Policies Site Data leaves blank were filled from Teams for ${r.policiesFromTeams} of them.` : '',
+          r.policyDiffers
+            ? `${r.policyDiffers} ${r.policyDiffers === 1 ? 'has a policy' : 'have a policy'} in Site Data that differs from Teams; Site Data's is used (see Validation issues).`
+            : '',
+        ];
+        setVoiceMessage(parts.filter(Boolean).join(' '));
       }
       qc.invalidateQueries({ queryKey: ['users', tid, siteId] });
       qc.invalidateQueries({ queryKey: ['caps', tid, siteId] });

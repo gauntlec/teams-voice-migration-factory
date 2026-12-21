@@ -48,6 +48,15 @@ describe('validationIssues', () => {
     expect(validationIssues(v).map((i) => i.code)).toEqual(['account_disabled', 'no_phone_licence', 'usage_location', 'number_type_missing']);
   });
 
+  it('warns when Site Data and Teams disagree on a policy, and says Site Data wins; stored validation from before the check has none', () => {
+    const v: BuildRowValidation = { ...clean, siteDataPolicyDiffers: [{ key: 'voice_routing_policy', label: 'Voice routing policy', siteData: 'UK-National', live: 'UK-International' }] };
+    const [issue] = validationIssues(v);
+    expect(issue).toMatchObject({ code: 'policy_differs_from_teams', severity: 'warning' });
+    expect(issue!.detail).toContain('Site Data asks for "UK-National"; Teams has "UK-International". Site Data\'s is used.');
+    expect(blockingIssues(v)).toEqual([]);
+    expect(validationIssues({ ...clean, siteDataPolicyDiffers: undefined })).toEqual([]);
+  });
+
   it('flags a number the customer asked for that is not the one assigned, but ignores stored validation from before the check existed', () => {
     const asked = validationIssues({ ...clean, requestedNumberMismatch: { requested: '+1 212 555 0999', assigned: null } });
     expect(asked[0]).toMatchObject({ code: 'requested_number_mismatch', severity: 'blocking' });

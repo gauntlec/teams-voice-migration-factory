@@ -49,6 +49,7 @@ export * from './e911-policies';
 export * from './e911-deploy';
 export * from './site-contacts';
 export * from './trim-char';
+export * from './migration-waves';
 export * from './validation-issues';
 export * from './voicemail-groups';
 export * from './voice-app-issues';
@@ -503,6 +504,12 @@ export interface BuildRowValidation {
   renamedPolicies: { key: import('./domain').PolicyKey; label: string; storedName: string; liveName: string }[];
   /** target policy keys Discovery doesn't currently track live (see POLICY_KIND_TO_TENANT_TYPE) */
   untracked: import('./domain').PolicyKey[];
+  /**
+   * Policies where Site Data asks for one thing and the user has another in Teams, and the design uses Site Data's. Today only the
+   * voice routing policy has a Site Data source (the user's calling policy, through the site's calling policy map). Listed only when
+   * Teams has a policy of its own for the user (not the Global default). Absent on validation stored before this check existed.
+   */
+  siteDataPolicyDiffers?: { key: import('./domain').PolicyKey; label: string; siteData: string; live: string }[];
 }
 
 /** What happened to one discovered object an engineer added to a site (see addFromDiscoverySchema). */
