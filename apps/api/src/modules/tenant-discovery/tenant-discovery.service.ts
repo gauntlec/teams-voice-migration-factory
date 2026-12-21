@@ -382,7 +382,7 @@ export class TenantDiscoveryService {
     user: AuthedUser,
     connectionId: string,
     scopeTypes?: TenantObjectType[],
-    filters: { includeDisabled?: boolean; includeUnlicensed?: boolean } = {},
+    filters: { includeUnlicensed?: boolean } = {},
   ) {
     const conn = await this.deployments.getConnection(t, connectionId);
     const foreign = conn.started_by !== user.id;
@@ -448,14 +448,12 @@ export class TenantDiscoveryService {
       connectionId: conn.id,
       operatorUserId: user.id,
       scopeTypes: scope ?? undefined,
-      includeDisabled: filters.includeDisabled || undefined,
       includeUnlicensed: filters.includeUnlicensed || undefined,
       filterUsers,
     });
 
     const scopeLabel =
       (scope ? scope.join(', ') : 'full') +
-      (filters.includeDisabled ? ' +disabled' : '') +
       (filters.includeUnlicensed ? ' +unlicensed' : '') +
       (filterUsers ? '' : ' +allusers');
     const sessionOwner = foreign ? { ranAs: conn.upn, sessionOwnerId: conn.started_by } : {};
@@ -786,6 +784,13 @@ export class TenantDiscoveryService {
       .select((eb) => eb.fn.countAll<number>().as('n'))
       .where('tenant_user_id', 'is not', null)
       .executeTakeFirst();
+    // Disabled accounts Discovery kept (licensed for Teams, or named in Site Data / Design & Build): shown apart from the users count.
+    const disabled = await s
+      .selectFrom('tenant_users')
+      .select((eb) => eb.fn.countAll<number>().as('n'))
+      .where('removed_at', 'is', null)
+      .where('account_enabled', '=', false)
+      .executeTakeFirst();
     const groupsCount = await s
       .selectFrom('tenant_groups')
       .select((eb) => eb.fn.countAll<number>().as('n'))
@@ -801,6 +806,8 @@ export class TenantDiscoveryService {
         counts[r.object_type as TenantObjectType] = Number(r.n);
       }
     }
+    const disabledUsers = Number(disabled?.n ?? 0);
+    if (counts.user != null) counts.user = Math.max(0, counts.user - disabledUsers);
     const td = (tenantObj?.data ?? {}) as Record<string, unknown>;
     const ms = await customerMicrosoftTenant(this.db as Kysely<DB>, t.schema);
     return {
@@ -818,6 +825,7 @@ export class TenantDiscoveryService {
       canManageConnections: isAdmin,
       counts,
       linkedDiscoveryUsers: Number(linked?.n ?? 0),
+      disabledUsers,
       groupsCount: Number(groupsCount?.n ?? 0),
       settings: settingsOf(cfg),
     };
@@ -907,6 +915,8 @@ export class TenantDiscoveryService {
       .selectFrom('tenant_users as u')
       .leftJoin('discovery_users as d', 'd.tenant_user_id', 'u.id');
     if (!q.includeRemoved) base = base.where('u.removed_at', 'is', null);
+    // Disabled accounts are left out of every picker by default; Discovery's own Users tab asks for them.
+    if (!q.includeDisabled) base = base.where((eb) => eb.or([eb('u.account_enabled', 'is', null), eb('u.account_enabled', '=', true)]));
     if (q.ev) base = base.where('u.enterprise_voice_enabled', '=', true);
     if (q.accountType) base = base.where('u.account_type', '=', q.accountType);
     if (q.q) {
@@ -1168,6 +1178,8 @@ export class TenantDiscoveryService {
       .select(['u.id', 'u.upn', 'u.display_name'])
       .where('u.removed_at', 'is', null)
       .where((eb) => eb.or([eb('u.account_type', '=', 'User'), eb('u.account_type', 'is', null)]))
+      // a disabled account is never imported (Discovery keeps it only so Site Data and Design & Build can say "Disabled")
+      .where((eb) => eb.or([eb('u.account_enabled', 'is', null), eb('u.account_enabled', '=', true)]))
       .where(
         sql<boolean>`NOT EXISTS (SELECT 1 FROM ${sql.table(`${t.schema}.discovery_users`)} d
                          WHERE lower(d.upn) = lower(u.upn))`,
@@ -1220,6 +1232,8 @@ export class TenantDiscoveryService {
       .select(['u.id', 'u.upn', 'u.display_name', 'u.line_uri', 'u.telephone_numbers'])
       .where('u.removed_at', 'is', null)
       .where((eb) => eb.or([eb('u.account_type', '=', 'User'), eb('u.account_type', 'is', null)]))
+      // a disabled account is never imported (Discovery keeps it only so Site Data and Design & Build can say "Disabled")
+      .where((eb) => eb.or([eb('u.account_enabled', 'is', null), eb('u.account_enabled', '=', true)]))
       .where(
         sql<boolean>`NOT EXISTS (SELECT 1 FROM ${sql.table(`${t.schema}.discovery_users`)} d
                          WHERE lower(d.upn) = lower(u.upn))`,
@@ -1692,7 +1706,7 @@ export class TenantDiscoveryService {
     if (kind === 'account') {
       // A common area phone is an account like any other in the tenant data, so each one is routed: to Users, or to Common area
       // phones. The engineer's choice (`as`) wins; otherwise it is detected from the licence plan.
-      const found = await s.selectFrom('tenant_users').select(['id', 'upn', 'display_name', 'assigned_plans']).where('removed_at', 'is', null).where('id', 'in', ids).execute();
+      const found = await s.selectFrom('tenant_users').select(['id', 'upn', 'display_name', 'assigned_plans', 'account_enabled']).where('removed_at', 'is', null).where('id', 'in', ids).execute();
       const upns = found.map((f) => f.upn.toLowerCase());
       const [dcUsers, dcCaps] = upns.length
         ? await Promise.all([
@@ -1712,6 +1726,11 @@ export class TenantDiscoveryService {
         const label = row.display_name ?? row.upn;
         const siteId = siteOf.get(id)!;
         const as: 'user' | 'cap' = asOf.get(id) ?? (isCommonAreaPhone(row.assigned_plans) ? 'cap' : 'user');
+        // A disabled account is never something to deploy to: Discovery keeps it only so pages can say "Disabled".
+        if (row.account_enabled === false) {
+          results.push({ id, label, key: row.upn, as, dataCollection: 'disabled', designAndBuild: off, note: 'The account is disabled in Microsoft 365, so it was not added.' });
+          continue;
+        }
         const key = row.upn.toLowerCase();
         const have = as === 'user' ? userByUpn.get(key) : capByUpn.get(key);
         const other = as === 'user' ? capByUpn.get(key) : userByUpn.get(key);

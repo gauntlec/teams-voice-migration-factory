@@ -162,7 +162,7 @@ export function AutoAttendantFlowDialog({ tid, base, siteId, row, onClose }: { t
   const liveAaQ = useQuery({ queryKey: ['tdisc', 'callflow-aa-all', discoveryBase], queryFn: () => fetchAllPages<TenantObject>(`${discoveryBase}/objects?type=auto_attendant`), enabled: needsLive });
   const liveCqQ = useQuery({ queryKey: ['tdisc', 'callflow-cq-all', discoveryBase], queryFn: () => fetchAllPages<TenantObject>(`${discoveryBase}/objects?type=call_queue`), enabled: needsLive });
   const liveSchedQ = useQuery({ queryKey: ['tdisc', 'callflow-sched-all', discoveryBase], queryFn: () => fetchAllPages<TenantObject>(`${discoveryBase}/objects?type=schedule`), enabled: needsLive });
-  const liveUsersQ = useQuery({ queryKey: ['tdisc', 'callflow-users-all', discoveryBase], queryFn: () => fetchAllPages<TenantUserSummary>(`${discoveryBase}/users?`), enabled: needsLive });
+  const liveUsersQ = useQuery({ queryKey: ['tdisc', 'callflow-users-all', discoveryBase], queryFn: () => fetchAllPages<TenantUserSummary>(`${discoveryBase}/users?includeDisabled=true`), enabled: needsLive });
   const liveLoading = needsLive && (liveAaQ.isLoading || liveCqQ.isLoading || liveSchedQ.isLoading || liveUsersQ.isLoading);
   const live = useMemo<LiveVoiceApps | undefined>(() => {
     if (!needsLive || !liveAaQ.data || !liveCqQ.data || !liveSchedQ.data) return undefined;

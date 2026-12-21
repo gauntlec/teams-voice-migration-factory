@@ -108,7 +108,7 @@ export function validationIssues(v: BuildRowValidation | null | undefined): Vali
       severity: 'blocking',
       label: 'Not in tenant',
       detail:
-        'Not found in the synced tenant data. The account may not exist, or a sync may have left it out: syncs skip disabled accounts and accounts without a Teams licence unless those options are ticked.',
+        'Not found in the synced tenant data. The account may not exist or its UPN may be spelled differently, or the sync left it out because it has no Teams licence. (A disabled account is not a reason: it is kept and shows as Disabled.)',
     });
   }
   if (v.numberConflict) {

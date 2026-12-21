@@ -70,6 +70,8 @@ export async function siteSuggestions(s: Scoped): Promise<SiteSuggestions> {
     .select(['id', 'upn', 'display_name', 'line_uri', 'telephone_numbers', 'assigned_plans'])
     .where('removed_at', 'is', null)
     .where((eb) => eb.or([eb('account_type', '=', 'User'), eb('account_type', 'is', null)]))
+    // a disabled account is never suggested for a site (Discovery keeps it only so Site Data and Design & Build can say "Disabled")
+    .where((eb) => eb.or([eb('account_enabled', 'is', null), eb('account_enabled', '=', true)]))
     .where((eb) => eb.or([eb('line_uri', 'is not', null), eb('telephone_numbers', '!=', sql<never>`'[]'::jsonb`)]))
     .execute();
   const [dcUsers, dcCaps] = await Promise.all([s.selectFrom('discovery_users').select(['upn', 'site_id']).execute(), s.selectFrom('discovery_caps').select(['upn', 'site_id']).execute()]);

@@ -92,6 +92,9 @@ export function Discovery() {
               .map((t) => (
                 <StatTile key={t} count={counts[t] ?? 0} label={TENANT_OBJECT_TYPE_LABELS[t]} to={TILE_TAB[t]} onOpen={setTab} />
               ))}
+            {(sm?.disabledUsers ?? 0) > 0 && (
+              <StatTile count={sm!.disabledUsers} label="Disabled accounts" to="users" onOpen={setTab} />
+            )}
             <StatTile count={sm?.linkedDiscoveryUsers ?? 0} label="Linked to Site Data" to="users" onOpen={setTab} />
             <StatTile count={sm?.groupsCount ?? 0} label="M365 groups" to="groups" onOpen={setTab} />
           </div>

@@ -66,18 +66,14 @@ const MULTI_TYPE_STEPS = TENANT_DISCOVERY_STEPS.filter(
 function ScopePicker({
   selected,
   onChange,
-  includeDisabled,
   includeUnlicensed,
-  onIncludeDisabled,
   onIncludeUnlicensed,
   onRun,
   disabled,
 }: {
   selected: Set<TenantObjectType>;
   onChange: (next: Set<TenantObjectType>) => void;
-  includeDisabled: boolean;
   includeUnlicensed: boolean;
-  onIncludeDisabled: (v: boolean) => void;
   onIncludeUnlicensed: (v: boolean) => void;
   onRun: () => void;
   disabled: boolean;
@@ -151,11 +147,6 @@ function ScopePicker({
       {selected.has('user') && (
         <div className={mergeClasses(s.scopeTypes, ls.mt4Pl28)}>
           <Checkbox
-            label="Include disabled accounts"
-            checked={includeDisabled}
-            onChange={(_, d) => onIncludeDisabled(!!d.checked)}
-          />
-          <Checkbox
             label="Include accounts not licensed for Teams (and guests)"
             checked={includeUnlicensed}
             onChange={(_, d) => onIncludeUnlicensed(!!d.checked)}
@@ -163,9 +154,11 @@ function ScopePicker({
         </div>
       )}
       <Text size={200} className={s.muted}>
-        Users are limited to enabled accounts licensed for Teams, plus resource accounts — the
-        Teams-voice migration candidates. Tick the boxes above to widen it. If the tenant returns no
-        licence data the filter is skipped automatically and every enabled user is stored.
+        Users are limited to accounts licensed for Teams, plus resource accounts — the Teams-voice
+        migration candidates. Disabled accounts are kept when they are licensed for Teams or already in
+        Site Data or Design & Build, so those show as Disabled. Tick the box above to widen it. If the
+        tenant returns no licence data the filter is skipped automatically and every enabled user is
+        stored.
       </Text>
       <div className={mergeClasses(s.row, ls.mt6)}>
         <Button appearance="primary" icon={<ArrowSyncRegular />} disabled={disabled} onClick={onRun}>
@@ -201,7 +194,6 @@ export function ConnectCard({
   const [err, setErr] = useState<string | null>(null);
   const [scopeOpen, setScopeOpen] = useState(false);
   const [scopeSel, setScopeSel] = useState<Set<TenantObjectType>>(new Set());
-  const [includeDisabled, setIncludeDisabled] = useState(false);
   const [includeUnlicensed, setIncludeUnlicensed] = useState(false);
 
   // An engineer only ever works with their own session (the API scopes it too).
@@ -261,7 +253,7 @@ export function ConnectCard({
   const c = conn.data;
   const run = useMutation({
     mutationFn: (scopeTypes?: TenantObjectType[]) => {
-      // The "include disabled / unlicensed" ticks belong to the partial-sync
+      // The "include unlicensed" tick belongs to the partial-sync
       // panel; a full run uses the customer's own setting, never a leftover tick.
       const partial = !!scopeTypes?.length;
       const widenUsers = partial && scopeTypes!.includes('user');
@@ -270,7 +262,6 @@ export function ConnectCard({
         body: JSON.stringify({
           connectionId: focusedId,
           ...(partial ? { scopeTypes } : {}),
-          ...(widenUsers && includeDisabled ? { includeDisabled: true } : {}),
           ...(widenUsers && includeUnlicensed ? { includeUnlicensed: true } : {}),
         }),
       });
@@ -526,9 +517,7 @@ export function ConnectCard({
             <ScopePicker
               selected={scopeSel}
               onChange={setScopeSel}
-              includeDisabled={includeDisabled}
               includeUnlicensed={includeUnlicensed}
-              onIncludeDisabled={setIncludeDisabled}
               onIncludeUnlicensed={setIncludeUnlicensed}
               onRun={() => run.mutate([...scopeSel])}
               disabled={runDisabled || scopeSel.size === 0}
@@ -588,6 +577,8 @@ export function RunCard({ base, summary }: { base: string; summary: TenantDiscov
     run?.progress?.skipped?.notLicensed ??
     (run?.summary?.skipped as { notLicensed?: number } | undefined)?.notLicensed ??
     0;
+  const disabledKept =
+    run?.progress?.disabledKept ?? (run?.summary?.disabledKept as number | undefined) ?? 0;
   const filterDisabledReason =
     run?.progress?.filterDisabledReason ??
     (run?.summary?.filterDisabledReason as string | null | undefined) ??
@@ -675,11 +666,23 @@ export function RunCard({ base, summary }: { base: string; summary: TenantDiscov
               {filterDisabledReason}
             </Text>
           )}
-          {skippedNotLicensed > 0 && (
+          {(skippedNotLicensed > 0 || disabledKept > 0) && (
             <div className={s.chips}>
-              <Badge appearance="tint" color="informative" size="small">
-                {skippedNotLicensed.toLocaleString()} users skipped — not licensed for Teams
-              </Badge>
+              {skippedNotLicensed > 0 && (
+                <Badge appearance="tint" color="informative" size="small">
+                  {skippedNotLicensed.toLocaleString()} users skipped — not licensed for Teams
+                </Badge>
+              )}
+              {disabledKept > 0 && (
+                <Badge
+                  appearance="tint"
+                  color="warning"
+                  size="small"
+                  title="Disabled accounts kept because they are licensed for Teams or already in Site Data or Design & Build. They are counted in the users total."
+                >
+                  {disabledKept.toLocaleString()} disabled account{disabledKept === 1 ? '' : 's'} kept
+                </Badge>
+              )}
             </div>
           )}
           <ProgressBar value={pct} thickness="large" />

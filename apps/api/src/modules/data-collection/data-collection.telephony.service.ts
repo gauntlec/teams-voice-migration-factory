@@ -319,6 +319,7 @@ export class TelephonyService {
           .execute()
       : [];
     const byHolder = new Map(nums.map((n) => [n.holder_id as string, n]));
+    const enabledOf = await this.tenantAccountEnabled(t, items.map((u) => u.tenant_user_id));
     // A requested number the user doesn't hold: why not (bug report "Number not in site Ranges") - it isn't in any of the site's
     // ranges, or it is but someone else has it (or it's parked or reserved).
     const unmet = items.filter((u) => u.requested_number && numKey(u.requested_number) !== '' && numKey(u.requested_number) !== numKey(byHolder.get(u.id)?.e164));
@@ -342,6 +343,7 @@ export class TelephonyService {
         phone_number: byHolder.get(u.id)?.e164 ?? null,
         phone_number_id: byHolder.get(u.id)?.id ?? null,
         requested_number_state: requestedState(u),
+        tenant_account_enabled: u.tenant_user_id ? (enabledOf.get(u.tenant_user_id) ?? null) : null,
       })),
       total: Number(cnt?.n ?? 0),
       page,
@@ -373,16 +375,29 @@ export class TelephonyService {
           .execute()
       : [];
     const byHolder = new Map(nums.map((n) => [n.holder_id as string, n]));
+    const enabledOf = await this.tenantAccountEnabled(t, items.map((c) => c.tenant_user_id));
     return {
       items: items.map((c) => ({
         ...c,
         phone_number: byHolder.get(c.id)?.e164 ?? null,
         phone_number_id: byHolder.get(c.id)?.id ?? null,
+        tenant_account_enabled: c.tenant_user_id ? (enabledOf.get(c.tenant_user_id) ?? null) : null,
       })),
       total: Number(cnt?.n ?? 0),
       page,
       limit,
     };
+  }
+
+  /**
+   * Whether each linked tenant user's account is enabled in Microsoft 365 (`tenant_users.account_enabled`; null when unknown), so the
+   * Tenant column can say "Disabled" instead of "Linked".
+   */
+  private async tenantAccountEnabled(t: TenantContext, ids: (string | null)[]): Promise<Map<string, boolean | null>> {
+    const want = [...new Set(ids.filter((x): x is string => !!x))];
+    if (!want.length) return new Map();
+    const rows = await this.s(t).selectFrom('tenant_users').select(['id', 'account_enabled']).where('id', 'in', want).execute();
+    return new Map(rows.map((r) => [r.id, r.account_enabled]));
   }
 
   /** The numbers attached to each of these resource accounts (a resource account can hold several). */

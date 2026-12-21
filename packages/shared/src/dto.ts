@@ -1053,7 +1053,10 @@ export const tenantDiscoveryStartSchema = z
   .object({
     connectionId: z.guid(),
     scopeTypes: z.array(z.enum(TENANT_OBJECT_TYPES)).min(1).max(TENANT_OBJECT_TYPES.length).optional(),
-    /** also sync AccountEnabled = false accounts (default: skip them) */
+    /**
+     * Retired: disabled accounts are now always read, and kept when licensed for Teams or named in Site Data or Design & Build.
+     * Still accepted (and ignored) so an older page that sends it is not refused.
+     */
     includeDisabled: z.boolean().optional(),
     /** also sync Guest / IneligibleUser and users not licensed for Teams (default: skip) */
     includeUnlicensed: z.boolean().optional(),
@@ -1085,6 +1088,8 @@ export const tenantObjectsQuerySchema = z.object({
   includeRemoved: z
     .preprocess((v) => v === 'true' || v === true, z.boolean())
     .optional(),
+  /** users only: also list disabled accounts (left out by default, so pickers never offer them) */
+  includeDisabled: z.preprocess((v) => v === 'true' || v === true, z.boolean()).optional(),
   /** users only: Enterprise-Voice-enabled accounts only */
   ev: z.preprocess((v) => v === 'true' || v === true, z.boolean()).optional(),
   /** users only: Get-CsOnlineUser AccountType (User, ResourceAccount, Guest, IneligibleUser, SfBOnPremUser) */

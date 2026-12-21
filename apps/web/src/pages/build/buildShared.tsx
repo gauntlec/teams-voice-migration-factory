@@ -6,6 +6,7 @@ import { validationBadgeState } from '../../lib/designBuildRow';
 
 const useLocalStyles = makeStyles({
   ml6: { marginLeft: '6px' },
+  disabledBadges: { display: 'inline-flex', gap: '4px', flexWrap: 'wrap' },
 });
 
 
@@ -31,6 +32,7 @@ export const AA_TIME_ZONE_CHOICES: Choice[] = AA_TIME_ZONES.map((z) => ({
 
 /** Small live-vs-target badge - the replacement for the workbook's `G-*` columns. */
 export function ValidationBadge({ v }: { v: BuildRowValidation | null }) {
+  const ls = useLocalStyles();
   if (!v) return <>—</>;
   if (!v.existsInTenant) {
     return (
@@ -38,14 +40,31 @@ export function ValidationBadge({ v }: { v: BuildRowValidation | null }) {
         appearance="tint"
         color="danger"
         icon={<WarningRegular />}
-        title="Not found in the synced tenant data. The account may not exist, or a sync may have left it out: syncs skip disabled accounts and accounts without a Teams licence unless those options are ticked. Validate checks missing users live when a session is connected."
+        title="Not found in the synced tenant data. The account may not exist or its UPN may be spelled differently, or the sync left it out because it has no Teams licence. (A disabled account is not a reason: it is kept and shows as Disabled.) Validate checks missing users live when a session is connected."
       >
         not in tenant
       </Badge>
     );
   }
   const { open, title: issuesTitle } = validationBadgeState(v);
-  const issues = open.length;
+  // A disabled account gets its own badge, ahead of the count of anything else wrong with the row.
+  const disabled = open.find((i) => i.code === 'account_disabled');
+  const list = open.filter((i) => i.code !== 'account_disabled');
+  const issues = list.length;
+  if (disabled) {
+    return (
+      <span className={ls.disabledBadges}>
+        <Badge appearance="tint" color="warning" icon={<WarningRegular />} title={disabled.detail}>
+          Disabled
+        </Badge>
+        {issues > 0 && (
+          <Badge appearance="tint" color="warning" title={list.map((i) => i.detail).join('\n')}>
+            +{issues} issue{issues === 1 ? '' : 's'}
+          </Badge>
+        )}
+      </span>
+    );
+  }
   // Renames aren't a real issue - deployment always resolves the live name
   // via policy_ids regardless - but still worth surfacing so the stale
   // display text next to it isn't mistaken for what will actually deploy.
