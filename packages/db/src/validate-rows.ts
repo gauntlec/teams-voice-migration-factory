@@ -146,6 +146,10 @@ export async function validateIdentityRows(s: Scoped, rows: IdentityRow[]): Prom
       for (const h of held) if (h.holder_id) assignedByHolder.set(`${holderType}:${h.holder_id}`, h.e164);
     }
 
+    // Site Data's own policy choice for each row it came from: the calling policy, through the site's calling policy map, gives the
+    // voice routing policy (BuildService.populateUsers/populateCaps). Compared with Teams below.
+    const siteDataRouting = await siteDataVoiceRouting(s, rows);
+
     for (const row of rows) {
       const live = byUpn.get(row.upn.toLowerCase());
       const policyMismatches: BuildRowValidation['policyMismatches'] = [];
@@ -188,6 +192,19 @@ export async function validateIdentityRows(s: Scoped, rows: IdentityRow[]): Prom
         // "Global" = no per-user assignment, which Teams reports as no value.
         if (!policyMatchesLive(effectiveTarget, liveValue)) {
           policyMismatches.push({ key: kind.key, label: kind.label, target: effectiveTarget, live: liveValue });
+        }
+      }
+      // Site Data and Teams disagree, and the design uses Site Data's: worth telling the engineer (bug report "Populate leaves policies
+      // blank"). Only when Teams has a policy of its own for the user - the Global default is not a choice someone made.
+      const siteDataPolicyDiffers: NonNullable<BuildRowValidation['siteDataPolicyDiffers']> = [];
+      const fromSiteData = siteDataRouting.get(row.id);
+      if (fromSiteData) {
+        const key: PolicyKey = 'voice_routing_policy';
+        const liveValue = (live?.policies as Record<string, string | null> | null)?.[POLICY_KIND_TO_TENANT_TYPE[key]!] ?? null;
+        const targetId = row.policy_ids?.[key];
+        const usesSiteData = targetId ? targetId === fromSiteData.id : row.policies?.[key] === fromSiteData.name;
+        if (usesSiteData && liveValue && !policyMatchesLive(fromSiteData.name, liveValue)) {
+          siteDataPolicyDiffers.push({ key, label: POLICY_KINDS.find((k) => k.key === key)!.label, siteData: fromSiteData.name, live: liveValue });
         }
       }
       const account = live
@@ -234,9 +251,42 @@ export async function validateIdentityRows(s: Scoped, rows: IdentityRow[]): Prom
         unknownPolicies,
         renamedPolicies,
         untracked,
+        siteDataPolicyDiffers,
       });
     }
     return out;
+}
+
+/**
+ * The voice routing policy Site Data asks for, for each row that came from a Site Data user or common area phone with a calling
+ * policy that the site's calling policy map turns into a tenant policy. Rows without one are not in the map.
+ */
+async function siteDataVoiceRouting(s: Scoped, rows: IdentityRow[]): Promise<Map<string, { id: string; name: string }>> {
+  const out = new Map<string, { id: string; name: string }>();
+  const userIds = [...new Set(rows.map((r) => r.discovery_user_id).filter((v): v is string => !!v))];
+  const capIds = [...new Set(rows.map((r) => r.discovery_cap_id).filter((v): v is string => !!v))];
+  if (!userIds.length && !capIds.length) return out;
+  const [users, caps] = await Promise.all([
+    userIds.length ? s.selectFrom('discovery_users').select(['id', 'site_id', 'calling_policy_id']).where('id', 'in', userIds).where('calling_policy_id', 'is not', null).execute() : [],
+    capIds.length ? s.selectFrom('discovery_caps').select(['id', 'site_id', 'calling_policy_id']).where('id', 'in', capIds).where('calling_policy_id', 'is not', null).execute() : [],
+  ]);
+  const source = new Map<string, { site_id: string | null; calling_policy_id: string | null }>([...users.map((u) => [`user:${u.id}`, u] as const), ...caps.map((c) => [`cap:${c.id}`, c] as const)]);
+  const siteIds = [...new Set([...source.values()].map((v) => v.site_id).filter((v): v is string => !!v))];
+  if (!siteIds.length) return out;
+  const mapped = await s
+    .selectFrom('calling_policy_site_map as m')
+    .innerJoin('tenant_policies as tp', 'tp.id', 'm.tenant_policy_id')
+    .select(['m.site_id as site_id', 'm.discovery_calling_policy_id as calling_policy_id', 'tp.id as id', 'tp.name as name'])
+    .where('m.site_id', 'in', siteIds)
+    .where('tp.removed_at', 'is', null)
+    .execute();
+  const bySitePolicy = new Map(mapped.map((m) => [`${m.site_id}:${m.calling_policy_id}`, { id: m.id, name: m.name }]));
+  for (const row of rows) {
+    const src = row.discovery_user_id ? source.get(`user:${row.discovery_user_id}`) : row.discovery_cap_id ? source.get(`cap:${row.discovery_cap_id}`) : undefined;
+    const hit = src?.site_id && src.calling_policy_id ? bySitePolicy.get(`${src.site_id}:${src.calling_policy_id}`) : undefined;
+    if (hit) out.set(row.id, hit);
+  }
+  return out;
 }
 
 /**

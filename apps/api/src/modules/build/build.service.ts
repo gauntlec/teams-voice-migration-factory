@@ -4,6 +4,7 @@ import { sql, type Kysely, type Selectable } from 'kysely';
 import { computeSiteDrift, coolingUntil, knownCallQueueGroupIds, makeAutoAttendantTargetResolver, refreshNumberConflict, releasedNumber, resolveLiveNumberTypes, resolvePlannedPolicyNames, siteVoiceAppNeeds, tenantDb, type DB } from '@tvmf/db';
 import {
   isPlannedPolicyId,
+  nextMigrationWave,
   parsePlannedPolicyId,
   PLANNED_POLICY_KEY,
   identityDriftNotAccepted,
@@ -642,7 +643,6 @@ export class BuildService {
           // flagged by BuildValidationService/the deployment preview instead
           // of guessed.
           number_type: claimedNumber?.e164 ? defaultNumberType : null,
-          migration_wave: null,
           policy_ids,
           policies,
           // Discovery's per-user voicemail choice wins when the customer set
@@ -1180,13 +1180,17 @@ export class BuildService {
       .execute()) as unknown as Src[];
     const existing = await s
       .selectFrom(opts.table)
-      .select(['id', opts.linkColumn])
+      .select(['id', opts.linkColumn, 'migration_wave'])
       .where('site_id', '=', opts.siteId)
       .execute();
     const linked = new Set(existing.map((e) => (e as Record<string, unknown>)[opts.linkColumn]).filter(Boolean));
+    // Everything this Populate adds goes in one migration wave: the next after the highest the site's rows use now (Wave1 on the
+    // first load). The engineer can change it on any row afterwards.
+    const wave = nextMigrationWave(existing.map((e) => (e as { migration_wave?: string | null }).migration_wave));
 
     let created = 0;
     let skipped = 0;
+    const added: { id: string; upn: string; linkId: string; policies: Record<string, string | null>; policy_ids: Record<string, string | null> }[] = [];
     for (const d of source) {
       if (linked.has(d.id)) continue; // already populated from this discovery row
       if (opts.skip?.(d)) {
@@ -1211,6 +1215,7 @@ export class BuildService {
           validation: {},
           status: {},
           ...mapped,
+          migration_wave: wave,
         } as never)
         // idx_build_users_site_upn / idx_build_caps_site_upn are expression
         // indexes (site_id, lower(upn)) - .columns() only handles plain
@@ -1221,20 +1226,49 @@ export class BuildService {
         // ("((a, b))"), which Postgres rejects as a conflict target - no
         // surrounding parens here.
         .onConflict((oc) => oc.expression(sql`site_id, lower(upn)`).doNothing())
-        .returning('id')
+        .returning(['id', 'upn'])
         .executeTakeFirst();
-      if (res?.id) created += 1;
-      else skipped += 1; // UPN already present under a different (unlinked) row
+      if (res?.id) {
+        created += 1;
+        added.push({
+          id: res.id,
+          upn: res.upn,
+          linkId: d.id,
+          policies: (mapped.policies as Record<string, string | null> | undefined) ?? {},
+          policy_ids: (mapped.policy_ids as Record<string, string | null> | undefined) ?? {},
+        });
+      } else skipped += 1; // UPN already present under a different (unlinked) row
     }
+    // Site Data first, then Teams: every policy still blank (Site Data and the site's default template had nothing for it) starts
+    // from what the user has in Teams now, the same as Quick add (bug report "Populate leaves policies blank"). Where Site Data's
+    // choice differs from Teams, Site Data's stays and Validation issues says so (policy_differs_from_teams).
+    const backfills = await this.backfillPolicyTargets(t, added);
+    for (const [id, patch] of backfills) await s.updateTable(opts.table).set(patch as never).where('id', '=', id).execute();
+    const validated = added.length
+      ? await this.validation.validateRows(
+          t,
+          added.map((a) => ({
+            id: a.id,
+            upn: a.upn,
+            e164: null,
+            number_type: null,
+            ...(backfills.get(a.id) ?? { policies: a.policies, policy_ids: a.policy_ids }),
+            site_id: opts.siteId,
+            [opts.linkColumn]: a.linkId,
+          })),
+        )
+      : new Map<string, BuildRowValidation>();
+    const policyDiffers = [...validated.values()].filter((v) => v.siteDataPolicyDiffers?.length).length;
     await this.audit.tenant(t.schema, `build.${opts.objectType}s_populated`, {
       actor: actorOf(u),
       targetType: 'discovery_site',
       targetId: opts.siteId,
-      detail: { created, skipped, total: source.length },
+      detail: { created, skipped, total: source.length, migrationWave: created ? wave : null, policiesFromTeams: backfills.size, policyDiffers },
     });
     await this.applyLiveVoiceSettings(t, opts.table, opts.siteId);
-    return { created, skipped, total: source.length };
+    return { created, skipped, total: source.length, migrationWave: created ? wave : null, policiesFromTeams: backfills.size, policyDiffers };
   }
+
 
   /* ======================== resource accounts ======================== */
 
