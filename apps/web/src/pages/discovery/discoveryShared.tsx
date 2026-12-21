@@ -211,19 +211,6 @@ export function JsonDialog({ title, data, onClose }: { title: string; data: unkn
   );
 }
 
-/**
- * The "as-is" call-flow diagram - built straight from Discovery's live
- * tenant_objects snapshot (buildCallFlowGraphFromLive), no Design & Build
- * populate step needed. tenant_objects has no site scoping, so a name
- * filter (matching the sitecode/name-prefix convention already used
- * elsewhere, e.g. Populate's own name matching) narrows a large tenant down
- * to one site's worth of Auto Attendants/Call Queues - schedules are always
- * fetched in full since a holiday/after-hours schedule's own name rarely
- * matches its AA's name filter.
- */
-/** Reads every page of a paginated list; it lives in lib/fetchAllPages.ts. Design & Build's call flow still reads Discovery's lists through it. */
-export { fetchAllPages } from '../../lib/fetchAllPages';
-
 export type TabKey =
   | 'overview'
   | 'changes'

@@ -2,7 +2,16 @@
 // page of every list, and draws exactly the same diagram as before.
 import 'reflect-metadata';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { buildLiveCallFlowGraph, tenantDiscoveryLookupSchema, type LiveCallFlowSources, type TenantDiscoveryLookupInput } from '@tvmf/shared';
+import {
+  buildAutoAttendantFlowGraphFromDesign,
+  buildLiveCallFlowGraph,
+  designLiveVoiceAppIds,
+  liveVoiceAppsFrom,
+  tenantDiscoveryLookupSchema,
+  type DesignAutoAttendantInput,
+  type LiveCallFlowSources,
+  type TenantDiscoveryLookupInput,
+} from '@tvmf/shared';
 import { AuditService } from '../../../../apps/api/src/common/audit.service';
 import { ZodBody } from '../../../../apps/api/src/common/zod.pipe';
 import { REQUIRE_PERMISSION } from '../../../../apps/api/src/rbac/require-permission.decorator';
@@ -245,6 +254,33 @@ describe('POST /tenant-discovery/lookup', () => {
       const found = await svc.lookup(c.t, parse({ from: row.id, follow }));
       expect(buildLiveCallFlowGraph(type, row, found), key).toEqual(buildLiveCallFlowGraph(type, row, all));
     }
+  });
+
+  it("draws the same Design & Build diagram from the lookup as from every list, for voice apps outside the site", async () => {
+    const flowTo = (...targets: NonNullable<DesignAutoAttendantInput['operator']>[]) => ({
+      greetings: [],
+      menu: { options: targets.map((t, i) => ({ dtmf: `Tone${i + 1}` as 'Tone1', action: 'TransferCallToTarget' as const, target: t })) },
+    });
+    const design = (buildId: string, over: Partial<DesignAutoAttendantInput>): DesignAutoAttendantInput => ({
+      buildId, name: buildId, operator: null, voiceResponseEnabled: false, defaultCallFlow: null, afterHoursCallFlow: null, holidayCallFlows: [], ...over,
+    });
+    const second = design('second', { defaultCallFlow: flowTo({ kind: 'auto_attendant', liveId: AA_MAIN.toUpperCase() }) });
+    const front = design('front', {
+      operator: { kind: 'call_queue', liveId: CQ_SALES },
+      defaultCallFlow: flowTo({ kind: 'auto_attendant', buildId: 'second' }, { kind: 'call_queue', liveId: CQ_SUPPORT }, { kind: 'auto_attendant', liveId: AA_GONE }),
+    });
+    const site = [front, second];
+    const ids = designLiveVoiceAppIds(front, site);
+    expect([...ids].sort()).toEqual([AA_MAIN, AA_GONE, CQ_SALES, CQ_SUPPORT].sort());
+    const found = await svc.lookup(c.t, parse({ ids, follow: true }));
+    const g = buildAutoAttendantFlowGraphFromDesign(front, site, [], liveVoiceAppsFrom(found));
+    expect(g).toEqual(buildAutoAttendantFlowGraphFromDesign(front, site, [], liveVoiceAppsFrom(await everything(c))));
+    const label = (nodeId: string) => g.nodes.find((n) => n.id === nodeId)?.label;
+    expect(label(`aa:${AA_MAIN}`)).toBe('Main line');
+    expect(label(`cq:${CQ_SUPPORT}`)).toBe('Support');
+    expect(label(`user:${U_ALEX}`)).toBe('alex@contoso.test');
+    expect(label(`aa:${AA_GONE}`)).toBe('Voice app in Teams (a0000000…)');
+    expect(found.autoAttendants.some((o) => o.display_name?.startsWith('Other'))).toBe(false);
   });
 
   it('names what it found, and shows the rest the way it always has', async () => {

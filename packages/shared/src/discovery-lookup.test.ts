@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildAutoAttendantFlowGraphFromLive, buildCallQueueFlowGraphFromLive } from './call-flow-graph';
-import { buildLiveCallFlowGraph, DISCOVERY_LOOKUP_MAX_IDS, liveObjectIdsIn, tenantDiscoveryLookupSchema, type LiveCallFlowSources } from './discovery-lookup';
+import { buildAutoAttendantFlowGraphFromLive, buildCallQueueFlowGraphFromLive, type DesignAutoAttendantInput } from './call-flow-graph';
+import { buildLiveCallFlowGraph, designLiveVoiceAppIds, DISCOVERY_LOOKUP_MAX_IDS, liveObjectIdsIn, tenantDiscoveryLookupSchema, type LiveCallFlowSources } from './discovery-lookup';
 
 const AA = '11111111-1111-4111-8111-111111111111';
 const AA2 = '22222222-2222-4222-8222-222222222222';
@@ -116,5 +116,41 @@ describe('buildLiveCallFlowGraph', () => {
     expect(queue.agents).toEqual(['alex@contoso.test', 'User (66666666…)']);
     expect(queue.agentGroups).toEqual([{ name: 'Support team' }]);
     expect(g.nodes.find((n) => n.id === `aa:${AA}`)?.label).toBe('Main line'); // the overflow goes to the main line through its resource account
+  });
+});
+
+describe('designLiveVoiceAppIds', () => {
+  type Target = NonNullable<DesignAutoAttendantInput['operator']>;
+  const flowTo = (...targets: Target[]) => ({ greetings: [], menu: { options: targets.map((target, i) => ({ dtmf: `Tone${i}` as 'Tone1', action: 'TransferCallToTarget' as const, target })) } });
+  const aa = (buildId: string, over: Partial<DesignAutoAttendantInput> = {}): DesignAutoAttendantInput => ({
+    buildId,
+    name: buildId,
+    operator: null,
+    voiceResponseEnabled: false,
+    defaultCallFlow: null,
+    afterHoursCallFlow: null,
+    holidayCallFlows: [],
+    ...over,
+  });
+
+  it('finds them in every menu and the operator, and in the site attendants it leads to, going round a loop once', () => {
+    const main = aa('main', {
+      operator: { kind: 'call_queue', liveId: CQ },
+      defaultCallFlow: flowTo({ kind: 'auto_attendant', buildId: 'next' }, { kind: 'user', upn: 'alex@contoso.test' }, { kind: 'call_queue', buildId: 'site-queue' }),
+      holidayCallFlows: [{ name: 'Closed', callFlow: flowTo({ kind: 'auto_attendant', liveId: AA.toUpperCase() }) } as DesignAutoAttendantInput['holidayCallFlows'][number]],
+    });
+    const next = aa('next', { afterHoursCallFlow: flowTo({ kind: 'auto_attendant', liveId: AA2 }, { kind: 'auto_attendant', buildId: 'main' }, { kind: 'auto_attendant', liveId: AA }) });
+    const elsewhere = aa('elsewhere', { defaultCallFlow: flowTo({ kind: 'call_queue', liveId: MISSING }) }); // on the site, but not reached
+    expect(designLiveVoiceAppIds(main, [main, next, elsewhere]).sort()).toEqual([AA, AA2, CQ].sort());
+  });
+
+  it('finds none when everything is on the site, and a site voice app wins over a Teams id', () => {
+    const main = aa('main', { defaultCallFlow: flowTo({ kind: 'call_queue', buildId: 'site-queue', liveId: CQ }, { kind: 'auto_attendant', buildId: 'gone' }) });
+    expect(designLiveVoiceAppIds(main, [main])).toEqual([]);
+  });
+
+  it('never asks for more than one lookup takes', () => {
+    const many = Array.from({ length: DISCOVERY_LOOKUP_MAX_IDS + 5 }, (_, i): Target => ({ kind: 'call_queue', liveId: `88888888-8888-4888-8888-${String(i).padStart(12, '0')}` }));
+    expect(designLiveVoiceAppIds(aa('main', { defaultCallFlow: flowTo(...many) }), [])).toHaveLength(DISCOVERY_LOOKUP_MAX_IDS);
   });
 });
