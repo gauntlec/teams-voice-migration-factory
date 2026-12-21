@@ -9,6 +9,7 @@ import { StaffAccessWait } from './pages/StaffAccessWait';
 import { SetPassword } from './pages/SetPassword';
 import { EnrolTotp } from './pages/EnrolTotp';
 import { Dashboard } from './pages/Dashboard';
+import { Account } from './pages/Account';
 import { ReportPage, Reports } from './pages/reports/Reports';
 import { DataCollection } from './pages/DataCollection';
 import { DataCollectionPolicies } from './pages/DataCollectionPolicies';
@@ -70,6 +71,7 @@ export function App() {
     <AppShell>
       <Routes>
         <Route path="/" element={<Dashboard />} />
+        <Route path="/account" element={<Account />} />
         <Route path="/reports" element={<Reports />} />
         <Route path="/reports/:key" element={<ReportPage />} />
         <Route path="/incidents" element={<Incidents />} />

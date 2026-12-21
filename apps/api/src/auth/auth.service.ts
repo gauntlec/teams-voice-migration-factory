@@ -12,8 +12,9 @@ import { resolveMspId } from '../common/msp-resolution.util';
 import { InjectDb, type Db } from '../db/db.module';
 import { TokenService, type FederatedSession } from './token.service';
 import { TotpService } from './totp.service';
+import { ARGON } from './argon';
+import { spendRecoveryCode } from './recovery-codes';
 
-const ARGON = { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 } as const;
 const MAX_FAILED = 10;
 const LOCK_MINUTES = 15;
 
@@ -21,6 +22,15 @@ interface Meta {
   userAgent?: string;
   ip?: string;
 }
+
+/** How the second step of a local sign-in was done, for the audit log. */
+export type SecondFactor = 'totp' | 'security_key' | 'recovery_code';
+
+/** The password step of a local sign-in, as every second step needs it (see AuthService.firstStep). */
+export type FirstStep =
+  | { kind: 'pwreset'; result: { passwordResetRequired: true; accessToken: string } }
+  | { kind: 'enrol'; result: { enrolRequired: true; accessToken: string } }
+  | { kind: 'second'; user: { id: string; email: string; role: string; failed_logins: number } };
 
 @Injectable()
 export class AuthService {
@@ -31,7 +41,69 @@ export class AuthService {
     private readonly audit: AuditService,
   ) {}
 
-  async login(email: string, password: string, totpCode: string | undefined, meta: Meta) {
+  async login(email: string, password: string, totpCode: string | undefined, meta: Meta, recoveryCode?: string) {
+    const step = await this.firstStep(email, password, meta);
+    // Fresh literals, so the inferred result type stays the one callers (and tests) narrow with `'accessToken' in r && r.enrolRequired`.
+    if (step.kind === 'pwreset') return { passwordResetRequired: true as const, accessToken: step.result.accessToken };
+    if (step.kind === 'enrol') return { enrolRequired: true as const, accessToken: step.result.accessToken };
+    const { user } = step;
+
+    if (!totpCode && recoveryCode) return this.signInWithRecoveryCode(user, recoveryCode, meta);
+
+    if (!totpCode) {
+      // The password was right, so saying what else would do here leaks nothing; the page offers a key only when there is one.
+      const keys = await platformDb(this.db).selectFrom('security_keys').select('id').where('user_id', '=', user.id).limit(1).execute();
+      throw new UnauthorizedException({ message: 'MFA code required', code: 'mfa_required', securityKeys: keys.length > 0 });
+    }
+    const secretRow = await platformDb(this.db)
+      .selectFrom('totp_secrets')
+      .select('secret_enc')
+      .where('user_id', '=', user.id)
+      .executeTakeFirst();
+    if (!secretRow || !this.totp.verify(totpCode, decryptSecret(secretRow.secret_enc))) {
+      // Counts toward the same lockout as a bad password - otherwise a
+      // stolen/reused password gives an attacker unlimited TOTP guesses.
+      await this.recordFailedAttempt(user.id, user.failed_logins);
+      // Password already verified, so a distinct message here leaks nothing and
+      // lets the UI keep showing the code field.
+      await this.audit.platform('auth.login.failed', {
+        actor: { id: user.id, email, ip: meta.ip },
+        detail: { reason: 'bad-totp' },
+      });
+      throw new UnauthorizedException('MFA code incorrect or expired');
+    }
+
+    await this.clearFailedAttempts(user.id, user.failed_logins);
+    return this.issueLogin(user.id, user.role, user.email, meta, 'totp');
+  }
+
+  /**
+   * A recovery code instead of the authenticator code: single use, and a wrong one counts toward the same lock-out as a wrong
+   * password or code (docs/SECURITY.md, "Security keys and recovery codes").
+   */
+  private async signInWithRecoveryCode(user: { id: string; email: string; role: string; failed_logins: number }, code: string, meta: Meta) {
+    const spent = await spendRecoveryCode(this.db, user.id, code);
+    if (!spent.ok) {
+      await this.recordFailedAttempt(user.id, user.failed_logins);
+      await this.audit.platform('auth.login.failed', { actor: { id: user.id, email: user.email, ip: meta.ip }, detail: { reason: 'bad-recovery-code' } });
+      throw new UnauthorizedException({ message: 'That recovery code is not right, or it has already been used.', code: 'recovery_code_incorrect' });
+    }
+    await this.clearFailedAttempts(user.id, user.failed_logins);
+    await this.audit.platform('auth.recovery_code.used', {
+      actor: { id: user.id, email: user.email, ip: meta.ip },
+      targetType: 'user',
+      targetId: user.id,
+      detail: { remaining: spent.remaining },
+    });
+    return this.issueLogin(user.id, user.role, user.email, meta, 'recovery_code');
+  }
+
+  /**
+   * The first step of every local sign-in: the account, the password, the lock-out and the "local passwords off" rule. Ends the
+   * sign-in early (a new password or first MFA set-up is needed) or hands back the user for a second step: an authenticator code,
+   * a security key or a recovery code. A wrong password counts toward the lock-out; a right one does not reset it.
+   */
+  async firstStep(email: string, password: string, meta: Meta): Promise<FirstStep> {
     const user = await platformDb(this.db)
       .selectFrom('users')
       .selectAll()
@@ -69,13 +141,7 @@ export class AuthService {
 
     // A provider can switch local passwords off (docs/SSO.md 4.2). Break-glass administrators are the way back in, so they are exempt.
     // Checked only after the password is right, so this does not tell anyone which accounts are break-glass.
-    if (!user.break_glass && !(await localPasswordsAllowed(this.db))) {
-      await this.audit.platform('auth.login.failed', {
-        actor: { id: user.id, email, ip: meta.ip },
-        detail: { reason: 'local-passwords-off' },
-      });
-      throw new ForbiddenException('Signing in with a password is switched off on this installation. Use single sign-on instead.');
-    }
+    await this.requireLocalPasswordsAllowed(user, meta);
 
     // NB: failed_logins is deliberately NOT reset here. A correct password is
     // only half of a login when TOTP is enrolled - resetting the counter now
@@ -98,9 +164,11 @@ export class AuthService {
       await this.audit.platform('auth.login.pwreset_required', {
         actor: { id: user.id, email: user.email, ip: meta.ip },
       });
-      return { passwordResetRequired: true as const, accessToken: token };
+      return { kind: 'pwreset', result: { passwordResetRequired: true as const, accessToken: token } };
     }
 
+    // An authenticator app is always the first second factor: security keys can only be added by someone fully signed in, and an
+    // administrator's MFA reset removes keys and recovery codes with it. So an account without one enrols here, keys or not.
     if (!user.totp_enrolled) {
       const { token } = this.tokens.signAccess({
         sub: user.id,
@@ -112,30 +180,50 @@ export class AuthService {
       await this.audit.platform('auth.login.enrol_required', {
         actor: { id: user.id, email: user.email, ip: meta.ip },
       });
-      return { enrolRequired: true as const, accessToken: token };
+      return { kind: 'enrol', result: { enrolRequired: true as const, accessToken: token } };
     }
 
-    if (!totpCode) throw new UnauthorizedException('MFA code required');
-    const secretRow = await platformDb(this.db)
-      .selectFrom('totp_secrets')
-      .select('secret_enc')
-      .where('user_id', '=', user.id)
+    return { kind: 'second', user: { id: user.id, email: user.email, role: user.role, failed_logins: user.failed_logins } };
+  }
+
+  /** Refuses a password sign-in when a provider has switched local passwords off, unless the account is break-glass (docs/SSO.md 4.2). */
+  async requireLocalPasswordsAllowed(user: { id: string; email: string; break_glass: boolean }, meta: Meta): Promise<void> {
+    if (user.break_glass || (await localPasswordsAllowed(this.db))) return;
+    await this.audit.platform('auth.login.failed', {
+      actor: { id: user.id, email: user.email, ip: meta.ip },
+      detail: { reason: 'local-passwords-off' },
+    });
+    throw new ForbiddenException('Signing in with a password is switched off on this installation. Use single sign-on instead.');
+  }
+
+  /**
+   * Proof that the signed-in person is really at the keyboard before adding or removing a security key or making new recovery
+   * codes: their password or a current authenticator code. Same failure counter and lock-out as signing in. Fails with 403 (a 401
+   * would make the page renew the session and send it again) and `code: 'step_up_incorrect'`.
+   */
+  async verifyStepUp(userId: string, email: string, proof: { password?: string; totp?: string }, meta: Meta): Promise<void> {
+    const user = await platformDb(this.db)
+      .selectFrom('users')
+      .select(['failed_logins', 'locked_until', 'password_hash', 'totp_enrolled'])
+      .where('id', '=', userId)
       .executeTakeFirst();
-    if (!secretRow || !this.totp.verify(totpCode, decryptSecret(secretRow.secret_enc))) {
-      // Counts toward the same lockout as a bad password - otherwise a
-      // stolen/reused password gives an attacker unlimited TOTP guesses.
-      await this.recordFailedAttempt(user.id, user.failed_logins);
-      // Password already verified, so a distinct message here leaks nothing and
-      // lets the UI keep showing the code field.
-      await this.audit.platform('auth.login.failed', {
-        actor: { id: user.id, email, ip: meta.ip },
-        detail: { reason: 'bad-totp' },
-      });
-      throw new UnauthorizedException('MFA code incorrect or expired');
+    if (!user) throw new UnauthorizedException('Account unavailable');
+    if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
+      throw new ForbiddenException({ code: 'step_up_incorrect', message: 'Your account is temporarily locked after too many wrong attempts. Try again in a few minutes.' });
     }
-
-    await this.clearFailedAttempts(user.id, user.failed_logins);
-    return this.issueLogin(user.id, user.role, user.email, meta);
+    // Both are checked, each against an empty value when not given (never a match), so which proof was sent does not choose a path.
+    const codeOk = await this.currentCodeMatches(userId, user.totp_enrolled, proof.totp ?? '');
+    const passwordOk = hasUsablePassword(user.password_hash) && (await argon2.verify(user.password_hash, proof.password ?? '').catch(() => false));
+    const ok = codeOk || passwordOk;
+    if (!ok) {
+      await this.recordFailedAttempt(userId, user.failed_logins);
+      await this.audit.platform('auth.step_up.failed', { actor: { id: userId, email, ip: meta.ip }, detail: { with: proof.totp ? 'totp' : 'password' } });
+      throw new ForbiddenException({
+        code: 'step_up_incorrect',
+        message: proof.totp ? 'That code is not right, or it has expired. Enter the current 6-digit code from your authenticator app.' : 'That password is not right.',
+      });
+    }
+    await this.clearFailedAttempts(userId, user.failed_logins);
   }
 
   /**
@@ -174,8 +262,19 @@ export class AuthService {
     await this.clearFailedAttempts(userId, user.failed_logins);
   }
 
+  /** Whether `code` is a current code from the person's confirmed authenticator. An empty code never matches. */
+  private async currentCodeMatches(userId: string, enrolled: boolean, code: string): Promise<boolean> {
+    const secretRow = await platformDb(this.db)
+      .selectFrom('totp_secrets')
+      .select('secret_enc')
+      .where('user_id', '=', userId)
+      .where('confirmed_at', 'is not', null)
+      .executeTakeFirst();
+    return enrolled && !!secretRow && /^\d{6}$/.test(code) && this.totp.verify(code, decryptSecret(secretRow.secret_enc));
+  }
+
   /** Increments the shared login-failure counter and locks the account once it hits MAX_FAILED. */
-  private async recordFailedAttempt(userId: string, currentFailed: number): Promise<void> {
+  async recordFailedAttempt(userId: string, currentFailed: number): Promise<void> {
     const failed = currentFailed + 1;
     await platformDb(this.db)
       .updateTable('users')
@@ -190,7 +289,7 @@ export class AuthService {
   }
 
   /** Clears the login-failure counter once an attempt fully succeeds (or reaches a step with nothing left to guess). */
-  private async clearFailedAttempts(userId: string, currentFailed: number): Promise<void> {
+  async clearFailedAttempts(userId: string, currentFailed: number): Promise<void> {
     if (currentFailed === 0) return;
     await platformDb(this.db)
       .updateTable('users')
@@ -512,10 +611,11 @@ export class AuthService {
     };
   }
 
-  private async issueLogin(userId: string, role: string, email: string, meta: Meta) {
+  /** A full session after a local sign-in. `method` is how the second step was done (none for first MFA set-up and password change). */
+  async issueLogin(userId: string, role: string, email: string, meta: Meta, method?: SecondFactor) {
     const access = this.tokens.signAccess({ sub: userId, role, email, typ: 'access' });
     const session = await this.tokens.issueSession(userId, meta);
-    await this.audit.platform('auth.login.ok', { actor: { id: userId, email, ip: meta.ip } });
+    await this.audit.platform('auth.login.ok', { actor: { id: userId, email, ip: meta.ip }, ...(method ? { detail: { method } } : {}) });
     return {
       enrolRequired: false as const,
       accessToken: access.token,

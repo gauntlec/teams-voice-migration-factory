@@ -14,12 +14,14 @@ import {
   shorthands,
   tokens,
 } from '@fluentui/react-components';
+import { KeyRegular } from '@fluentui/react-icons';
 import type { PublicSsoProvider, PublicSsoProviders } from '@tvmf/shared';
 import { useAuth } from '../auth';
 import { ApiError, api } from '../api';
 import { Wordmark } from '../components/Logo';
 import { MutedText } from '../components/ui';
 import { forgetSsoError, readSsoError } from '../lib/ssoError';
+import { browserSupportsKeys, errorCode, keyPromptProblem, readSecondStep } from '../lib/securityKeys';
 
 const providerLabel = (p: PublicSsoProvider) => `Sign in with ${p.name}`;
 
@@ -32,6 +34,8 @@ function returnToParam(): string {
 const useLocalStyles = makeStyles({
   gridGap14: { display: "grid", ...shorthands.gap('14px') },
   danger: { color: tokens.colorPaletteRedForeground1 },
+  secondStep: { display: 'grid', ...shorthands.gap('6px') },
+  switchLink: { justifySelf: 'start' },
 });
 
 
@@ -51,11 +55,15 @@ const useStyles = makeStyles({
 export function Login() {
   const ls = useLocalStyles();
   const s = useStyles();
-  const { login } = useAuth();
+  const { login, loginWithKey } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [totp, setTotp] = useState('');
   const [needMfa, setNeedMfa] = useState(false);
+  // The second step can be a security key (when the account has one) or a recovery code, instead of the authenticator code.
+  const [keysOffered, setKeysOffered] = useState(false);
+  const [useRecovery, setUseRecovery] = useState(false);
+  const [recoveryCode, setRecoveryCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ssoError] = useState(readSsoError);
@@ -72,16 +80,39 @@ export function Login() {
     setBusy(true);
     setError(null);
     try {
-      const outcome = await login(email, password, totp || undefined);
+      const outcome = await login(email, password, useRecovery ? undefined : totp || undefined, useRecovery && recoveryCode ? recoveryCode : undefined);
       if (outcome === 'mfa') setNeedMfa(true);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401 && /MFA code required/i.test(err.message)) {
+      const second = err instanceof ApiError && err.status === 401 ? readSecondStep(err.body) : null;
+      if (second) {
         setNeedMfa(true);
+        setKeysOffered(second.securityKeys);
+        if (useRecovery) setError('Enter one of your recovery codes.');
+      } else if (err instanceof ApiError && errorCode(err.body) === 'recovery_code_incorrect') {
+        setError('That recovery code is not right, or it has already been used. Each code works once.');
       } else if (err instanceof ApiError && err.status === 401 && /MFA/i.test(err.message)) {
         setNeedMfa(true);
         setError('That code was incorrect or expired. Check your authenticator and try the current code.');
       } else {
         setError(err instanceof Error ? err.message : 'Sign in failed');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** "Use a security key": the key replaces only the code. Whatever goes wrong, the code box stays, so the person can carry on with it. */
+  const signInWithKey = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await loginWithKey(email, password);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (errorCode(err.body) === 'key_sign_in_expired') setError('That took too long. Try the key again, or enter the code from your authenticator app.');
+        else setError(err.message);
+      } else {
+        setError(keyPromptProblem(err, false).message);
       }
     } finally {
       setBusy(false);
@@ -127,14 +158,41 @@ export function Login() {
                 onChange={(_, d) => setPassword(d.value)}
               />
             </Field>
-            {needMfa && (
+            {needMfa && !useRecovery && (
               <Field label="Authenticator code" hint="6-digit code from your authenticator app" required>
                 <Input
                   value={totp}
                   onChange={(_, d) => setTotp(d.value.replace(/\D/g, '').slice(0, 6))}
                   inputMode="numeric"
+                  autoComplete="one-time-code"
                 />
               </Field>
+            )}
+            {needMfa && useRecovery && (
+              <Field label="Recovery code" hint="One of the codes you saved when you made them, for example ABCDE-FGHJK. Each works once." required>
+                <Input value={recoveryCode} onChange={(_, d) => setRecoveryCode(d.value.slice(0, 40))} autoComplete="off" spellCheck={false} />
+              </Field>
+            )}
+            {needMfa && (
+              <div className={ls.secondStep}>
+                {keysOffered && !useRecovery && browserSupportsKeys() && (
+                  <Button appearance="secondary" type="button" icon={<KeyRegular />} disabled={busy} onClick={() => void signInWithKey()}>
+                    Use a security key
+                  </Button>
+                )}
+                <Button
+                  appearance="transparent"
+                  size="small"
+                  type="button"
+                  className={ls.switchLink}
+                  onClick={() => {
+                    setUseRecovery((v) => !v);
+                    setError(null);
+                  }}
+                >
+                  {useRecovery ? 'Use the code from my authenticator app' : 'Use a recovery code instead'}
+                </Button>
+              </div>
             )}
             {error && <Body1 className={ls.danger}>{error}</Body1>}
             <Button appearance="primary" type="submit" disabled={busy}>

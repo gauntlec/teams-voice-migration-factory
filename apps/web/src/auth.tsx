@@ -9,9 +9,16 @@ import {
 } from 'react';
 import type { Me, Permission, PlatformFeature } from '@tvmf/shared';
 import { can, featureOn, permissionBlocked } from '@tvmf/shared';
+import type { PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser';
 import { api, auth as apiAuth, tryRefresh } from './api';
 
 type Status = 'loading' | 'anonymous' | 'pwreset' | 'enrol' | 'authenticated';
+
+/** What POST /auth/login (and the security key sign-in) answers when it succeeds. */
+type SignInAnswer =
+  | { passwordResetRequired: true; accessToken: string }
+  | { enrolRequired: true; accessToken: string }
+  | { accessToken: string; expiresIn: number };
 
 interface AuthContextValue {
   status: Status;
@@ -22,7 +29,13 @@ interface AuthContextValue {
     email: string,
     password: string,
     totp?: string,
+    recoveryCode?: string,
   ) => Promise<'ok' | 'enrol' | 'mfa' | 'pwreset'>;
+  /**
+   * Sign in with a security key instead of the authenticator code: the same email and password, then the browser's key prompt.
+   * Throws the browser's error when the prompt is closed or times out (see lib/securityKeys keyPromptProblem), or an ApiError.
+   */
+  loginWithKey: (email: string, password: string) => Promise<'ok' | 'enrol' | 'pwreset'>;
   /** Set a new password on the forced first-sign-in reset, then move to enrol. */
   changePassword: (newPassword: string) => Promise<void>;
   /** Verify the first TOTP code, adopt the returned session, and finish sign-in. */
@@ -77,13 +90,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const login = useCallback<AuthContextValue['login']>(
-    async (email, password, totp) => {
-      const res = await api<
-        | { passwordResetRequired: true; accessToken: string }
-        | { enrolRequired: true; accessToken: string }
-        | { accessToken: string; expiresIn: number }
-      >('/auth/login', { method: 'POST', body: JSON.stringify({ email, password, totp }) });
+  /** Takes on what a sign-in answered: a full session, or a limited one for a new password or first MFA set-up. */
+  const adopt = useCallback(
+    async (res: SignInAnswer): Promise<'ok' | 'enrol' | 'pwreset'> => {
       apiAuth.setToken(res.accessToken);
       if ('passwordResetRequired' in res) {
         setStatus('pwreset');
@@ -97,6 +106,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return 'ok';
     },
     [loadMe],
+  );
+
+  const login = useCallback<AuthContextValue['login']>(
+    async (email, password, totp, recoveryCode) => {
+      const res = await api<SignInAnswer>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password, totp, recoveryCode }) });
+      return adopt(res);
+    },
+    [adopt],
+  );
+
+  const loginWithKey = useCallback<AuthContextValue['loginWithKey']>(
+    async (email, password) => {
+      const started = await api<SignInAnswer | { pendingId: string; options: PublicKeyCredentialRequestOptionsJSON }>('/auth/login/key/start', {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+      });
+      if (!('pendingId' in started)) return adopt(started);
+      // Loaded only when someone uses a key, so the sign-in page stays small.
+      const { startAuthentication } = await import('@simplewebauthn/browser');
+      const response = await startAuthentication({ optionsJSON: started.options });
+      const res = await api<SignInAnswer>('/auth/login/key/finish', { method: 'POST', body: JSON.stringify({ pendingId: started.pendingId, response }) });
+      return adopt(res);
+    },
+    [adopt],
   );
 
   const changePassword = useCallback(
@@ -147,6 +180,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       activeTenantId,
       setActiveTenant,
       login,
+      loginWithKey,
       changePassword,
       confirmEnrol,
       logout,
@@ -155,7 +189,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       featureOn: (f) => featureOn(me?.disabledFeatures, f),
       refreshMe: loadMe,
     }),
-    [status, me, activeTenantId, setActiveTenant, login, changePassword, confirmEnrol, logout, loadMe],
+    [status, me, activeTenantId, setActiveTenant, login, loginWithKey, changePassword, confirmEnrol, logout, loadMe],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

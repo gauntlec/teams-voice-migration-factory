@@ -39,7 +39,9 @@
   marker `!federated`, which is not a valid hash, so no password can ever match it (and local sign-in refuses it before
   trying one).
 - MFA: TOTP mandatory for local sign-ins. A user with `totp_enrolled = false` can only call the
-  enrol/verify endpoints; every other endpoint returns 403 until enrolled. A session that came through a single
+  enrol/verify endpoints; every other endpoint returns 403 until enrolled. Once enrolled, a person can also add
+  security keys (passkeys) and make recovery codes, either of which can stand in for the code at the second step:
+  see "Security keys and recovery codes" below. A session that came through a single
   sign-on provider (see "Single sign-on" below) is not asked for a local authenticator: the provider does that step,
   and the `amr` claim in its ID token proves it when the provider is set to require it. Only an access token this
   installation signed itself, carrying the provider's id, skips the local enrolment check; a password sign-in never
@@ -73,14 +75,17 @@
   failures spread over days still lock the account, and after the 15 minutes
   are up the very next failure locks it again for another 15. Password
   and TOTP failures share one counter - a bad TOTP counts the same as a bad
-  password, so a stolen/reused password alone cannot be used to grind MFA
+  password, so a stolen/reused password alone cannot be used to grind MFA. A security key that is not accepted,
+  a wrong recovery code, and a wrong password or code given to add or remove a key or make recovery codes count
+  on the same counter
   (`AuthService.login`/`confirmTotpEnrol`, `apps/api/src/auth/auth.service.ts`).
   This counter lives in `platform.users` (Postgres), so it's already correct
   across any number of API replicas - never in-memory.
   A limited "enrol" token (issued on first login before TOTP is set up, 10 min
   TTL) cannot re-arm an already-confirmed account even if it leaks -
   `AuthController.totpStart` refuses it once `totp_enrolled` is true.
-- Rate limiting: `POST /auth/login` is also throttled per source IP (20
+- Rate limiting: `POST /auth/login` (which also takes recovery codes) and the two security key sign-in routes
+  (`POST /auth/login/key/start`, `/auth/login/key/finish`, sharing the same counter) are also throttled per source IP (20
   requests/min, Redis-backed via `rate-limiter-flexible`,
   `apps/api/src/auth/login-rate-limit.guard.ts` - reuses the ioredis
   connection BullMQ already holds open) on top of the per-account lockout
@@ -89,6 +94,93 @@
   one IP before any single account's counter would fire. Already correct
   for multi-instance since the counter lives in Redis, not per-process
   memory.
+
+## Security keys and recovery codes
+
+Added 21 December 2026 (feature request "passkeys and recovery codes"). Code: `apps/api/src/auth/security-keys.service.ts`,
+`key-address.ts`, `recovery-codes.ts`, `account-security.controller.ts`; page `apps/web/src/pages/Account.tsx` (avatar menu >
+**Account and security**); tables in platform migration `0047_security_keys_recovery_codes.sql`. Tests:
+`tests/db/src/auth/security-keys.db.test.ts` (with a software key, `soft-key.ts`), `apps/api/src/auth/key-address.test.ts`.
+
+**What a person can do.** On Account and security, someone signed in with a password and authenticator code can:
+
+- **Add a security key** (a hardware key such as a YubiKey, or a passkey on their computer or phone): give it a name, enter their
+  password or a current code, then touch the key. They can add up to 10. The list shows each key's name, when it was added and last
+  used, and the address it works at. **Remove** asks for the password or a code again.
+- **Make recovery codes**: ten single-use codes, shown once (with Download and Copy), for when the phone or the key is lost. Making a
+  new set replaces the old one, used or not. The page says how many are left and warns at three or fewer.
+- At sign-in, after the password, the second step offers **Use a security key** (only when the account has one) and **Use a recovery
+  code instead**, next to the code box. If the key prompt is closed, times out, or the key is refused, the page says so and the code box
+  is still there: nothing else changes.
+
+**How it is built.**
+
+- WebAuthn with `@simplewebauthn/server` (API) and `@simplewebauthn/browser` (page, loaded only when a key is used). Attestation
+  "none": any FIDO2 key or passkey is accepted; we do not check makes or models. User verification (a PIN or fingerprint on the key) is
+  preferred, not required: the key replaces the code, not the password.
+- A key is stored as its credential id, public key, signature counter, transports, name, the address it belongs to, and when it was
+  added and last used (`platform.security_keys`). No secret is stored: the private key never leaves the authenticator.
+- **The counter.** A key that counts must report a higher number each time. A number that did not go up (the sign of a copied key) is
+  refused and counts as a failed attempt; the new number is saved only if no other sign-in used the key meanwhile, so two answers with
+  the same number cannot both get in. Keys that always report 0 (most passkeys) are allowed, as the standard says.
+- **Challenges** (`platform.webauthn_challenges`): each is a database row, bound to one person and one purpose, single use (deleted the
+  moment it is answered, right or wrong), and short-lived (3 minutes to sign in, 5 to add a key; the browser prompt itself gives up
+  after 2). A sign-in challenge is only created after the password was right, so it is the pending sign-in: finishing needs its random
+  id and the key's signed answer, which also covers the challenge, the page's address and the key's id. Old rows are tidied as new ones
+  are made; an administrator's MFA reset deletes the person's.
+- **Recovery codes** (`platform.recovery_codes`): ten codes of 10 characters from 31 letters and digits that cannot be confused (no 0/O,
+  1/I/L), about 49 bits each, shown as `ABCDE-FGHJK`. Stored only as Argon2id hashes with the password settings. Spaces, dashes and
+  case are ignored when typed. Every unused hash is checked on each try; the matching one is marked used with a conditional update,
+  so one code cannot get two sign-ins in, even at the same moment.
+- **Proving it is you** before adding or removing a key or making codes (`AuthService.verifyStepUp`): the password or a current code.
+  A wrong one counts toward the lock-out and is answered with 403 (`code: step_up_incorrect`), not 401, so the page does not renew the
+  session and send it again.
+- **Who can use it.** Local sign-ins only. A session that came through single sign-on cannot add keys or make codes here (the page says
+  the provider asks for the second step); limited "enrol" and "new password" tokens cannot either.
+
+**Can someone have only a key, with no authenticator app?** No, by choice. The authenticator app stays the one second factor every
+local account starts with: first sign-in still asks for it, keys can only be added by someone fully signed in, and an administrator's
+reset removes keys and recovery codes together with it. Once added, a key is enough on its own at sign-in (with the password): the person
+does not also need the code. Reasons: the code works at every address and in every browser, including where keys cannot (the hub relay,
+plain http, an IP address, a borrowed computer), so nobody can be stranded by an address change; and it needed no second enrolment path
+at first sign-in, which is the riskiest moment (a limited token, before any factor is proven).
+
+**Which address a key belongs to (the relying-party id).** WebAuthn ties every key to a host name, and the *browser* will only use a key on
+a page at that name (or a name under it). So this has to be chosen when a key is added, and it cannot be changed afterwards
+(`apps/api/src/auth/key-address.ts`):
+
+- A key can be added only at the installation's **web address** (Administration > Platform settings; `WEB_ORIGIN` until one is saved,
+  see [BASE-URL.md](BASE-URL.md)). Its id is that address's host name, for example `www.voxshift.io`.
+- The id and the exact address are **stored with the key** and do not move when the web address setting changes. A key keeps working at
+  the address it was added at, for as long as the installation still answers there, and also at the current web address when that is
+  the same host name or one under the key's id. Elsewhere the sign-in page says where the keys work and the code or a recovery code is
+  used instead; the account page marks such keys "Not at this address".
+- **Moving to a new name**: keys added at the old name stop working once people use the new one (a browser rule, not ours). Each person
+  signs in with their code and adds their key again. If an installation expects to move between names under one parent (for example
+  `voice.contoso.com` to `teams.contoso.com`), set `WEBAUTHN_RP_ID` to the parent (`contoso.com`) in the environment **before** anyone
+  adds a key: keys added after that work at the web address under that parent wherever it moves. It is ignored if the web address is not
+  under it. Most installations leave it empty.
+- **Only listed addresses are accepted**, never a name match alone: a key may be used from the exact address it was added at, or from
+  the current web address. So another site under the same parent name cannot ask for this installation's keys.
+- **Through the Voxshift Hub** (`https://<name>.hub.voxshift.io`): a different site as far as the browser is concerned, so keys cannot
+  be added or used there. People use their code or a recovery code there. The hub's own sign-in is separate (the hub repository needs
+  the same feature later).
+- **Not usable** where browsers do not allow keys: plain `http://` (except `localhost`) and an IP address. Account and security says so
+  and Add is switched off; the code still works.
+
+**Audit** (`platform_audit_log`): `auth.security_key.registered` (name, address), `auth.security_key.register_failed`,
+`auth.security_key.removed`, `auth.security_key.used` (a sign-in by key), `auth.recovery_codes.generated` (count, how many it replaced),
+`auth.recovery_code.used` (how many are left), `auth.step_up.failed`, and `auth.login.ok` now says how the second step was done
+(`detail.method`: `totp`, `security_key` or `recovery_code`). Refusals are `auth.login.failed` with a reason: `bad-key`, `unknown-key`,
+`key-counter-went-back`, `key-wrong-address`, `bad-recovery-code`.
+
+**An administrator's "Reset two-factor"** (Administration > Users; `user:mfa:reset`) removes the authenticator, every security key, every
+recovery code and any key sign-in in progress, and signs the person out everywhere. The dialog says so. `user.mfa_reset` records how
+many keys and codes were removed. There is no self-service reset by email.
+
+**Not done (out of scope):** signing in with a key and no password (passwordless), requiring keys for everyone, SMS, keys for single
+sign-on users (their provider's second factor applies), the "recent MFA" check before deleting a customer (still the authenticator code
+only), and the Voxshift Hub (a separate repository; it needs the same later).
 
 ## Single sign-on (OpenID Connect)
 
@@ -215,7 +307,7 @@ with the hub are in [SSO.md](SSO.md); this is what protects it. Code: `apps/api/
 
 ## Audit
 
-- `platform_audit_log`: auth events, user/tenant admin actions (including deleting a
+- `platform_audit_log`: auth events (including security keys and recovery codes: see "Security keys and recovery codes"), user/tenant admin actions (including deleting a
   customer: `tenant.delete_started`, `tenant.deleted`, `tenant.delete_refused`), membership
   changes, connection start/stop. (This table, the tenant `audit_log` and
   `deployment_changes` are append-only at the database: see "Database access".)

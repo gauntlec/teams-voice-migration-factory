@@ -14,6 +14,7 @@
     "@fluentui/react-charts": "9.3.29",
     "@fluentui/react-components": "9.68.1",
     "@fluentui/react-icons": "2.0.339",
+    "@simplewebauthn/browser": "14.2.0",
     "@tanstack/react-query": "5.51.23",
     "@tvmf/shared": "0.1.0",
     "@xyflow/react": "^12.11.6",

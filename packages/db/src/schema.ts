@@ -309,6 +309,47 @@ export interface TotpSecretsTable {
   created_at: Ts;
 }
 
+/** A registered security key or passkey (platform 0047). docs/SECURITY.md "Security keys and recovery codes". */
+export interface SecurityKeysTable {
+  id: Generated<string>;
+  user_id: string;
+  /** base64url, as the authenticator gave it */
+  credential_id: string;
+  /** COSE public key */
+  public_key: Buffer;
+  /** int8: pg returns it as a string */
+  sign_count: ColumnType<string, number | undefined, number>;
+  transports: ColumnType<string[], string[] | undefined, string[]>;
+  name: string;
+  /** the WebAuthn relying-party id (a host name) and the address the key was registered at */
+  rp_id: string;
+  origin: string;
+  backed_up: ColumnType<boolean, boolean | undefined, boolean>;
+  created_at: Ts;
+  last_used_at: string | null;
+}
+
+/** A WebAuthn challenge waiting for the browser's answer: single use, short-lived (platform 0047). */
+export interface WebauthnChallengesTable {
+  id: Generated<string>;
+  user_id: string;
+  purpose: 'register' | 'sign_in';
+  challenge: string;
+  rp_id: string;
+  origin: string;
+  expires_at: string;
+  created_at: Ts;
+}
+
+/** A single-use recovery code, Argon2id-hashed (platform 0047). */
+export interface RecoveryCodesTable {
+  id: Generated<string>;
+  user_id: string;
+  code_hash: string;
+  used_at: string | null;
+  created_at: Ts;
+}
+
 export interface AuthSessionsTable {
   id: Generated<string>;
   user_id: string;
@@ -2110,6 +2151,9 @@ export interface DB {
   tenant_memberships: TenantMembershipsTable;
   totp_secrets: TotpSecretsTable;
   auth_sessions: AuthSessionsTable;
+  security_keys: SecurityKeysTable;
+  webauthn_challenges: WebauthnChallengesTable;
+  recovery_codes: RecoveryCodesTable;
   sso_providers: SsoProvidersTable;
   external_identities: ExternalIdentitiesTable;
   sso_link_requests: SsoLinkRequestsTable;

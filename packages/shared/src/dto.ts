@@ -87,8 +87,51 @@ export const loginSchema = z.object({
   email: emailSchema,
   password: z.string().min(1).max(200),
   totp: z.string().regex(/^\d{6}$/).optional(),
+  /** One of the person's single-use recovery codes, instead of the authenticator code (docs/SECURITY.md). Spaces and dashes are ignored. */
+  recoveryCode: z.string().trim().min(8).max(40).optional(),
 });
 export type LoginInput = z.infer<typeof loginSchema>;
+
+/**
+ * What the browser sends back from a security key (WebAuthn, `navigator.credentials.create/get` as JSON). Checked properly by the
+ * server's WebAuthn library; this only keeps the shape and size sane.
+ */
+export const webauthnResponseSchema = z.object({
+  id: z.string().min(1).max(1024),
+  rawId: z.string().min(1).max(1024),
+  type: z.literal('public-key'),
+  response: z.record(z.string(), z.unknown()),
+  clientExtensionResults: z.record(z.string(), z.unknown()).optional().default({}),
+  authenticatorAttachment: z.string().max(40).optional(),
+});
+
+/** Sign in with a security key, step 1: the email and password again (the key replaces only the authenticator code). */
+export const keySignInStartSchema = z.object({
+  email: emailSchema,
+  password: z.string().min(1).max(200),
+});
+
+/** Sign in with a security key, step 2: the pending sign-in from step 1 and the key's answer. */
+export const keySignInFinishSchema = z.object({
+  pendingId: z.guid(),
+  response: webauthnResponseSchema,
+});
+
+/** Proof that it is really the signed-in person, before adding or removing a key or making new recovery codes: the password or a current authenticator code. */
+export const stepUpSchema = z
+  .object({
+    password: z.string().min(1).max(200).optional(),
+    totp: z.string().regex(/^\d{6}$/).optional(),
+  })
+  .refine((v) => !!v.password || !!v.totp, { message: 'Enter your password or a code from your authenticator app' });
+export type StepUpInput = z.infer<typeof stepUpSchema>;
+
+/** Add a security key, step 2: the pending registration, the name the person chose, and the key's answer. */
+export const securityKeyRegisterFinishSchema = z.object({
+  pendingId: z.guid(),
+  name: z.string().trim().min(1, 'Give the key a name').max(60),
+  response: webauthnResponseSchema,
+});
 
 export const totpEnrolConfirmSchema = z.object({
   totp: z.string().regex(/^\d{6}$/),
