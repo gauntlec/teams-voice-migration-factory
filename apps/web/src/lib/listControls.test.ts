@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { LIST_FILTER_BLANK, LIST_FILTER_NOT_BLANK } from '@tvmf/shared';
-import { clientListRows, filterChipText, matchesFilter, setFilterValues } from './listControls';
+import { clientListRows, columnValuesQuery, filterChipText, matchesFilter, serverListQuery, setFilterValues } from './listControls';
 import { columnValuesEndpoint } from '../components/records';
 
 describe('filter chips', () => {
@@ -55,5 +55,18 @@ describe('column values', () => {
   it('come from the list endpoint’s neighbour', () => {
     expect(columnValuesEndpoint('/t/abc/build/users')).toBe('/t/abc/build/column-values/users');
     expect(columnValuesEndpoint('/t/abc/discovery/number-ranges')).toBe('/t/abc/discovery/column-values/number-ranges');
+  });
+});
+
+describe('lists the server sorts and filters (Discovery)', () => {
+  it('builds one page’s query: the list’s own params, the sort, the filters, then the page', () => {
+    const qs = serverListQuery({ includeDisabled: 'true', q: 'smith', type: undefined }, { key: 'display_name', dir: 'desc' }, { account_type: ['User', 'Guest'], upn: ['@contoso'] }, 3, 50);
+    expect(qs).toBe('includeDisabled=true&q=smith&sort=display_name&dir=desc&f.account_type=User&f.account_type=Guest&f.upn=%40contoso&page=3&limit=50');
+    expect(serverListQuery({ q: '' }, null, {})).toBe('');
+  });
+
+  it('asks for a column’s values with every other filter, but not its own', () => {
+    const qs = columnValuesQuery({ type: 'phone_number' }, { 'data.number_type': ['CallingPlan'], object_key: ['+4420'] }, 'data.number_type');
+    expect(qs).toBe('type=phone_number&column=data.number_type&f.object_key=%2B4420');
   });
 });

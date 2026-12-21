@@ -98,8 +98,8 @@ changed (vs `discovered_at` = last seen). The run's `progress.changed` /
 `summary.changed` tally the four kinds.
 
 Seen in the UI three ways: **counts on the Latest run card** (`+N added · N
-changed · N removed`), a **Changes tab** (pick any past run, filter by type, see
-before/after per item), and a **History** button on every item (users, policies,
+changed · N removed`), a **Changes tab** (pick any past run, sort and filter by type, name, change or the
+fields that changed, see before/after per item), and a **History** button on every item (users, policies,
 numbers, …) showing that item's timeline.
 
 | Step | Cmdlets | Stored as (`object_type`) |
@@ -116,6 +116,20 @@ numbers, …) showing that item's timeline.
 The step → cmdlet → key/name mapping is data in
 `apps/worker/src/discovery/cmdlets.ts`; adding an object type is one entry there plus
 a label in `packages/shared/src/domain.ts`.
+
+## Sorting and filtering the lists
+
+Every Discovery list a person pages through (Users, Resource accounts, Phone numbers, Policies, Voice routing, Emergency,
+Voice apps, M365 groups, Changes) sorts and filters on the server, across every page, through the same helper as Site
+Data and Design & Build (`apps/api/src/common/list-query.ts`, columns in `discovery-lists.ts` next to the service). How
+the headings, filters and chips behave, and which columns each list offers, is in
+[DESIGN-AND-BUILD.md](DESIGN-AND-BUILD.md#sorting-and-filtering-lists). The Devices tab and the Licences & costs lists hold
+every row and sort and filter in the browser with the same headings. The column headings stay on screen while the rows
+scroll.
+
+The call flow dialog (Voice apps > Call flow) still reads every page of users, auto attendants, call queues, schedules
+and resource accounts to put names on call targets. That is a lookup, not a list a person pages through, so it was left
+as it is; on a very big tenant it is the slow part of opening a call flow.
 
 ## Microsoft 365 groups
 
@@ -203,7 +217,10 @@ without a second datastore to run, sync and back up.
 `GET summary`, `GET objects?type=&q=&page=&limit=`, `GET objects/:id`,
 `GET objects/:id/versions` (an object's change timeline),
 `GET users?q=` (leaves disabled accounts out unless `includeDisabled=true`: every picker uses the default, Discovery's own Users
-tab asks for them), `GET users/lookup?upn=`, `GET policies?policyType=&q=`,
+tab asks for them), `GET users/lookup?upn=`, `GET policies?policyType=&q=`, `GET groups?q=`.
+The lists (users, objects, policies, a run's changes, groups) also take `sort=&dir=` and `f.<column>=` column filters, and
+`GET column-values/<list>?column=` lists a choice filter's values (see "Sorting and filtering the lists" below).
+Also:
 `GET import-users/preview`, `POST import-users`,
 `DELETE /t/:tenantId/tenant-discovery` (purge — see below).
 Other modules should read `GET policies` (e.g. Design & Build policy pickers) and

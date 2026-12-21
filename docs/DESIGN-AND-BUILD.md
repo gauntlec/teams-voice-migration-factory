@@ -1,6 +1,6 @@
 # Design & Build
 
-Version 1.1, 21 December 2026.
+Version 1.2, 21 December 2026.
 
 Design & Build holds the target design for each site: the users, common area phones, resource accounts, shared calling,
 call queues and auto attendants a deployment will set up in Teams. How a design is deployed is in
@@ -9,9 +9,9 @@ Design & Build tabs do that those two do not.
 
 ## Sorting and filtering lists
 
-The paged lists on Design & Build and Site Data are sorted and filtered on the server, so both work on the whole list,
-not only on the page on screen. The same headings are used on the Deployment page, whose lists hold every row already
-and so sort and filter in the browser.
+The paged lists on Design & Build, Site Data and Discovery are sorted and filtered on the server, so both work on the
+whole list, not only on the page on screen. The same headings are used on the Deployment page and on Discovery's
+Devices tab and Licences & costs lists, which hold every row already and so sort and filter in the browser.
 
 - **Sort**: click a column heading. The first click sorts A to Z (or smallest first), the second Z to A, the third goes
   back to the list's own order. Text sorts ignoring case and spaces at either end; empty cells always come last. Rows
@@ -34,12 +34,42 @@ same work the Validation issues tab already does for a whole site, so it stays q
 
 **Emergency location** filters by place but does not sort (it is stored as a place id, not a name).
 
+**Discovery.** A customer can have 50,000 users, so every Discovery list a person pages through sorts and filters on the
+server: Users, Resource accounts, Phone numbers, Policies, Voice routing, Emergency, Voice apps, M365 groups and Changes.
+
+- **Users**: UPN, name, type, account (enabled or disabled), Enterprise Voice, number, number type (from the numbers
+  Teams has), features (tick one or more; an account with any of them is kept), calling policy, voice routing policy,
+  dial plan, department, usage location, Site Data (linked or not) and site (from number). The list's own order is
+  unchanged when nothing is chosen. The Type and Voice filters replace the old account type drop-down and "Voice-enabled
+  only" tick box; disabled accounts are still listed (the Account filter narrows to either), and the search box works
+  with every filter. **Features** can be filtered but not sorted (an account has several). **Site (from number)** is
+  worked out from the number ranges each time, as the column shows it, so it filters but does not sort: the server works
+  out which accounts' numbers point at the ticked sites (only accounts with a number, a short list however big the
+  tenant) and keeps those.
+- **Object lists** (numbers, resource accounts, voice apps, voice routing, emergency): every column shown, the Site Data
+  site a voice app or resource account is on (**Site**: the site it is on, not the suggestion), and **Last seen**.
+- **Policies**: type, name and scope (Global or per-user); the Type filter replaces the policy type drop-down.
+- **Changes**: type, name, change and the fields that changed (tick a field to see what changed it); the Type filter
+  replaces the type drop-down, the run picker stays.
+- **M365 groups**: name, mail, object ID and when it was last synced.
+
+The Licences & costs download follows an open list's sort and filters (that finding's sheet has the rows the list
+shows); a closed list's sheet has all of them. The Discovery columns are in
+`apps/api/src/modules/tenant-discovery/discovery-lists.ts`; the values to tick come from
+`GET /t/:tenantId/tenant-discovery/column-values/<list>?column=` (`users`, `objects` with `type`, `policies`, `changes`
+with `runId`, `groups`), with the same read permission as the lists. The web side is `useServerList` in
+`components/listControls.tsx`. Measured at 50,000 users (embedded Postgres 16 on a laptop): any sort or filter on the
+Users list takes 10 to 70 ms a page, so no new index was needed (`tests/db/src/lists/discovery-list-speed.db.test.ts`
+with `LIST_SPEED=1` repeats it).
+
 Which columns sort and filter is decided on the server for each list, by a list of allowed columns
 (`apps/api/src/common/list-query.ts`, with the columns in `build.service.ts`, `data-collection.telephony.service.ts` and
 `data-collection.service.ts`). A sort or filter on any other column is refused (400). The request is the list's usual
 query plus `sort=<column>&dir=asc|desc` and one `f.<column>=<value>` for each value (`__blank` and `__notblank` for
 empty and not empty); the values to tick come from `GET .../column-values/<list>?column=<column>` with the same
 filters. The web side is `components/listControls.tsx`; a column joins in by giving its `ColumnDef` a `list` entry.
+Besides text, a column can sort as a number, a yes/no or a date, and a column holding several values (a user's
+features, the fields a change touched) filters by any of the ticked ones and is never sorted.
 
 ## Export to Excel (Users and Common area phones)
 

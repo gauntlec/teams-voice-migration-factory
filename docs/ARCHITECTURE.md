@@ -133,7 +133,8 @@ model in place, to be filled in next.
   page would have two scroll bars inside each other.
 - **Sorting and filtering a list** — a paged list (`PagedSection`) sorts and filters on the server: give a column's
   `ColumnDef` a `list` entry and add the same key to the endpoint's allowed columns (`apps/api/src/common/list-query.ts`).
-  A table that holds every row uses `useClientList` from `components/listControls.tsx` for the same headings and chips.
+  A table that holds every row uses `useClientList` from `components/listControls.tsx` for the same headings and chips;
+  a page that draws its own paged tables (Discovery) uses `useServerList` from the same file.
   Never sort only the page on screen. See [DESIGN-AND-BUILD.md](DESIGN-AND-BUILD.md#sorting-and-filtering-lists).
 - Griffel `makeStyles` + `className` for styling — inline `style` on Fluent
   slot components (`Table`, `TableCell`, …) is dropped and won't apply.

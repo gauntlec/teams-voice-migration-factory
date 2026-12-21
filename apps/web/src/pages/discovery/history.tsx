@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Button, Card, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Dropdown, Option, SearchBox, Spinner, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, makeStyles, shorthands, mergeClasses } from '@fluentui/react-components';
 import { Dialog } from '../../components/AppDialog';
 import { EyeRegular, HistoryRegular } from '@fluentui/react-icons';
-import { TENANT_OBJECT_TYPES, TENANT_OBJECT_TYPE_LABELS, type Paginated, type TenantDiscoveryRun, type TenantObjectType, type TenantObjectVersion } from '@tvmf/shared';
+import { TENANT_OBJECT_CHANGE_KIND_LABELS, TENANT_OBJECT_TYPE_LABELS, type Paginated, type TenantDiscoveryRun, type TenantObjectVersion } from '@tvmf/shared';
 import { api } from '../../api';
 import { DataTable } from '../../components/DataTable';
-import { LoadError } from '../../components/records';
+import { ListHeaderCell, useServerList } from '../../components/listControls';
+import { filterChoices, LoadError } from '../../components/records';
 import { useDebounced } from '../../hooks/useDebounced';
 import { useStyles, fmt, ChangeBadge, Pager } from './discoveryShared';
 
@@ -17,7 +18,6 @@ const useLocalStyles = makeStyles({
   gridGap6: { display: "grid", ...shorthands.gap('6px') },
   justifySpacebetween: { justifyContent: "space-between" },
   minW240: { minWidth: '240px' },
-  minW150: { minWidth: '150px' },
   minW200: { minWidth: '200px' },
 });
 
@@ -228,15 +228,13 @@ export function HistoryButton({ base, objectId, title }: { base: string; objectI
   );
 }
 
-/** The "what changed in this sync" log, with a run picker and type filter. */
+/** The "what changed in this sync" log, with a run picker; sorted and filtered on the server, across every page. */
 export function ChangesTab({ base }: { base: string }) {
   const ls = useLocalStyles();
   const s = useStyles();
   const [runId, setRunId] = useState<string>('');
-  const [type, setType] = useState<TenantObjectType | ''>('');
   const [qInput, setQInput] = useState('');
   const q = useDebounced(qInput);
-  const [page, setPage] = useState(1);
   const [diff, setDiff] = useState<TenantObjectVersion | null>(null);
   const limit = 50;
 
@@ -247,16 +245,23 @@ export function ChangesTab({ base }: { base: string }) {
   const runList = runs.data ?? [];
   // Default to the newest real sync, not a Design & Build validate check.
   const activeRun = runId || (runList.find((r) => r.kind !== 'targeted') ?? runList[0])?.id || '';
-  useEffect(() => setPage(1), [activeRun, type, q]);
+  // The Type filter replaces the old type drop-down.
+  const sl = useServerList({
+    columns: {
+      object_type: { label: 'Type', filter: 'choice', options: filterChoices(TENANT_OBJECT_TYPE_LABELS) },
+      display_name: { label: 'Name', filter: 'text' },
+      change_kind: { label: 'Change', filter: 'choice', options: filterChoices(TENANT_OBJECT_CHANGE_KIND_LABELS) },
+      changed_fields: { label: 'Fields', filter: 'choice', sortable: false, sortHint: 'A change can touch several fields, so this list is filtered by them, not sorted' },
+    },
+    params: { runId: activeRun, q },
+    valuesUrl: `${base}/column-values/changes`,
+  });
+  const { page, setPage } = sl;
 
   const list = useQuery({
-    queryKey: ['tdisc', 'changes', base, activeRun, type, q, page],
+    queryKey: ['tdisc', 'changes', base, ...sl.key],
     enabled: !!activeRun,
-    queryFn: () =>
-      api<Paginated<TenantObjectVersion>>(
-        `${base}/runs/${activeRun}/changes?page=${page}&limit=${limit}` +
-          `${type ? `&type=${type}` : ''}${q ? `&q=${encodeURIComponent(q)}` : ''}`,
-      ),
+    queryFn: () => api<Paginated<TenantObjectVersion>>(`${base}/runs/${activeRun}/changes?${sl.query(limit)}`),
     placeholderData: keepPreviousData,
   });
   const items = list.data?.items ?? [];
@@ -288,23 +293,6 @@ export function ChangesTab({ base }: { base: string }) {
               </Option>
             ))}
           </Dropdown>
-          <Dropdown
-            size="small"
-            className={ls.minW150}
-            placeholder="All types"
-            selectedOptions={type ? [type] : []}
-            value={type ? TENANT_OBJECT_TYPE_LABELS[type] : ''}
-            onOptionSelect={(_, d) => setType((d.optionValue as TenantObjectType) ?? '')}
-          >
-            <Option value="" text="All types">
-              All types
-            </Option>
-            {TENANT_OBJECT_TYPES.map((t) => (
-              <Option key={t} value={t} text={TENANT_OBJECT_TYPE_LABELS[t]}>
-                {TENANT_OBJECT_TYPE_LABELS[t]}
-              </Option>
-            ))}
-          </Dropdown>
           <SearchBox
             size="small"
             placeholder="Search name or key…"
@@ -315,6 +303,7 @@ export function ChangesTab({ base }: { base: string }) {
         </div>
       </div>
 
+      {sl.chips}
       {runList.length === 0 ? (
         <Text size={200} className={s.muted}>
           No discovery has been run yet.
@@ -325,19 +314,19 @@ export function ChangesTab({ base }: { base: string }) {
         <LoadError message={(list.error as Error).message} />
       ) : items.length === 0 ? (
         <Text size={200} className={s.muted}>
-          {q || type
+          {q || sl.filtering
             ? 'No matching changes in this run.'
             : 'Nothing changed in this run — every item matched the previous sync.'}
         </Text>
       ) : (
         <>
-          <DataTable size="small" minWidth={760}>
+          <DataTable size="small" minWidth={760} stickyHeader>
             <TableHeader>
               <TableRow>
-                <TableHeaderCell>Type</TableHeaderCell>
-                <TableHeaderCell>Name</TableHeaderCell>
-                <TableHeaderCell>Change</TableHeaderCell>
-                <TableHeaderCell>Fields</TableHeaderCell>
+                <ListHeaderCell {...sl.header('object_type')}>Type</ListHeaderCell>
+                <ListHeaderCell {...sl.header('display_name')}>Name</ListHeaderCell>
+                <ListHeaderCell {...sl.header('change_kind')}>Change</ListHeaderCell>
+                <ListHeaderCell {...sl.header('changed_fields')}>Fields</ListHeaderCell>
                 <TableHeaderCell />
               </TableRow>
             </TableHeader>

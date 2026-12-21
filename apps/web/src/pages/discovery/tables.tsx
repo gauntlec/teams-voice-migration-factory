@@ -1,14 +1,15 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Badge, Button, Card, Checkbox, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Dropdown, Field, MessageBar, MessageBarBody, Option, SearchBox, Spinner, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, makeStyles, shorthands, mergeClasses } from '@fluentui/react-components';
 import { Dialog } from '../../components/AppDialog';
 import { EyeRegular } from '@fluentui/react-icons';
 import { Link as RouterLink } from 'react-router';
-import { buildAutoAttendantFlowGraphFromLive, buildCallQueueFlowGraphFromLive, isCommonAreaPhone, liveCallQueueGroupIds, TENANT_OBJECT_TYPE_LABELS, TENANT_POLICY_TYPE_LABELS, TENANT_POLICY_TYPES, type Paginated, type TenantEndpoint, type TenantObject, type TenantObjectType, type TenantPolicySummary, type TenantPolicyType, type TenantUserSummary, type TenantGroupSummary } from '@tvmf/shared';
+import { buildAutoAttendantFlowGraphFromLive, buildCallQueueFlowGraphFromLive, isCommonAreaPhone, liveCallQueueGroupIds, TENANT_OBJECT_TYPE_LABELS, TENANT_POLICY_TYPE_LABELS, TENANT_POLICY_TYPES, tenantPolicyColumnKey, type ListFilterKind, type Paginated, type TenantEndpoint, type TenantObject, type TenantObjectType, type TenantPolicySummary, type TenantUserSummary, type TenantGroupSummary } from '@tvmf/shared';
 import { api, ApiError } from '../../api';
 import { useAuth } from '../../auth';
 import { CallFlowDiagram } from '../../components/CallFlowDiagram';
 import { DataTable } from '../../components/DataTable';
+import { ListHeaderCell, useClientList, useServerList, type FilterChoice, type ServerListColumn } from '../../components/listControls';
 import { LoadError } from '../../components/records';
 import { useDebounced } from '../../hooks/useDebounced';
 import { useGroupNames } from '../../hooks/useGroupNames';
@@ -24,7 +25,6 @@ const useLocalStyles = makeStyles({
   blockMb10: { display: "block", marginBottom: '10px' },
   minW220: { minWidth: '220px' },
   minW200: { minWidth: '200px' },
-  minW170: { minWidth: '170px' },
   minW260: { minWidth: '260px' },
   gridGap12: { display: "grid", ...shorthands.gap('12px') },
   flexGap8: { display: "flex", ...shorthands.gap('8px') },
@@ -159,6 +159,19 @@ function AssignedSiteCell({ o }: { o: TenantObject }) {
   );
 }
 
+/**
+ * One column of an object list: what it shows, and the list's column it sorts and filters by on the server, across every page
+ * (`key`: apps/api/src/modules/tenant-discovery/discovery-lists.ts). A column without a key can't be sorted or filtered.
+ */
+export interface ObjectColumn {
+  label: string;
+  render: (o: TenantObject) => ReactNode;
+  key?: string;
+  filter?: ListFilterKind;
+  /** false: filter only */
+  sortable?: boolean;
+}
+
 /** Generic snapshot list for one object type. */
 export function ObjectsTable({
   base,
@@ -174,7 +187,7 @@ export function ObjectsTable({
   addToSite?: { kind: 'resource_account' | 'call_queue' | 'auto_attendant'; onAdded: () => void };
   type: TenantObjectType;
   title?: string;
-  columns?: { label: string; render: (o: TenantObject) => ReactNode }[];
+  columns?: ObjectColumn[];
   /** When set, adds a "Call flow" button per row opening LiveCallFlowDialog scoped to that object. */
   flowType?: 'auto_attendant' | 'call_queue';
   /** Extra toolbar content (e.g. an Import button) rendered after the search box. */
@@ -184,7 +197,6 @@ export function ObjectsTable({
   const s = useStyles();
   const [qInput, setQInput] = useState('');
   const q = useDebounced(qInput);
-  const [page, setPage] = useState(1);
   const [view, setView] = useState<TenantObject | null>(null);
   const [flowFor, setFlowFor] = useState<TenantObject | null>(null);
   const sel = useRowSelection();
@@ -192,14 +204,22 @@ export function ObjectsTable({
   const [addItems, setAddItems] = useState<AddItem[] | null>(null);
   const toItem = (o: TenantObject): AddItem => ({ id: o.id, label: o.display_name ?? o.object_key, kind: addToSite!.kind, detail: o.object_key });
   const limit = 50;
-  useEffect(() => setPage(1), [q]);
+  const cols: ObjectColumn[] = columns ?? [
+    { label: 'Name', render: (o) => o.display_name ?? o.object_key, key: 'display_name', filter: 'text' },
+    { label: 'Identity', render: (o) => o.object_key, key: 'object_key', filter: 'text' },
+  ];
+  // Sorted and filtered on the server, across every page; the site is the Site Data site it is already on.
+  const listColumns: Record<string, ServerListColumn> = {
+    ...Object.fromEntries(cols.filter((c) => c.key).map((c) => [c.key!, { label: c.label, filter: c.filter, sortable: c.sortable }])),
+    site: { label: 'Site', filter: 'choice' },
+    last_seen: { label: 'Last seen' },
+  };
+  const sl = useServerList({ columns: listColumns, params: { type, q }, valuesUrl: `${base}/column-values/objects` });
+  const { page, setPage } = sl;
 
   const list = useQuery({
-    queryKey: ['tdisc', 'objects', base, type, q, page],
-    queryFn: () =>
-      api<Paginated<TenantObject>>(
-        `${base}/objects?type=${type}&page=${page}&limit=${limit}${q ? `&q=${encodeURIComponent(q)}` : ''}`,
-      ),
+    queryKey: ['tdisc', 'objects', base, ...sl.key],
+    queryFn: () => api<Paginated<TenantObject>>(`${base}/objects?${sl.query(limit)}`),
     placeholderData: keepPreviousData,
   });
   const items = list.data?.items ?? [];
@@ -207,10 +227,6 @@ export function ObjectsTable({
   const addable = items.filter((o) => !o.in_site_data);
   const total = list.data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / limit));
-  const cols = columns ?? [
-    { label: 'Name', render: (o: TenantObject) => o.display_name ?? o.object_key },
-    { label: 'Identity', render: (o: TenantObject) => o.object_key },
-  ];
 
   return (
     <Card className={s.card}>
@@ -228,17 +244,18 @@ export function ObjectsTable({
           )}
         </div>
       </div>
+      {sl.chips}
       {list.isLoading ? (
         <TableSkeleton rows={4} cols={5} />
       ) : list.isError ? (
         <LoadError message={(list.error as Error).message} />
       ) : items.length === 0 ? (
         <Text size={200} className={s.muted}>
-          {q ? 'No matches.' : 'Nothing discovered yet.'}
+          {q || sl.filtering ? 'No matches.' : 'Nothing discovered yet.'}
         </Text>
       ) : (
         <>
-          <DataTable size="small" minWidth={Math.max(560, (cols.length + 2) * 150)}>
+          <DataTable size="small" minWidth={Math.max(560, (cols.length + 2) * 150)} stickyHeader>
             <TableHeader>
               <TableRow>
                 {addToSite && (
@@ -251,11 +268,17 @@ export function ObjectsTable({
                     />
                   </TableHeaderCell>
                 )}
-                {cols.map((c) => (
-                  <TableHeaderCell key={c.label}>{c.label}</TableHeaderCell>
-                ))}
-                {addToSite && <TableHeaderCell>Site</TableHeaderCell>}
-                <TableHeaderCell>Last seen</TableHeaderCell>
+                {cols.map((c) =>
+                  c.key ? (
+                    <ListHeaderCell key={c.key} {...sl.header(c.key)}>
+                      {c.label}
+                    </ListHeaderCell>
+                  ) : (
+                    <TableHeaderCell key={c.label}>{c.label}</TableHeaderCell>
+                  ),
+                )}
+                {addToSite && <ListHeaderCell {...sl.header('site')}>Site</ListHeaderCell>}
+                <ListHeaderCell {...sl.header('last_seen')}>Last seen</ListHeaderCell>
                 <TableHeaderCell />
               </TableRow>
             </TableHeader>
@@ -270,7 +293,7 @@ export function ObjectsTable({
                     </TableCell>
                   )}
                   {cols.map((c) => (
-                    <TableCell key={c.label}>{c.render(o)}</TableCell>
+                    <TableCell key={c.key ?? c.label}>{c.render(o)}</TableCell>
                   ))}
                   {addToSite && (
                     <TableCell>
@@ -329,23 +352,35 @@ export function ObjectsTable({
   );
 }
 
+/** Policy types in the Type filter, as Teams names them, with the words the list shows. */
+const POLICY_TYPE_CHOICES: FilterChoice[] = TENANT_POLICY_TYPES.map((p) => ({ value: p, label: TENANT_POLICY_TYPE_LABELS[p] }));
+const YES_NO = (yes: string, no: string): FilterChoice[] => [
+  { value: 'true', label: yes },
+  { value: 'false', label: no },
+];
+
 export function PoliciesTable({ base }: { base: string }) {
   const ls = useLocalStyles();
   const s = useStyles();
-  const [type, setType] = useState<TenantPolicyType | ''>('');
   const [qInput, setQInput] = useState('');
   const q = useDebounced(qInput);
-  const [page, setPage] = useState(1);
   const [view, setView] = useState<TenantPolicySummary | null>(null);
   const limit = 50;
-  useEffect(() => setPage(1), [q, type]);
+  // Sorted and filtered on the server, across every page (the Type filter replaces the old policy type drop-down).
+  const sl = useServerList({
+    columns: {
+      policy_type: { label: 'Type', filter: 'choice', options: POLICY_TYPE_CHOICES },
+      name: { label: 'Name', filter: 'text' },
+      is_global: { label: 'Scope', filter: 'choice', options: YES_NO('Global', 'Per-user') },
+    },
+    params: { q },
+    valuesUrl: `${base}/column-values/policies`,
+  });
+  const { page, setPage } = sl;
 
   const list = useQuery({
-    queryKey: ['tdisc', 'policies', base, type, q, page],
-    queryFn: () =>
-      api<Paginated<TenantPolicySummary>>(
-        `${base}/policies?page=${page}&limit=${limit}${type ? `&policyType=${type}` : ''}${q ? `&q=${encodeURIComponent(q)}` : ''}`,
-      ),
+    queryKey: ['tdisc', 'policies', base, ...sl.key],
+    queryFn: () => api<Paginated<TenantPolicySummary>>(`${base}/policies?${sl.query(limit)}`),
     placeholderData: keepPreviousData,
   });
   const items = list.data?.items ?? [];
@@ -359,42 +394,26 @@ export function PoliciesTable({ base }: { base: string }) {
           Policies <span className={s.muted}>({total.toLocaleString()})</span>
         </Text>
         <div className={s.row}>
-          <Dropdown
-            size="small"
-            placeholder="All policy types"
-            selectedOptions={type ? [type] : []}
-            value={type ? TENANT_POLICY_TYPE_LABELS[type] : ''}
-            onOptionSelect={(_, d) => setType((d.optionValue ?? '') as TenantPolicyType | '')}
-            className={ls.minW220}
-          >
-            <Option value="" text="All policy types">
-              All policy types
-            </Option>
-            {TENANT_POLICY_TYPES.map((p) => (
-              <Option key={p} value={p} text={TENANT_POLICY_TYPE_LABELS[p]}>
-                {TENANT_POLICY_TYPE_LABELS[p]}
-              </Option>
-            ))}
-          </Dropdown>
           <SearchBox size="small" placeholder="Search…" value={qInput} onChange={(_, d) => setQInput(d.value)} className={ls.minW200} />
         </div>
       </div>
+      {sl.chips}
       {list.isLoading ? (
         <TableSkeleton rows={4} cols={5} />
       ) : list.isError ? (
         <LoadError message={(list.error as Error).message} />
       ) : items.length === 0 ? (
         <Text size={200} className={s.muted}>
-          {q || type ? 'No matches.' : 'Nothing discovered yet.'}
+          {q || sl.filtering ? 'No matches.' : 'Nothing discovered yet.'}
         </Text>
       ) : (
         <>
-          <DataTable size="small" minWidth={720}>
+          <DataTable size="small" minWidth={720} stickyHeader>
             <TableHeader>
               <TableRow>
-                <TableHeaderCell>Type</TableHeaderCell>
-                <TableHeaderCell>Name</TableHeaderCell>
-                <TableHeaderCell>Scope</TableHeaderCell>
+                <ListHeaderCell {...sl.header('policy_type')}>Type</ListHeaderCell>
+                <ListHeaderCell {...sl.header('name')}>Name</ListHeaderCell>
+                <ListHeaderCell {...sl.header('is_global')}>Scope</ListHeaderCell>
                 <TableHeaderCell />
               </TableRow>
             </TableHeader>
@@ -444,17 +463,43 @@ export function PoliciesTable({ base }: { base: string }) {
   );
 }
 
-/** Get-CsOnlineUser AccountType values, spelled exactly as Teams returns them (the filter is an exact match). */
-const ACCOUNT_TYPES = ['User', 'ResourceAccount', 'Guest', 'IneligibleUser', 'SfbOnPremUser', 'Unknown'] as const;
+/** The policy columns the Users list shows (every policy type can be filtered on the server; these three are on screen). */
+const USER_POLICY_COLUMNS = (['TeamsCallingPolicy', 'OnlineVoiceRoutingPolicy', 'TenantDialPlan'] as const).map((type) => ({
+  type,
+  key: tenantPolicyColumnKey(type),
+  label: TENANT_POLICY_TYPE_LABELS[type],
+}));
+
+/**
+ * What the Users list sorts and filters by, on the server across every page (discovery-lists.ts in the API). The Type and Voice filters
+ * replace the old account type drop-down and "Voice-enabled only" tick box.
+ */
+const USER_LIST_COLUMNS: Record<string, ServerListColumn> = {
+  upn: { label: 'UPN', filter: 'text' },
+  display_name: { label: 'Name', filter: 'text' },
+  account_type: { label: 'Type', filter: 'choice' },
+  account_enabled: { label: 'Account', filter: 'choice', options: YES_NO('Enabled', 'Disabled') },
+  enterprise_voice_enabled: { label: 'Voice', filter: 'choice', options: YES_NO('Enterprise Voice', 'Not voice-enabled') },
+  line_uri: { label: 'Number', filter: 'text' },
+  number_type: { label: 'Number type', filter: 'choice' },
+  feature_types: { label: 'Features', filter: 'choice', sortable: false, sortHint: 'An account can have several features, so this list is filtered by it, not sorted' },
+  ...Object.fromEntries(USER_POLICY_COLUMNS.map((p) => [p.key, { label: p.label, filter: 'choice' as const }])),
+  department: { label: 'Department', filter: 'text' },
+  usage_location: { label: 'Usage location', filter: 'choice' },
+  site_data: { label: 'Site Data', filter: 'choice', options: YES_NO('Linked', 'Not linked') },
+  site_from_number: {
+    label: 'Site (from number)',
+    filter: 'choice',
+    sortable: false,
+    sortHint: 'Worked out from the number ranges each time, so this list is filtered by it, not sorted',
+  },
+};
 
 export function UsersTable({ base, canImport, canAdd, onImported }: { base: string; canImport: boolean; canAdd: boolean; onImported: () => void }) {
   const ls = useLocalStyles();
   const s = useStyles();
   const [qInput, setQInput] = useState('');
   const q = useDebounced(qInput);
-  const [page, setPage] = useState(1);
-  const [evOnly, setEvOnly] = useState(false);
-  const [acctType, setAcctType] = useState('');
   const [view, setView] = useState<TenantUserSummary | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const sel = useRowSelection();
@@ -470,14 +515,13 @@ export function UsersTable({ base, canImport, canAdd, onImported }: { base: stri
     as: isCommonAreaPhone(u.assigned_plans) ? 'cap' : 'user',
   });
   const limit = 50;
-  useEffect(() => setPage(1), [q, evOnly, acctType]);
+  // Disabled accounts are listed here (pickers leave them out); the Account filter narrows to either.
+  const sl = useServerList({ columns: USER_LIST_COLUMNS, params: { includeDisabled: 'true', q }, valuesUrl: `${base}/column-values/users` });
+  const { page, setPage } = sl;
 
   const list = useQuery({
-    queryKey: ['tdisc', 'users', base, q, page, evOnly, acctType],
-    queryFn: () =>
-      api<Paginated<TenantUserSummary>>(
-        `${base}/users?includeDisabled=true&page=${page}&limit=${limit}${q ? `&q=${encodeURIComponent(q)}` : ''}${evOnly ? '&ev=true' : ''}${acctType ? `&accountType=${acctType}` : ''}`,
-      ),
+    queryKey: ['tdisc', 'users', base, ...sl.key],
+    queryFn: () => api<Paginated<TenantUserSummary>>(`${base}/users?${sl.query(limit)}`),
     placeholderData: keepPreviousData,
   });
   const items = list.data?.items ?? [];
@@ -491,24 +535,6 @@ export function UsersTable({ base, canImport, canAdd, onImported }: { base: stri
           Users <span className={s.muted}>({total.toLocaleString()})</span>
         </Text>
         <div className={s.row}>
-          <Dropdown
-            size="small"
-            placeholder="All account types"
-            selectedOptions={acctType ? [acctType] : []}
-            value={acctType}
-            onOptionSelect={(_, d) => setAcctType(d.optionValue ?? '')}
-            className={ls.minW170}
-          >
-            <Option value="" text="All account types">
-              All account types
-            </Option>
-            {ACCOUNT_TYPES.map((t) => (
-              <Option key={t} value={t} text={t}>
-                {t}
-              </Option>
-            ))}
-          </Dropdown>
-          <Checkbox size="medium" label="Voice-enabled only" checked={evOnly} onChange={(_, d) => setEvOnly(!!d.checked)} />
           <SearchBox size="small" placeholder="Search UPN, name, number, department…" value={qInput} onChange={(_, d) => setQInput(d.value)} className={ls.minW260} />
           {canImport && (
             <Button size="small" appearance="primary" onClick={() => setImportOpen(true)}>
@@ -530,17 +556,18 @@ export function UsersTable({ base, canImport, canAdd, onImported }: { base: stri
           )}
         </div>
       </div>
+      {sl.chips}
       {list.isLoading ? (
         <TableSkeleton rows={4} cols={5} />
       ) : list.isError ? (
         <LoadError message={(list.error as Error).message} />
       ) : items.length === 0 ? (
         <Text size={200} className={s.muted}>
-          {q ? 'No matches.' : 'Nothing discovered yet.'}
+          {q || sl.filtering ? 'No matches.' : 'Nothing discovered yet.'}
         </Text>
       ) : (
         <>
-          <DataTable size="small" minWidth={1100}>
+          <DataTable size="small" minWidth={1900} stickyHeader>
             <TableHeader>
               <TableRow>
                 <TableHeaderCell>
@@ -550,16 +577,11 @@ export function UsersTable({ base, canImport, canAdd, onImported }: { base: stri
                     onChange={(_, d) => sel.setMany(items.map(toItem), !!d.checked)}
                   />
                 </TableHeaderCell>
-                <TableHeaderCell>UPN</TableHeaderCell>
-                <TableHeaderCell>Name</TableHeaderCell>
-                <TableHeaderCell>Type</TableHeaderCell>
-                <TableHeaderCell>Voice</TableHeaderCell>
-                <TableHeaderCell>Number</TableHeaderCell>
-                <TableHeaderCell>Features</TableHeaderCell>
-                <TableHeaderCell>Calling policy</TableHeaderCell>
-                <TableHeaderCell>Department</TableHeaderCell>
-                <TableHeaderCell>Site Data</TableHeaderCell>
-                <TableHeaderCell>Site (from number)</TableHeaderCell>
+                {['upn', 'display_name', 'account_type', 'account_enabled', 'enterprise_voice_enabled', 'line_uri', 'number_type', 'feature_types', ...USER_POLICY_COLUMNS.map((p) => p.key), 'department', 'usage_location', 'site_data', 'site_from_number'].map((k) => (
+                  <ListHeaderCell key={k} {...sl.header(k)}>
+                    {USER_LIST_COLUMNS[k]!.label}
+                  </ListHeaderCell>
+                ))}
                 <TableHeaderCell />
               </TableRow>
             </TableHeader>
@@ -578,7 +600,9 @@ export function UsersTable({ base, canImport, canAdd, onImported }: { base: stri
                         CAP
                       </Badge>
                     )}
-                    {u.account_enabled === false && (
+                  </TableCell>
+                  <TableCell>
+                    {u.account_enabled === false ? (
                       <Badge
                         appearance="tint"
                         color="warning"
@@ -587,6 +611,8 @@ export function UsersTable({ base, canImport, canAdd, onImported }: { base: stri
                       >
                         Disabled
                       </Badge>
+                    ) : (
+                      <span className={s.muted}>Enabled</span>
                     )}
                   </TableCell>
                   <TableCell>
@@ -598,7 +624,8 @@ export function UsersTable({ base, canImport, canAdd, onImported }: { base: stri
                       <span className={s.muted}>—</span>
                     )}
                   </TableCell>
-                  <TableCell>{u.line_uri ? u.line_uri.replace(/^tel:/, '') : '—'}</TableCell>
+                  <TableCell>{u.line_uri ? u.line_uri.replace(/^tel:/i, '') : '—'}</TableCell>
+                  <TableCell>{u.number_type ?? '—'}</TableCell>
                   <TableCell>
                     <div className={s.chips}>
                       {(u.feature_types ?? []).slice(0, 4).map((f) => (
@@ -611,8 +638,11 @@ export function UsersTable({ base, canImport, canAdd, onImported }: { base: stri
                       )}
                     </div>
                   </TableCell>
-                  <TableCell>{u.policies?.TeamsCallingPolicy ?? '—'}</TableCell>
+                  {USER_POLICY_COLUMNS.map((p) => (
+                    <TableCell key={p.key}>{u.policies?.[p.type] ?? '—'}</TableCell>
+                  ))}
                   <TableCell>{u.department ?? '—'}</TableCell>
+                  <TableCell>{u.usage_location ?? '—'}</TableCell>
                   <TableCell>
                     {u.discovery_user_id ? (
                       <Badge appearance="tint" color="success" size="small">
@@ -682,10 +712,10 @@ export function ResourceAccountsTab({ base, canImport, canAdd, onImported }: { b
         type="resource_account"
         addToSite={canAdd ? { kind: 'resource_account', onAdded: onImported } : undefined}
         columns={[
-          { label: 'Name', render: (o) => o.display_name ?? o.object_key },
-          { label: 'UPN', render: (o) => str(o, 'UserPrincipalName') },
-          { label: 'Application', render: (o) => str(o, 'ApplicationId') },
-          { label: 'Number', render: (o) => str(o, 'PhoneNumber') },
+          { label: 'Name', render: (o) => o.display_name ?? o.object_key, key: 'display_name', filter: 'text' },
+          { label: 'UPN', render: (o) => str(o, 'UserPrincipalName'), key: 'data.user_principal_name', filter: 'text' },
+          { label: 'Application', render: (o) => str(o, 'ApplicationId'), key: 'data.application_id', filter: 'choice' },
+          { label: 'Number', render: (o) => str(o, 'PhoneNumber'), key: 'data.phone_number', filter: 'text' },
         ]}
         actions={
           canImport && (
@@ -930,16 +960,22 @@ export function GroupsTable({ base }: { base: string }) {
   const s = useStyles();
   const [qInput, setQInput] = useState('');
   const q = useDebounced(qInput);
-  const [page, setPage] = useState(1);
   const limit = 50;
-  useEffect(() => setPage(1), [q]);
+  const sl = useServerList({
+    columns: {
+      display_name: { label: 'Display name', filter: 'text' },
+      mail: { label: 'Mail', filter: 'text' },
+      object_id: { label: 'Object ID', filter: 'text' },
+      synced_at: { label: 'Last synced' },
+    },
+    params: { q },
+    valuesUrl: `${base}/column-values/groups`,
+  });
+  const { page, setPage } = sl;
 
   const list = useQuery({
-    queryKey: ['tdisc', 'groups', base, q, page],
-    queryFn: () =>
-      api<Paginated<TenantGroupSummary>>(
-        `${base}/groups?page=${page}&limit=${limit}${q ? `&q=${encodeURIComponent(q)}` : ''}`,
-      ),
+    queryKey: ['tdisc', 'groups', base, ...sl.key],
+    queryFn: () => api<Paginated<TenantGroupSummary>>(`${base}/groups?${sl.query(limit)}`),
     placeholderData: keepPreviousData,
   });
   const items = list.data?.items ?? [];
@@ -960,25 +996,26 @@ export function GroupsTable({ base }: { base: string }) {
           className={ls.minW260}
         />
       </div>
+      {sl.chips}
       {list.isLoading ? (
         <TableSkeleton rows={4} cols={5} />
       ) : list.isError ? (
         <LoadError message={(list.error as Error).message} />
       ) : items.length === 0 ? (
         <Text size={200} className={s.muted}>
-          {q
+          {q || sl.filtering
             ? 'No matches.'
             : 'Nothing discovered yet - connect Microsoft Graph on the Discovery connect card, or run a discovery once it is connected.'}
         </Text>
       ) : (
         <>
-          <DataTable size="small" minWidth={720}>
+          <DataTable size="small" minWidth={720} stickyHeader>
             <TableHeader>
               <TableRow>
-                <TableHeaderCell>Display name</TableHeaderCell>
-                <TableHeaderCell>Mail</TableHeaderCell>
-                <TableHeaderCell>Object ID</TableHeaderCell>
-                <TableHeaderCell>Last synced</TableHeaderCell>
+                <ListHeaderCell {...sl.header('display_name')}>Display name</ListHeaderCell>
+                <ListHeaderCell {...sl.header('mail')}>Mail</ListHeaderCell>
+                <ListHeaderCell {...sl.header('object_id')}>Object ID</ListHeaderCell>
+                <ListHeaderCell {...sl.header('synced_at')}>Last synced</ListHeaderCell>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -1013,6 +1050,17 @@ export function EndpointsTable({ base, canAdd, onAdded }: { base: string; canAdd
     queryFn: () => api<{ items: TenantEndpoint[] }>(`${base}/endpoints`),
   });
   const items = list.data?.items ?? [];
+  // Every endpoint is here (common area phones and phone-enabled resource accounts: a short list), so it sorts and filters in the browser.
+  const cl = useClientList(items, {
+    kind: { label: 'Type', value: (e) => (e.kind === 'common_area_phone' ? 'Common area phone' : 'Resource account'), filter: 'choice' },
+    name: { label: 'Name', value: (e) => e.name, filter: 'text' },
+    upn: { label: 'UPN', value: (e) => e.upn, filter: 'text' },
+    number: { label: 'Number', value: (e) => e.number, filter: 'text' },
+    callingPolicy: { label: 'Calling policy', value: (e) => e.callingPolicy, filter: 'choice' },
+    ipPhonePolicy: { label: 'IP phone policy', value: (e) => e.ipPhonePolicy, filter: 'choice' },
+    enabled: { label: 'Enabled', value: (e) => (e.enabled == null ? null : e.enabled ? 'Yes' : 'No'), filter: 'choice' },
+  });
+  const shown = cl.shown;
   const sel = useRowSelection();
   const sug = useSiteSuggestions();
   const [addItems, setAddItems] = useState<AddItem[] | null>(null);
@@ -1038,6 +1086,7 @@ export function EndpointsTable({ base, canAdd, onAdded }: { base: string; canAdd
           available here — that detail lives in the Teams admin center.
         </MessageBarBody>
       </MessageBar>
+      {cl.chips}
       {list.isLoading ? (
         <Spinner size="tiny" label="Loading…" />
       ) : list.isError ? (
@@ -1046,28 +1095,30 @@ export function EndpointsTable({ base, canAdd, onAdded }: { base: string; canAdd
         <Text size={200} className={s.muted}>
           No Common Area Phones or phone-enabled resource accounts in the last discovery.
         </Text>
+      ) : shown.length === 0 ? (
+        <Text size={200} className={s.muted}>
+          No matches.
+        </Text>
       ) : (
-        <DataTable minWidth={720}>
+        <DataTable minWidth={1000} stickyHeader>
           <TableHeader>
             <TableRow>
               {canAdd && (
                 <TableHeaderCell>
-                  <Checkbox aria-label="Select all" checked={items.length > 0 && items.every((e) => sel.has(e.id))} onChange={(_, d) => sel.setMany(items.map(toItem), !!d.checked)} />
+                  <Checkbox aria-label="Select all shown" checked={shown.length > 0 && shown.every((e) => sel.has(e.id))} onChange={(_, d) => sel.setMany(shown.map(toItem), !!d.checked)} />
                 </TableHeaderCell>
               )}
-              <TableHeaderCell>Type</TableHeaderCell>
-              <TableHeaderCell>Name</TableHeaderCell>
-              <TableHeaderCell>UPN</TableHeaderCell>
-              <TableHeaderCell>Number</TableHeaderCell>
-              <TableHeaderCell>Calling policy</TableHeaderCell>
-              <TableHeaderCell>IP phone policy</TableHeaderCell>
-              <TableHeaderCell>Enabled</TableHeaderCell>
+              {(['kind', 'name', 'upn', 'number', 'callingPolicy', 'ipPhonePolicy', 'enabled'] as const).map((k) => (
+                <ListHeaderCell key={k} {...cl.header(k)}>
+                  {cl.header(k).control.label}
+                </ListHeaderCell>
+              ))}
               <TableHeaderCell>Site (from number)</TableHeaderCell>
               {canAdd && <TableHeaderCell />}
             </TableRow>
           </TableHeader>
           <TableBody>
-            {items.map((e, i) => (
+            {shown.map((e, i) => (
               <TableRow key={`${e.kind}-${e.id}-${i}`}>
                 {canAdd && (
                   <TableCell>

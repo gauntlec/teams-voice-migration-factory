@@ -20,6 +20,8 @@ const columns: ListColumns = {
   kind: { sql: sql.ref('things.kind'), filter: 'choice', options: ['a', 'b'] },
   size: { sql: sql.ref('things.size'), type: 'number' },
   computed: { filter: 'choice', options: ['x'] },
+  seen: { sql: sql.ref('things.seen'), type: 'date' },
+  tags: { sql: sql.ref('things.tags'), array: true, filter: 'choice' },
 };
 
 const compile = (q: { sort?: string; dir?: 'asc' | 'desc'; filters?: Record<string, string[]> }) => {
@@ -71,5 +73,22 @@ describe('list query (server side)', () => {
     const q = db.selectFrom('things').selectAll();
     expect(whereListFilters(q, columns, { computed: ['x'] }).compile().sql).toBe('select * from "things"');
     expect(whereListFilters(q, columns, { wave: ['Wave1'], upn: ['a'] }, 'wave').compile().sql).toBe(`select * from "things" where ("things"."upn")::text ilike $1`);
+  });
+
+  it('sorts a date by the date itself', () => {
+    expect(compile({ sort: 'seen', dir: 'desc' }).sql).toBe('select * from "things" order by "things"."seen" desc nulls last, "things"."id"');
+  });
+
+  it('filters a list of values by any of the ticked ones, and "empty" as an empty list; it can never be sorted', () => {
+    const c = compile({ filters: { tags: ['red', 'blue'] } });
+    expect(c.sql).toBe(`select * from "things" where "things"."tags" && array[$1, $2]::text[] order by "things"."upn", "things"."id"`);
+    expect(c.parameters).toEqual(['red', 'blue']);
+    expect(compile({ filters: { tags: [LIST_FILTER_BLANK] } }).sql).toContain(`where coalesce(cardinality("things"."tags"), 0) = 0`);
+    expect(compile({ filters: { tags: [LIST_FILTER_NOT_BLANK, 'red'] } }).sql).toContain(
+      `where (not coalesce(cardinality("things"."tags"), 0) = 0 or "things"."tags" && array[$1]::text[])`,
+    );
+    expect(() => compile({ sort: 'tags' })).toThrow(/several values/);
+    // and listOrder alone never sorts by it either
+    expect(listOrder(columns, { sort: 'tags' }, [sql.ref('things.upn')], []).length).toBe(1);
   });
 });

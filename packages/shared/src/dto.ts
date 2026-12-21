@@ -1086,8 +1086,11 @@ export const tenantDiscoverySettingsSchema = z
   });
 export type TenantDiscoverySettingsInput = z.infer<typeof tenantDiscoverySettingsSchema>;
 
-/** Query string for the paginated inventory lists (`GET .../objects`, `.../users`). */
-export const tenantObjectsQuerySchema = z.object({
+/**
+ * Query string for the paginated inventory lists (`GET .../objects`, `.../users`, `.../policies`, `.../runs/:id/changes`), with the
+ * column sort and filters every list takes (`sort`, `dir`, `f.<column>`: list-query.ts).
+ */
+const tenantObjectsQueryObject = z.object({
   type: z.enum(TENANT_OBJECT_TYPES).optional(),
   policyType: z.enum(TENANT_POLICY_TYPES).optional(),
   q: z.string().trim().max(160).optional(),
@@ -1102,19 +1105,27 @@ export const tenantObjectsQuerySchema = z.object({
   accountType: z.string().trim().max(40).optional(),
   page: z.coerce.number().int().min(1).max(100000).default(1),
   limit: z.coerce.number().int().min(1).max(200).default(50),
+  /** column values of a run's changes only: the run */
+  runId: z.guid().optional(),
 });
+export const tenantObjectsQuerySchema = withListQuery(tenantObjectsQueryObject);
 export type TenantObjectsQuery = z.infer<typeof tenantObjectsQuerySchema>;
+/** The values in use in one column of a Discovery list (its filter's choice list), given the list's other filters and search. */
+export const tenantColumnValuesQuerySchema = withListQuery(tenantObjectsQueryObject.extend({ column: z.string().max(80).regex(LIST_COLUMN_KEY) }));
+export type TenantColumnValuesQuery = z.infer<typeof tenantColumnValuesQuerySchema>;
 
 /**
  * Query string for `GET .../tenant-discovery/groups` - drives both
  * GroupAutocomplete's Shared Voicemail groupId typeahead (small `limit`,
  * `page` defaulted) and Discovery's paginated "M365 groups" tab.
  */
-export const tenantGroupsQuerySchema = z.object({
-  q: z.string().trim().max(160).optional(),
-  page: z.coerce.number().int().min(1).max(100000).default(1),
-  limit: z.coerce.number().int().min(1).max(200).default(50),
-});
+export const tenantGroupsQuerySchema = withListQuery(
+  z.object({
+    q: z.string().trim().max(160).optional(),
+    page: z.coerce.number().int().min(1).max(100000).default(1),
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+  }),
+);
 export type TenantGroupsQuery = z.infer<typeof tenantGroupsQuerySchema>;
 
 /** Exact-UPN lookup used by the Site Data add-user autofill. */

@@ -343,6 +343,8 @@ export interface TenantUserSummary {
   removed_at: string | null;
   /** id of the Site Data user linked to this tenant user, when one exists */
   discovery_user_id?: string | null;
+  /** Discovery's Users list: the type of the user's number (Direct Routing, Calling Plan...), from the numbers Teams has */
+  number_type?: string | null;
 }
 
 export interface TenantPolicySummary {
