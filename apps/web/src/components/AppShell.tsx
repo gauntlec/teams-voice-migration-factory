@@ -460,6 +460,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <MenuList>
                 <MenuItem disabled>{me.email}</MenuItem>
                 <MenuItem disabled>Role: {me.role}</MenuItem>
+                <MenuItem onClick={() => navigate('/account')}>Account and security</MenuItem>
                 <MenuDivider />
                 <MenuGroup>
                   <MenuGroupHeader>Appearance</MenuGroupHeader>

@@ -19,6 +19,10 @@ const schema = z.object({
     .default('false')
     .transform((v) => v === 'true'),
   TOTP_ISSUER: z.string().default('Voxshift'),
+  // Security keys (docs/SECURITY.md, "Security keys and recovery codes"). Empty (the normal choice): a key belongs to the host name of the
+  // web address it was registered at. Set it to a parent name (for example voxshift.io for www.voxshift.io) only if the web address may later
+  // move to another name under it and the keys should keep working there. Ignored unless the web address is that name or under it.
+  WEBAUTHN_RP_ID: z.string().trim().toLowerCase().default(''),
   // Local-disk root for generated/stored per-tenant files (Deployment change
   // documents today; Site Data/Discovery/Design & Build/Service
   // Handover are future producers). Mounted as a Docker volume in

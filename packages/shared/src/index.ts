@@ -156,6 +156,34 @@ export interface Me {
   ssoProviderName: string | null;
 }
 
+/** A security key or passkey on the person's account (GET /auth/security). */
+export interface SecurityKeyInfo {
+  id: string;
+  name: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+  /** The address it was registered at: a key only works there (and, with WEBAUTHN_RP_ID, at other addresses under the same name). */
+  registeredAt: string;
+  /** Whether it can be used at the address the page is open on. */
+  usableHere: boolean;
+}
+
+/** Account > Security (GET /auth/security). */
+export interface AccountSecurity {
+  signInMethod: 'local' | 'sso';
+  /** The provider's name when signed in through single sign-on: that provider handles the second step, so nothing here applies. */
+  ssoProviderName: string | null;
+  totpEnrolled: boolean;
+  keys: SecurityKeyInfo[];
+  /** Unused recovery codes left, and when the current set was made (null: never). */
+  recoveryCodes: { remaining: number; generatedAt: string | null };
+  /** Whether a key can be added from the address the page is open on, and if not, why and where to go instead. */
+  canAddKeyHere: boolean;
+  addKeyProblem: string | null;
+  /** The web address keys are registered at (Administration > Web address). */
+  keyAddress: string;
+}
+
 /** A feature request as returned by `GET /feature-requests` (board card). */
 export interface FeatureRequest {
   id: string;

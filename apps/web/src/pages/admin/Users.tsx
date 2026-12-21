@@ -358,7 +358,7 @@ export function AdminUsers() {
       setConfirm(null);
       qc.invalidateQueries({ queryKey: ['users'] });
       notify(v.action === 'disable' ? `${v.name} disabled` : v.action === 'enable' ? `${v.name} enabled` : `Two-factor reset for ${v.name}`, {
-        body: v.action === 'reset-mfa' ? 'They will set up two-factor again at their next sign-in.' : undefined,
+        body: v.action === 'reset-mfa' ? 'Their authenticator app, security keys and recovery codes were removed. They will set up two-factor again at their next sign-in.' : undefined,
       });
     },
     onError: (e) => notify('That did not work', { intent: 'error', body: e instanceof Error ? e.message : undefined }),
@@ -688,7 +688,7 @@ export function AdminUsers() {
             <DialogContent>
               {confirm?.action === 'disable'
                 ? `${confirm.user.email} will be signed out and will not be able to sign in until you enable the account again.`
-                : `${confirm?.user.email} will have to set up two-factor again at their next sign-in. Do this only when you have checked it is really them.`}
+                : `This removes ${confirm?.user.email}'s authenticator app, all their security keys and all their recovery codes, and signs them out. They will set up two-factor again at their next sign-in, then can add keys again. Do this only when you have checked it is really them.`}
             </DialogContent>
             <DialogActions>
               <Button appearance="secondary" onClick={() => setConfirm(null)}>

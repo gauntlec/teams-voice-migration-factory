@@ -497,8 +497,15 @@ export class UsersService {
     return updated;
   }
 
+  /**
+   * "Reset two-factor": removes every second factor the person has here (authenticator app, security keys, recovery codes) and signs
+   * them out everywhere. They set up an authenticator again at their next sign-in, then can add keys again (docs/SECURITY.md).
+   */
   async resetMfa(id: string, actor: AuditActor) {
     await platformDb(this.db).deleteFrom('totp_secrets').where('user_id', '=', id).execute();
+    const keys = await platformDb(this.db).deleteFrom('security_keys').where('user_id', '=', id).executeTakeFirst();
+    const codes = await platformDb(this.db).deleteFrom('recovery_codes').where('user_id', '=', id).executeTakeFirst();
+    await platformDb(this.db).deleteFrom('webauthn_challenges').where('user_id', '=', id).execute();
     await platformDb(this.db)
       .updateTable('users')
       .set({ totp_enrolled: false, updated_at: new Date().toISOString() })
@@ -510,7 +517,12 @@ export class UsersService {
       .where('user_id', '=', id)
       .where('revoked_at', 'is', null)
       .execute();
-    await this.audit.platform('user.mfa_reset', { actor, targetType: 'user', targetId: id });
+    await this.audit.platform('user.mfa_reset', {
+      actor,
+      targetType: 'user',
+      targetId: id,
+      detail: { securityKeysRemoved: Number(keys.numDeletedRows ?? 0), recoveryCodesRemoved: Number(codes.numDeletedRows ?? 0) },
+    });
     return { ok: true };
   }
 }

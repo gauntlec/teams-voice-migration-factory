@@ -11,19 +11,22 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { loginSchema, passwordChangeSchema, totpEnrolConfirmSchema, totpEnrolStartSchema } from '@tvmf/shared';
+import { keySignInFinishSchema, keySignInStartSchema, loginSchema, passwordChangeSchema, totpEnrolConfirmSchema, totpEnrolStartSchema } from '@tvmf/shared';
+import type { AuthenticationResponseJSON } from '@simplewebauthn/server';
 import { APP_CONFIG, type AppConfig } from '../common/config';
 import type { AppRequest } from '../common/request';
 import { ZodBody } from '../common/zod.pipe';
 import { AuthService } from './auth.service';
 import { AllowEnrol, AllowPwReset, CurrentUser, Public } from './auth.decorators';
 import { LoginRateLimitGuard } from './login-rate-limit.guard';
+import { SecurityKeysService } from './security-keys.service';
 import type { AuthedUser } from '../common/request';
 
 @Controller('auth')
 export class AuthController {
   constructor(
     private readonly auth: AuthService,
+    private readonly keys: SecurityKeysService,
     @Inject(APP_CONFIG) private readonly cfg: AppConfig,
   ) {}
 
@@ -59,17 +62,42 @@ export class AuthController {
   @UseGuards(LoginRateLimitGuard)
   @Post('login')
   async login(
-    @Body(new ZodBody(loginSchema)) body: { email: string; password: string; totp?: string },
+    @Body(new ZodBody(loginSchema)) body: { email: string; password: string; totp?: string; recoveryCode?: string },
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const result = await this.auth.login(body.email, body.password, body.totp, this.meta(req));
+    const result = await this.auth.login(body.email, body.password, body.totp, this.meta(req), body.recoveryCode);
     if ('passwordResetRequired' in result) {
       return { passwordResetRequired: true, accessToken: result.accessToken };
     }
     if (result.enrolRequired) {
       return { enrolRequired: true, accessToken: result.accessToken };
     }
+    this.setRefreshCookie(res, result.refreshCookieValue, result.refreshExpiresAt);
+    return { accessToken: result.accessToken, expiresIn: result.accessExpiresIn };
+  }
+
+  /**
+   * Sign in with a security key instead of the authenticator code, step 1 (docs/SECURITY.md, "Security keys and recovery codes"):
+   * the same email and password, then the options for the browser's key prompt. Same per-address throttle as the password form.
+   */
+  @Public()
+  @UseGuards(LoginRateLimitGuard)
+  @Post('login/key/start')
+  async keySignInStart(@Body(new ZodBody(keySignInStartSchema)) body: { email: string; password: string }, @Req() req: Request) {
+    return this.keys.startSignIn(body.email, body.password, req.headers.origin ?? null, this.meta(req));
+  }
+
+  /** Step 2: the key's answer. Sets the session cookie like a password sign-in. */
+  @Public()
+  @UseGuards(LoginRateLimitGuard)
+  @Post('login/key/finish')
+  async keySignInFinish(
+    @Body(new ZodBody(keySignInFinishSchema)) body: { pendingId: string; response: unknown },
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const result = await this.keys.finishSignIn(body.pendingId, body.response as AuthenticationResponseJSON, this.meta(req));
     this.setRefreshCookie(res, result.refreshCookieValue, result.refreshExpiresAt);
     return { accessToken: result.accessToken, expiresIn: result.accessExpiresIn };
   }
