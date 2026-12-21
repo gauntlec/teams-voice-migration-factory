@@ -1,6 +1,6 @@
 // A software security key for tests: a real P-256 key pair and hand-built WebAuthn answers (packed in CBOR as a real key does), so
 // the server's WebAuthn library checks them exactly as it would a hardware key's. Attestation "none", like the server asks for.
-import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
+import { generateKeyPairSync, hash, randomBytes, sign, type KeyObject } from 'node:crypto';
 
 type Cbor = number | string | Buffer | Map<number | string, Cbor>;
 
@@ -28,7 +28,8 @@ export function cbor(v: Cbor): Buffer {
 }
 
 const b64url = (b: Buffer) => b.toString('base64url');
-const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest();
+/** SHA-256 of WebAuthn data (the site's id and the page's answer), as the WebAuthn standard says. Nothing secret is hashed here. */
+const sha256 = (b: Buffer | string) => hash('sha256', b, 'buffer');
 
 function counterBytes(n: number): Buffer {
   const b = Buffer.alloc(4);
