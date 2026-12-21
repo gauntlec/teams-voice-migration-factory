@@ -247,11 +247,14 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
           objectType,
           liveState.get(row.upn.toLowerCase()),
         );
-        const warnings = identityRowWarnings({ e164: row.e164, number_type: row.number_type, policies });
         const kept = keepNumber.get(row.id);
-        if (kept) warnings.push(kept.live ? `The change to ${kept.designed} was rejected: the number stays as it is in Teams (${kept.live}).` : `The change to ${kept.designed} was rejected: no number is assigned.`);
+        // the number a deployment would assign: none, when the engineer rejected the change
+        const warnings = identityRowWarnings({ e164: kept ? null : row.e164, number_type: row.number_type, policies });
         const skipped = skipReasons.get(row.id) ?? [];
+        // Nothing to send and nothing else to say: a rejected number change on its own is "no change", so the row is not listed
+        // (it used to be, with an empty Commands cell). The Drift view still lists it as a difference kept on purpose.
         if (calls.length === 0 && warnings.length === 0 && skipped.length === 0) continue;
+        if (kept) warnings.push(kept.live ? `The change to ${kept.designed} was rejected: the number stays as it is in Teams (${kept.live}).` : `The change to ${kept.designed} was rejected: no number is assigned.`);
         out.push({
           rowId: row.id,
           objectType,

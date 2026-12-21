@@ -29,11 +29,12 @@ const SEVERITY: Record<ValidationSeverity, { label: string; plural: string; colo
     hint: 'A deployment skips this row until it is fixed, and lists it under "Not deployed" in the change document.',
   },
   warning: { label: 'Warning', plural: 'Warnings', color: 'warning', icon: <WarningRegular />, hint: 'The row still deploys, but is likely to cause trouble.' },
-  // Only a decided number change is "info": a record of the accept or reject, kept so it can be undone. It is not a category to filter by.
-  info: { label: 'Decided', plural: 'Decided', color: 'informative', icon: <InfoRegular />, hint: 'You accepted or rejected this number change. Undo to be asked again.' },
+  // "info" is a decided item: a number change accepted or rejected (kept so it can be undone), or a requested number the design answered.
+  // It doesn't need fixing and doesn't make the row amber; the Decided filter lists them.
+  info: { label: 'Decided', plural: 'Decided', color: 'informative', icon: <InfoRegular />, hint: 'Already decided: nothing to fix. For a number change, Undo to be asked again.' },
 };
 /** The categories the filter buttons offer. What deployment will change is not a validation issue; the Deployment module shows it. */
-const FILTERS: ValidationSeverity[] = ['blocking', 'warning'];
+const FILTERS: ValidationSeverity[] = ['blocking', 'warning', 'info'];
 
 const SHEET_LABEL: Record<BuildIssueRow['sheet'], string> = { users: 'Users', caps: 'Common area phones', 'resource-accounts': 'Resource accounts', 'auto-attendants': 'Auto attendants', 'call-queues': 'Call queues', e911: 'Emergency locations', 'emergency-calling': 'Emergency calling' };
 

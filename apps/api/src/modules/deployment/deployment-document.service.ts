@@ -187,7 +187,11 @@ function rowSection(row: DeploymentPreviewRow, index: number, p: DocumentPalette
         new TextRun({ text: `   ${OBJECT_TYPE_LABEL[row.objectType]}`, size: 18, color: MUTED, font: UI_FONT }),
       ],
     }),
-    codeBlockTable(row.renderedCommands),
+    // a row listed only for its warnings has no commands: say so rather than print an empty block
+    ...(row.renderedCommands.length
+      ? [codeBlockTable(row.renderedCommands)]
+      : [new Paragraph({ children: [new TextRun({ text: 'No commands: nothing is sent to Teams for this row.', size: 19, color: MUTED, font: UI_FONT })] })]),
+    ...row.warnings.map((w) => new Paragraph({ spacing: { before: 60 }, children: [new TextRun({ text: `Note: ${w}`, size: 19, color: INK, font: UI_FONT })] })),
   ];
 }
 

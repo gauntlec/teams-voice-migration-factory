@@ -1,5 +1,7 @@
 # Deployment
 
+Version 1.1, 21 December 2026. 1.1: number changes, Accept and Reject, and picking the person's own number back.
+
 How a Design & Build target configuration gets applied to a customer tenant.
 Grounded in the real `Teams-Migration-Build.ps1` script and `ATTC MS Teams
 Build 5.3.xlsx` workbook, mapped onto this platform's own tables.
@@ -356,6 +358,37 @@ list. When it is null (groups not managed by Voxshift: never read from Teams or 
 `autoAttendantIssues` and `callQueueIssues` are the one list for each voice app, with the shared voicemail, language and agent group
 issues too. `BuildService.siteIssues` lists what they return and `siteRollup` counts each voice app with any of them once, so the tab and
 the site's count can't disagree.
+
+### Number changes: Accept and Reject
+
+When the number a Design & Build row gives a user or common area phone differs from the number they have in Teams, or from the number
+Site Data gives them once the site is submitted, Validation issues shows **Number will change** (a warning). The engineer answers it:
+
+- **Accept**: a deployment changes the number to the designed one.
+- **Reject**: a deployment leaves the number as it is. The design still holds the other number, so the row says so.
+
+A decision is kept on the row (`number_decision`) and only stands for the numbers it was made against: if any of them changes, the
+question is asked again. Once decided, the item is a record, not something to fix:
+
+- it shows under **Decided** on the Validation issues tab (a filter of its own, next to Blocks deployment and Warnings), with Undo;
+- the row's Validation column counts only issues that still need someone, so a row with nothing else is green ("matches"); the
+  hover text still lists the decided item;
+- a row whose only reason to be listed is a rejected change has nothing to send, so it is not listed in Planned changes or the change
+  document (it used to be, with an empty Commands cell). With anything else to deploy it is listed, with the note saying the change was
+  rejected. The Drift view lists it as a difference kept on purpose.
+
+To make the design match again, pick the person's own number on the row. The number picker offers, besides the free numbers in the
+site's ranges:
+
+- **(Site Data)**: the number Site Data gives this person. It isn't free (Site Data holds it), but it is theirs. Picking it puts the
+  row on that number and leaves Site Data's hold as it is, exactly as Populate from Site Data imports a number; any number the row
+  held itself goes back to the free pool. "(Site Data, in Teams now)" when Teams has it on them too.
+- **(in Teams now)**: the number Teams has on this person when nothing here holds it. Picking it takes it over, as for any number
+  Teams alone holds.
+
+Another person's Site Data number is still refused. Populate from Site Data only adds rows it hasn't made yet: it doesn't change the
+number on a row that is already in Design & Build, so a number changed in Site Data afterwards is picked here (the Validation issue
+points to it).
 
 ### Voicemail and unanswered calls
 

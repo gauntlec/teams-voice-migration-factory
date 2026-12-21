@@ -267,13 +267,15 @@ export class BuildService {
   async listUsers(t: TenantContext, q: BuildListQuery) {
     const page = await this.listIdentity(t, 'build_users', q);
     const ctx = await this.discoveryUserContextFor(t, page.items.map((r) => r.discovery_user_id));
-    page.items = page.items.map((r) => ({ ...r, ...emptyUserContext(), ...(r.discovery_user_id && ctx.get(r.discovery_user_id)) }));
+    const own = await this.ownNumbersFor(t, 'user', page.items.map((r) => ({ id: r.id, upn: r.upn, link: r.discovery_user_id })));
+    page.items = page.items.map((r) => ({ ...r, ...emptyUserContext(), ...(r.discovery_user_id && ctx.get(r.discovery_user_id)), ...own.get(r.id) }));
     return page;
   }
   async getUser(t: TenantContext, id: string) {
     const row = await this.getIdentity(t, 'build_users', id);
     const ctx = await this.discoveryUserContextFor(t, [row.discovery_user_id]);
-    return { ...row, ...emptyUserContext(), ...(row.discovery_user_id && ctx.get(row.discovery_user_id)) };
+    const own = await this.ownNumbersFor(t, 'user', [{ id: row.id, upn: row.upn, link: row.discovery_user_id }]);
+    return { ...row, ...emptyUserContext(), ...(row.discovery_user_id && ctx.get(row.discovery_user_id)), ...own.get(row.id) };
   }
 
   /**
@@ -661,16 +663,19 @@ export class BuildService {
   async listCaps(t: TenantContext, q: BuildListQuery) {
     const page = await this.listIdentity(t, 'build_caps', q);
     const ctx = await this.discoveryCapContextFor(t, page.items.map((r) => r.discovery_cap_id));
+    const own = await this.ownNumbersFor(t, 'cap', page.items.map((r) => ({ id: r.id, upn: r.upn, link: r.discovery_cap_id })));
     page.items = page.items.map((r) => ({
       ...r,
       requested_caller_id: (r.discovery_cap_id && ctx.get(r.discovery_cap_id)) ?? null,
+      ...own.get(r.id),
     }));
     return page;
   }
   async getCap(t: TenantContext, id: string) {
     const row = await this.getIdentity(t, 'build_caps', id);
     const ctx = await this.discoveryCapContextFor(t, [row.discovery_cap_id]);
-    return { ...row, requested_caller_id: (row.discovery_cap_id && ctx.get(row.discovery_cap_id)) ?? null };
+    const own = await this.ownNumbersFor(t, 'cap', [{ id: row.id, upn: row.upn, link: row.discovery_cap_id }]);
+    return { ...row, requested_caller_id: (row.discovery_cap_id && ctx.get(row.discovery_cap_id)) ?? null, ...own.get(row.id) };
   }
 
   /** Same idea as discoveryUserContextFor - discovery_caps has no voicemail, just caller_id. */
@@ -2976,7 +2981,11 @@ export class BuildService {
     const currentId = current?.phone_number_id ?? null;
     if (currentId === targetPhoneNumberId) return {};
     if (targetPhoneNumberId) {
-      const claimed = await this.setSingleNumber(t, holderType, id, targetPhoneNumberId);
+      // The number Site Data gives this same person: Site Data keeps its claim and this row only refers to it, exactly as
+      // Populate from Site Data imports it (0017_build_phone_number_id.sql). Any number this row claimed itself goes back.
+      const siteDataOwn = table === 'build_resource_accounts' ? null : await this.siteDataHeldNumber(t, table, holderType, id, targetPhoneNumberId);
+      if (siteDataOwn) await this.releaseHolder(t, holderType, id);
+      const claimed = siteDataOwn ?? (await this.setSingleNumber(t, holderType, id, targetPhoneNumberId));
       const patch: Record<string, unknown> = { [numberColumn]: claimed?.e164 ?? null, phone_number_id: claimed?.id ?? null };
       // A number is newly being assigned here and this row has no number_type
       // yet - fill in the site's default rather than leave
@@ -2991,6 +3000,61 @@ export class BuildService {
     }
     await this.releaseHolder(t, holderType, id); // no-op if this row never held a real claim
     return { [numberColumn]: null, phone_number_id: null };
+  }
+
+  /**
+   * The number, when Site Data's own record for this Design & Build row (its linked discovery_users or discovery_caps row) holds
+   * it; null otherwise. Such a number is not free, but it is this person's: the row may use it without taking Site Data's claim.
+   */
+  private async siteDataHeldNumber(t: TenantContext, table: 'build_users' | 'build_caps', holderType: NumberHolderType, id: string, numberId: string) {
+    const linkId =
+      table === 'build_users'
+        ? (await this.s(t).selectFrom('build_users').select('discovery_user_id as link').where('id', '=', id).executeTakeFirst())?.link
+        : (await this.s(t).selectFrom('build_caps').select('discovery_cap_id as link').where('id', '=', id).executeTakeFirst())?.link;
+    if (!linkId) return null;
+    const n = await this.s(t)
+      .selectFrom('phone_numbers')
+      .selectAll()
+      .where('id', '=', numberId)
+      .where('holder_type', '=', holderType)
+      .where('holder_id', '=', linkId)
+      .executeTakeFirst();
+    return n ?? null;
+  }
+
+  /**
+   * For the number picker on a Design & Build user or common area phone: besides the free numbers, the numbers that are this
+   * person's own - the one Site Data gives them (held by their Site Data record) and the one Teams has on them now when no one
+   * here holds it (live_only). Neither is "available", so without these the person's own number could not be picked back
+   * (bug report: a rejected number change left the row with a number nobody wanted). Batched for a page of rows.
+   */
+  private async ownNumbersFor(t: TenantContext, holderType: 'user' | 'cap', rows: { id: string; upn: string | null; link: string | null }[]) {
+    const out = new Map<string, { site_data_number_id: string | null; site_data_number: string | null; teams_number_id: string | null; teams_number: string | null }>();
+    for (const r of rows) out.set(r.id, { site_data_number_id: null, site_data_number: null, teams_number_id: null, teams_number: null });
+    if (rows.length === 0) return out;
+    const links = [...new Set(rows.map((r) => r.link).filter((v): v is string => !!v))];
+    const upns = [...new Set(rows.map((r) => r.upn?.toLowerCase()).filter((v): v is string => !!v))];
+    const held = links.length
+      ? await this.s(t).selectFrom('phone_numbers').select(['id', 'e164', 'holder_id']).where('holder_type', '=', holderType).where('holder_id', 'in', links).orderBy('e164').execute()
+      : [];
+    const live = upns.length
+      ? await this.s(t)
+          .selectFrom('phone_numbers')
+          .select(['id', 'e164', 'live_holder_upn'])
+          .where('live_holder_upn', 'in', upns)
+          .where('live_only', '=', true)
+          .where('holder_id', 'is', null)
+          .orderBy('e164')
+          .execute()
+      : [];
+    for (const r of rows) {
+      const o = out.get(r.id)!;
+      const sd = r.link ? held.find((h) => h.holder_id === r.link) : undefined;
+      if (sd) Object.assign(o, { site_data_number_id: sd.id, site_data_number: sd.e164 });
+      const tn = r.upn ? live.find((l) => l.live_holder_upn === r.upn!.toLowerCase()) : undefined;
+      if (tn) Object.assign(o, { teams_number_id: tn.id, teams_number: tn.e164 });
+    }
+    return out;
   }
 
   /**

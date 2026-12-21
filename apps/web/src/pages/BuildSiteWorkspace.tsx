@@ -8,6 +8,7 @@ import { ArrowLeftRegular } from '@fluentui/react-icons';
 import { CALL_QUEUE_ROUTING_METHODS, NUMBER_TYPES, POLICY_KIND_GROUPS, POLICY_KIND_TO_TENANT_TYPE, POLICY_KINDS, RESOURCE_ACCOUNT_KINDS, type AutoAttendantCallFlow, type BuildIssueRow, type BuildRowValidation, type E911BuildView, type BuildSiteRollup, type CallQueueActionSettings, type FileRow, type Paginated, type TenantPolicySummary } from '@tvmf/shared';
 import { api, apiDownload, ApiError } from '../api';
 import { fetchAvailableNumbers } from '../lib/fetchAllPages';
+import { ownNumberChoices } from '../lib/designBuildRow';
 import { useAuth } from '../auth';
 import { Page } from '../components/Page';
 import { BulkEditDialog, LoadError, NoTenant, PagedSection, useRecordStyles, type Choice, type FieldDef, type Row } from '../components/records';
@@ -109,7 +110,11 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
     const rest = availableChoices.map((c) =>
       requested && numKey(c.label) === numKey(requested) ? { ...c, label: `${c.label} (requested)` } : c,
     );
-    return [...cur, ...rest];
+    // This person's own numbers, which aren't free so the list above leaves them out: the one Site Data gives them, and the one
+    // Teams has on them now. Picking either back is how a rejected number change is put right.
+    const own = row ? ownNumberChoices(row) : [];
+    const shown = new Set([...cur, ...rest].map((c) => c.value));
+    return [...cur, ...own.filter((c) => !shown.has(c.value)), ...rest];
   };
 
   // This site's resource accounts, for the Shared calling tab's -ResourceAccount picker.
