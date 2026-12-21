@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { sql } from 'kysely';
 import { platformDb, setNumbersParked, tenantDb } from '@tvmf/db';
+import { lockFreeNumbers, numbersPromisedToRequests } from '../../common/promised-numbers';
 import type { ZodType } from 'zod';
 import {
   AGENT_CUSTOMER_LABEL,
@@ -596,29 +597,9 @@ export class ServiceRequestsService {
 
   /* ----------------------------- form data ----------------------------- */
 
-  /** Numbers promised to open requests: a single new number, the set aside for several new users, or numbers to park or unpark. */
+  /** Numbers promised to open requests (common/promised-numbers.ts, shared with Design & Build's spare-number bulk edit). */
   private async claimedNumbers(s: ReturnType<typeof tenantDb>) {
-    const [single, multi, parking] = await Promise.all([
-      s
-        .selectFrom('service_requests')
-        .select(sql<string>`details->>${SR_NEW_NUMBER_KEY}`.as('n'))
-        .where('status', 'in', [...SR_OPEN_STATUSES])
-        .where(sql<boolean>`details ? ${SR_NEW_NUMBER_KEY}`)
-        .execute(),
-      s
-        .selectFrom('service_requests')
-        .select(sql<Record<string, string>>`details->${SR_NEW_NUMBERS_KEY}`.as('m'))
-        .where('status', 'in', [...SR_OPEN_STATUSES])
-        .where(sql<boolean>`details ? ${SR_NEW_NUMBERS_KEY}`)
-        .execute(),
-      s
-        .selectFrom('service_requests')
-        .select(sql<string[] | null>`coalesce(details->'park_numbers', details->'unpark_numbers')`.as('p'))
-        .where('status', 'in', [...SR_OPEN_STATUSES])
-        .where('type', '=', 'change_number_state')
-        .execute(),
-    ]);
-    return new Set([...single.map((r) => r.n), ...multi.flatMap((r) => Object.values(r.m ?? {})), ...parking.flatMap((r) => r.p ?? [])].filter(Boolean));
+    return numbersPromisedToRequests(s);
   }
 
   /**
@@ -734,7 +715,7 @@ export class ServiceRequestsService {
     const row = await this.db.transaction().execute(async (trx) => {
       const s = tenantDb(trx, t.schema);
       // Serialise requests that take a free number, so two can't take the same one.
-      if (details[SR_NEW_NUMBER_KEY] || bulkNumbers) await sql`select pg_advisory_xact_lock(hashtext(${t.schema} || ':sr_number'))`.execute(trx);
+      if (details[SR_NEW_NUMBER_KEY] || bulkNumbers) await lockFreeNumbers(s, t.schema);
       await this.checkAgainstData(s, input.type, details, site);
       if (bulkNumbers) {
         // Set aside one free number per person, in number order.

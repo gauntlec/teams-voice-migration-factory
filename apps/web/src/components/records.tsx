@@ -60,6 +60,7 @@ const useLocalStyles = makeStyles({
   mb12: { marginBottom: '12px' },
   gridGap12: { display: "grid", gridTemplateColumns: "1fr 1fr", ...shorthands.gap('12px') },
   mt8Danger: { color: tokens.colorPaletteRedForeground1, marginTop: '8px' },
+  mt8: { marginTop: '8px' },
   gridGap4: { gridColumn: "1 / -1", display: "grid", ...shorthands.gap('4px') },
   minW200: { minWidth: '200px' },
   gridGap122: { display: "grid", ...shorthands.gap('12px') },
@@ -261,6 +262,9 @@ export function BulkEditDialog({
   saving,
   error,
   onSave,
+  extra,
+  extraSet,
+  confirm,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -270,6 +274,12 @@ export function BulkEditDialog({
   saving: boolean;
   error: string | null;
   onSave: (payload: Record<string, unknown>) => void;
+  /** More to do to the ticked rows than set fields, shown under them (Design & Build: give each a spare number). */
+  extra?: ReactNode;
+  /** true when `extra` has been asked for, so Apply works with no field set */
+  extraSet?: boolean;
+  /** A question to answer before going on (too few spare numbers): shown as a warning, its button in place of Apply. */
+  confirm?: { message: ReactNode; label: string; onConfirm: () => void; onCancel: () => void } | null;
 }) {
   const ls = useLocalStyles();
   const [values, setValues] = useState<Record<string, string>>({});
@@ -353,23 +363,42 @@ export function BulkEditDialog({
                 );
               })}
             </div>
+            {extra}
             {error && (
               <Text block className={ls.mt8Danger}>
                 {error}
               </Text>
             )}
+            {confirm && (
+              <MessageBar intent="warning" className={ls.mt8}>
+                <MessageBarBody>{confirm.message}</MessageBarBody>
+              </MessageBar>
+            )}
           </DialogContent>
           <DialogActions>
-            <DialogTrigger disableButtonEnhancement>
-              <Button appearance="secondary">Cancel</Button>
-            </DialogTrigger>
-            <Button
-              appearance="primary"
-              disabled={saving || !touched || count === 0}
-              onClick={() => onSave(buildBulkPayload(fields, values))}
-            >
-              {saving ? 'Applying…' : `Apply to ${count} row${count === 1 ? '' : 's'}`}
-            </Button>
+            {confirm ? (
+              <>
+                <Button appearance="secondary" disabled={saving} onClick={confirm.onCancel}>
+                  Cancel
+                </Button>
+                <Button appearance="primary" disabled={saving} onClick={confirm.onConfirm}>
+                  {saving ? 'Applying…' : confirm.label}
+                </Button>
+              </>
+            ) : (
+              <>
+                <DialogTrigger disableButtonEnhancement>
+                  <Button appearance="secondary">Cancel</Button>
+                </DialogTrigger>
+                <Button
+                  appearance="primary"
+                  disabled={saving || !(touched || extraSet) || count === 0}
+                  onClick={() => onSave(buildBulkPayload(fields, values))}
+                >
+                  {saving ? 'Applying…' : `Apply to ${count} row${count === 1 ? '' : 's'}`}
+                </Button>
+              </>
+            )}
           </DialogActions>
         </DialogBody>
       </DialogSurface>

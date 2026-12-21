@@ -1296,6 +1296,24 @@ const { did: _bulkDid, phone_number_id: _bulkPhoneNumberId, ...buildBulkIdentity
 export const buildBulkPatchSchema = bulkPatchSchema(buildBulkIdentityWritable);
 export type BuildBulkPatchInput = z.infer<typeof buildBulkPatchSchema>;
 
+/**
+ * Design & Build bulk edit, "Give each ticked user a spare number from the site's ranges" (users or common area phones). Every
+ * ticked row must be on one site and have no number yet. Without `confirmShortfall`, when the site has fewer spare numbers than rows
+ * nothing changes and the answer says how many could be given; with it, the spare numbers there are go to the first rows by UPN.
+ */
+export const buildAssignSpareNumbersSchema = z
+  .object({
+    ids: z.array(z.guid()).min(1).max(500),
+    confirmShortfall: z.boolean().optional(),
+  })
+  .strict();
+export type BuildAssignSpareNumbersInput = z.infer<typeof buildAssignSpareNumbersSchema>;
+
+/** What "Give each ticked user a spare number" answers: nothing changed and too few numbers, or who got which number. */
+export type BuildAssignSpareNumbersResult =
+  | { status: 'shortfall'; total: number; canGive: number; without: number }
+  | { status: 'done'; given: { id: string; upn: string | null; e164: string }[]; notGiven: { id: string; upn: string | null }[] };
+
 const buildCapWritable = {
   function: optStr(80),
   display_name: optStr(160),

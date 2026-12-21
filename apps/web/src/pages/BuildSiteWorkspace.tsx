@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { HandsetCell, HandsetListFilterDropdown, type HandsetListFilter } from './site/siteHandsets';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router';
-import { Badge, Button, Card, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger, Spinner, Tab, TabList, Text, Tooltip, tokens, makeStyles } from '@fluentui/react-components';
+import { Badge, Button, Card, Checkbox, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger, Spinner, Tab, TabList, Text, Tooltip, tokens, makeStyles } from '@fluentui/react-components';
 import { Dialog } from '../components/AppDialog';
+import { useNotify } from '../hooks/useNotify';
 import { ArrowLeftRegular } from '@fluentui/react-icons';
-import { CALL_QUEUE_ROUTING_METHODS, NUMBER_TYPES, POLICY_KIND_GROUPS, POLICY_KIND_TO_TENANT_TYPE, POLICY_KINDS, RESOURCE_ACCOUNT_KINDS, type AutoAttendantCallFlow, type BuildIssueRow, type BuildRowValidation, type E911BuildView, type BuildSiteRollup, type CallQueueActionSettings, type FileRow, type Paginated, type TenantPolicySummary } from '@tvmf/shared';
+import { CALL_QUEUE_ROUTING_METHODS, NUMBER_TYPES, POLICY_KIND_GROUPS, POLICY_KIND_TO_TENANT_TYPE, POLICY_KINDS, RESOURCE_ACCOUNT_KINDS, type AutoAttendantCallFlow, type BuildIssueRow, type BuildRowValidation, type E911BuildView, type BuildSiteRollup, type BuildAssignSpareNumbersResult, type CallQueueActionSettings, type FileRow, type Paginated, type TenantPolicySummary } from '@tvmf/shared';
 import { api, apiDownload, ApiError } from '../api';
 import { fetchAvailableNumbers } from '../lib/fetchAllPages';
 import { ownNumberChoices } from '../lib/designBuildRow';
@@ -15,6 +16,7 @@ import { BulkEditDialog, LoadError, NoTenant, PagedSection, useRecordStyles, typ
 import { numKey, AA_TIME_ZONE_CHOICES, AA_LANGUAGE_CHOICES, withSrTags, BUILD_TABS, callingSettingsSummary, ValidationBadge, type BuildEmbedding, type BuildTab } from './build/buildShared';
 import { EmbeddedShell, LinkDiscoveredResourceAccountDialog } from './build/buildDialogs';
 import { bulkIdentityFields, identityFields, policyColumns } from './build/buildFields';
+import { shortfallConfirmLabel, shortfallMessage, spareNumbersDone, spareNumbersLabel } from './build/spareNumbers';
 import { ValidationIssuesTab } from './build/issuesTab';
 import { QuickAddDialog } from './build/quickAddDialog';
 import { AutoAttendantFlowDialog, CallQueueFlowDialog } from './build/flowDialogs';
@@ -59,6 +61,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
   const tid = activeTenantId;
   const base = `/t/${tid}/build`;
   const canWrite = can('build:write') && (!embedded || embedded.editable);
+  const notify = useNotify();
   // Site-wide tools (populate, reset, bulk edit, templates, account requests)
   // act on every row of the site, so they're left to the site's own page.
   const siteTools = canWrite && !embedded;
@@ -373,18 +376,50 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
   const [capsSearch, setCapsSearch] = useState('');
   const [bulkOpen, setBulkOpen] = useState<'users' | 'caps' | null>(null);
   const [bulkError, setBulkError] = useState<string | null>(null);
+  // "Give each ticked user a spare number from the site's ranges" (BuildService.assignSpareNumbers), and the question asked when the
+  // site has too few spare numbers - the fields to set wait with it, so going on applies both.
+  const [giveSpare, setGiveSpare] = useState(false);
+  const [shortfall, setShortfall] = useState<{ total: number; canGive: number; without: number; patch: Record<string, unknown> } | null>(null);
+  useEffect(() => {
+    setGiveSpare(false);
+    setShortfall(null);
+    setBulkError(null);
+  }, [bulkOpen]);
   const bulkSave = useMutation({
-    mutationFn: ({ kind, ids, patch }: { kind: 'users' | 'caps'; ids: string[]; patch: Record<string, unknown> }) =>
-      api<{ updated: number }>(`${base}/${kind}/bulk`, { method: 'PATCH', body: JSON.stringify({ ids, patch }) }),
-    onSuccess: (_, vars) => {
-      setBulkOpen(null);
-      setBulkError(null);
-      if (vars.kind === 'users') setUsersSelected(new Set());
-      else setCapsSelected(new Set());
-      qc.invalidateQueries({ queryKey: [vars.kind, tid, siteId] });
-      qc.invalidateQueries({ queryKey: ['build-summary', tid] });
+    mutationFn: async ({ kind, ids, patch, spare, confirmShortfall }: { kind: 'users' | 'caps'; ids: string[]; patch: Record<string, unknown>; spare: boolean; confirmShortfall?: boolean }) => {
+      // Numbers first: refused (someone already has one) or stopped to ask, nothing else has changed yet.
+      let numbers: BuildAssignSpareNumbersResult | null = null;
+      if (spare) {
+        numbers = await api<BuildAssignSpareNumbersResult>(`${base}/${kind}/assign-spare-numbers`, {
+          method: 'POST',
+          body: JSON.stringify({ ids, confirmShortfall }),
+        });
+        if (numbers.status === 'shortfall') return { kind, numbers, patch };
+      }
+      if (Object.keys(patch).length > 0) await api<{ updated: number }>(`${base}/${kind}/bulk`, { method: 'PATCH', body: JSON.stringify({ ids, patch }) });
+      return { kind, numbers, patch };
     },
-    onError: (e) => setBulkError(e instanceof ApiError ? e.message : 'Bulk update failed'),
+    onSuccess: ({ kind, numbers, patch }) => {
+      if (numbers?.status === 'shortfall') {
+        setBulkError(null);
+        setShortfall({ total: numbers.total, canGive: numbers.canGive, without: numbers.without, patch });
+        return;
+      }
+      setBulkOpen(null);
+      if (kind === 'users') setUsersSelected(new Set());
+      else setCapsSelected(new Set());
+      qc.invalidateQueries({ queryKey: [kind, tid, siteId] });
+      qc.invalidateQueries({ queryKey: ['build-summary', tid] });
+      qc.invalidateQueries({ queryKey: ['build-avail-numbers'] });
+      if (numbers?.status === 'done') {
+        const said = spareNumbersDone(numbers, kind);
+        notify(said.title, { body: said.body, intent: said.body ? 'warning' : 'success' });
+      }
+    },
+    onError: (e) => {
+      setShortfall(null);
+      setBulkError(e instanceof ApiError ? e.message : 'Bulk update failed');
+    },
   });
 
   // Calling policy map + templates - see CallingPolicyMapDialog/TemplatesDialog below.
@@ -574,8 +609,36 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
         onSave={(patch) => {
           if (!bulkOpen) return;
           const ids = [...(bulkOpen === 'caps' ? capsSelected : usersSelected)];
-          bulkSave.mutate({ kind: bulkOpen, ids, patch });
+          bulkSave.mutate({ kind: bulkOpen, ids, patch, spare: giveSpare });
         }}
+        extra={
+          bulkOpen && canWrite ? (
+            <Checkbox
+              style={{ marginTop: 12 }}
+              checked={giveSpare}
+              disabled={bulkSave.isPending || !!shortfall}
+              onChange={(_, d) => {
+                setGiveSpare(!!d.checked);
+                setBulkError(null);
+              }}
+              label={spareNumbersLabel(bulkOpen)}
+            />
+          ) : null
+        }
+        extraSet={giveSpare}
+        confirm={
+          shortfall && bulkOpen
+            ? {
+                message: shortfallMessage(shortfall, bulkOpen),
+                label: shortfallConfirmLabel(shortfall),
+                onCancel: () => setShortfall(null),
+                onConfirm: () => {
+                  const ids = [...(bulkOpen === 'caps' ? capsSelected : usersSelected)];
+                  bulkSave.mutate({ kind: bulkOpen, ids, patch: shortfall.patch, spare: true, confirmShortfall: true });
+                },
+              }
+            : null
+        }
       />
 
       <CallingPolicyMapDialog
