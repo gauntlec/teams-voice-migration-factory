@@ -51,6 +51,7 @@ import { identitySkipReasons, rejectedNumberChanges } from './validate-rows';
 import { audioImportMap } from './voice-audio';
 import { e911RowLocations, planE911SiteCalls } from './e911-deploy';
 import { siteVoiceAppNeeds } from './voice-app-needs';
+import { numberHandoffsFor } from './number-handoff';
 
 export type DeploymentSheetName = 'emergency' | 'users' | 'caps' | 'resource_accounts' | 'shared_calling_policies' | 'call_queues' | 'auto_attendants';
 type SheetName = DeploymentSheetName;
@@ -202,6 +203,11 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
     }
   }
 
+  // Users, common area phones and resource accounts are listed together, in the order a run deploys them: a row giving up a number
+  // another row takes goes first, and a row whose number is still held by someone else is held back (number-handoff.ts).
+  const identityOut: DeploymentPreviewRow[] = [];
+  const handoffRows: { id: string; objectType: 'user' | 'cap' | 'resource_account'; upn: string; calls: CmdletInvocation[]; skipped: boolean }[] = [];
+
   if (sheets.includes('users') || sheets.includes('caps')) {
     for (const [sheet, table, objectType] of [
       ['users', 'build_users', 'user'],
@@ -251,11 +257,12 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
         // the number a deployment would assign: none, when the engineer rejected the change
         const warnings = identityRowWarnings({ e164: kept ? null : row.e164, number_type: row.number_type, policies });
         const skipped = skipReasons.get(row.id) ?? [];
+        handoffRows.push({ id: row.id, objectType, upn: row.upn, calls, skipped: skipped.length > 0 });
         // Nothing to send and nothing else to say: a rejected number change on its own is "no change", so the row is not listed
         // (it used to be, with an empty Commands cell). The Drift view still lists it as a difference kept on purpose.
         if (calls.length === 0 && warnings.length === 0 && skipped.length === 0) continue;
         if (kept) warnings.push(kept.live ? `The change to ${kept.designed} was rejected: the number stays as it is in Teams (${kept.live}).` : `The change to ${kept.designed} was rejected: no number is assigned.`);
-        out.push({
+        identityOut.push({
           rowId: row.id,
           objectType,
           upn: row.upn,
@@ -297,8 +304,9 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
         liveState.get(row.upn.toLowerCase()),
       );
       const warnings = resourceAccountRowWarnings({ phone_number: row.phone_number, number_type: row.number_type });
+      handoffRows.push({ id: row.id, objectType: 'resource_account', upn: row.upn, calls, skipped: false });
       if (calls.length === 0 && warnings.length === 0) continue;
-      out.push({
+      identityOut.push({
         rowId: row.id,
         objectType: 'resource_account',
         upn: row.upn,
@@ -309,6 +317,19 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
       });
     }
   }
+
+  if (handoffRows.length) {
+    const handoffs = await numberHandoffsFor(s, query.siteId, handoffRows);
+    const position = new Map(handoffs.order.map((id, i) => [id, i]));
+    identityOut.sort((a, b) => (position.get(a.rowId) ?? 0) - (position.get(b.rowId) ?? 0));
+    for (const row of identityOut) {
+      const held = handoffs.held.get(row.rowId);
+      if (held) row.skipReasons = [...(row.skipReasons ?? []), held];
+      const note = handoffs.notes.get(row.rowId);
+      if (note) row.warnings.push(note);
+    }
+  }
+  out.push(...identityOut);
 
   if (sheets.includes('shared_calling_policies')) {
     let q = s.selectFrom('build_shared_calling_policies').selectAll().where('site_id', '=', query.siteId);

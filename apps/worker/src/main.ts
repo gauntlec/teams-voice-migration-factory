@@ -18,6 +18,7 @@ import {
   resolveLiveIdentityState,
   resolveLiveSharedCallingPolicyState,
   planE911SiteCalls,
+  numberHandoffsFor,
   tenantDb, emailEnabled, webOrigin as resolveWebOrigin, sweepStaffAccess, checkMicrosoftTenant, connectionTenantProblem, customerMicrosoftTenant, WrongMicrosoftTenantError } from '@tvmf/db';
 import { HUB_HEARTBEAT_SECONDS, NOT_DEPLOYED_CMDLET, buildColorRamp, siteContactTargets, type Branding, type DiscoverySiteOverview, type PortDocumentItemSummary } from '@tvmf/shared';
 import {
@@ -52,6 +53,7 @@ import { handleTenantDiscoveryRun, syncTenantGroups } from './discovery/run';
 import { resolveAudioPlaceholders as resolveAudioPlaceholdersFor } from './deployment-audio';
 import { invokeUnlessStopped, RunStopped, stopGuard } from './deployment-stop';
 import { beforeStateResolver, planIdentityRows, planResourceAccountRows, verifyDeployment } from './deployment-verify';
+import { runIdentityRows } from './deployment-identity';
 import { renderEmail } from './mail/templates';
 import type { EmailBranding } from './mail/layout';
 import { resolveMail, sendMail } from './mail/mailer';
@@ -1004,23 +1006,22 @@ async function handleDeploymentRun(job: Job) {
     ...(scope.sheets.includes('resource_accounts') ? await planResourceAccountRows(scoped, scope.siteId, rowFilter) : []),
   ];
   const beforeOf = await beforeStateResolver(scoped, identityRows);
-  for (const row of identityRows) {
-    // Errors are triaged in Design & Build, not here: a row with a blocking problem is left out and the
-    // run carries on with the rest. The reasons go on the record and into the change document.
-    if (row.skipReasons.length) {
-      await recordNotDeployed(row, row.skipReasons.join(' '));
-      continue;
-    }
-    for (const [i, call] of row.calls.entries()) {
-      const result = await runCall(call, beforeOf(row, call));
-      // One failed command stops that user (later commands usually depend on it); the others still deploy.
-      if (result === 'failed' && i < row.calls.length - 1) {
-        const left = row.calls.length - 1 - i;
-        await recordNotDeployed(row, `Stopped after ${call.cmdlet} failed. ${left} later command${left === 1 ? ' was' : 's were'} not run for this ${row.objectType === 'cap' ? 'common area phone' : 'user'}.`);
-        break;
-      }
-    }
-  }
+  // A number still held in Teams by someone else: the row freeing it runs first, or the row wanting it is held back (deployment-identity.ts).
+  const handoffs = await numberHandoffsFor(
+    scoped,
+    scope.siteId,
+    identityRows.map((r) => ({ id: r.id, objectType: r.objectType, upn: r.upn, calls: r.calls, skipped: r.skipReasons.length > 0 })),
+  );
+  await runIdentityRows(identityRows, handoffs, {
+    runCall: async (call, before) => {
+      const failedBefore = failures.length;
+      const result = await runCall(call, before);
+      return { result, message: result === 'failed' ? failures.slice(failedBefore).at(-1)?.message : undefined };
+    },
+    beforeOf,
+    recordNotDeployed,
+    query: (command, params, opts) => exec.query(command, params, opts),
+  });
 
   if (scope.sheets.includes('call_queues')) {
     let q = scoped.selectFrom('build_call_queues').selectAll().where('site_id', '=', scope.siteId);
