@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { BadRequestException, ConflictException, Injectable, Optional, NotFoundException } from '@nestjs/common';
 import { sql, type Kysely, type Selectable } from 'kysely';
 import { assertListQuery, listColumnValues, listOrder, orderByList, whereListFilters, type ListColumns } from '../../common/list-query';
-import { computeSiteDrift, coolingUntil, knownCallQueueGroupIds, makeAutoAttendantTargetResolver, refreshNumberConflict, releasedNumber, resolveLiveNumberTypes, resolvePlannedPolicyNames, siteVoiceAppNeeds, tenantDb, type DB } from '@tvmf/db';
+import { computeSiteDrift, coolingUntil, knownCallQueueGroupIds, linkSiteDataVoiceApp, makeAutoAttendantTargetResolver, refreshNumberConflict, releasedNumber, resolveLiveNumberTypes, resolvePlannedPolicyNames, siteVoiceAppNeeds, tenantDb, type DB } from '@tvmf/db';
 import {
   isPlannedPolicyId,
   nextMigrationWave,
@@ -2216,9 +2216,8 @@ export class BuildService {
       .where('id', 'not in', s.selectFrom('discovery_voice_apps').select('tenant_object_id').where('tenant_object_id', 'is not', null))
       .execute();
     if (candidates.length !== 1) return;
-    await s.updateTable('discovery_voice_apps').set({ tenant_object_id: candidates[0]!.id }).where('id', '=', d.id).execute();
-    await s.updateTable('discovery_flows').set({ tenant_object_id: candidates[0]!.id }).where('voice_app_id', '=', d.id).where('tenant_object_id', 'is', null).execute();
-    d.tenant_object_id = candidates[0]!.id;
+    // the same link a live deployment makes when it creates or finds the voice app (packages/db voice-app-link.ts)
+    if (await linkSiteDataVoiceApp(s, d.id, candidates[0]!.id)) d.tenant_object_id = candidates[0]!.id;
   }
 
   /**

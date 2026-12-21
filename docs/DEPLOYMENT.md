@@ -1,6 +1,7 @@
 # Deployment
 
-Version 1.2, 21 December 2026. 1.2: a number still held by someone else in Teams (warned about, deployed in the right order, or held
+Version 1.3, 21 December 2026. 1.3: what a live run creates or finds is linked to its design straight away (Linking what a run
+creates). 1.2: a number still held by someone else in Teams (warned about, deployed in the right order, or held
 back). 1.1: number changes, Accept and Reject, and picking the person's own number back.
 
 How a Design & Build target configuration gets applied to a customer tenant.
@@ -170,6 +171,47 @@ the matching `caller_id_policy` (a `POLICY_KINDS` entry, deployed via
 - **When the create fails:** the worker records the link as skipped, with the reason, rather than failing it as well.
 - **When the read finds nothing:** the link fails on its own. The queue or attendant stays created, and the next deployment, which then sees it live, links it.
 - **Already in Teams:** a queue or attendant that already exists is linked by its known id, as before.
+
+## Linking what a run creates
+
+Design & Build keeps auto attendants, call queues and resource accounts apart, and matches each to its live Teams object by its
+Teams id or UPN (release 2026.10.38). Before this, a queue or attendant that a live run **created** was only matched to its design
+once Discovery had read it and someone used Add to site. Until then the design and Teams looked unrelated: drift, call flow
+diagrams and handover with nothing live behind them, and the next preview planning `New-CsCallQueue` a second time.
+
+Now a live run links what it creates, and what it finds, straight away (`apps/worker/src/voice-app-link.ts`, with the rules in
+`packages/db/src/voice-app-link.ts`, shared with Populate and Add to site):
+
+1. **Its Teams id from the create itself.** The run keeps what `New-CsCallQueue` / `New-CsAutoAttendant` returns in a session
+   variable and reads its `Identity`. If that isn't there, the new object is looked up by its exact name.
+2. **Read back as Discovery reads it.** The object is read with the same cmdlet and settings a sync uses (`Get-CsCallQueue
+   -Identity`, `Get-CsAutoAttendant -Identity` and the attendant's schedules) and stored in `tenant_objects`, with a history row.
+3. **Linked.** The Design & Build row remembers the Teams id (`teams_identity`, only ever filled in), and the Site Data voice app it
+   came from, and its Call flow, point at the stored object (`tenant_object_id`), exactly as Add to site links them. An object
+   another Site Data voice app already has is never taken.
+
+So the next preview, drift, the call flow diagrams and handover all see the live object, and a later row in the same run can
+transfer to it.
+
+When it can't be done safely, nothing is guessed. The create's line in the run says why ("Created in Teams, but ..."), and the
+change row's `after.link` records it:
+
+- **The read-back fails, or Teams doesn't return it yet:** the Teams id from the create is still kept on the row. A row that
+  remembers a Teams id Discovery has never stored is **held back** from the next preview and run ("was created in Teams by an
+  earlier deployment, but Discovery has not read it yet, so it is not created again"), so a second copy is never made. Run
+  Discovery and it deploys as normal. If the create returned no id either, the line says to run Discovery before deploying again.
+- **Several with that exact name:** all of them are stored, as a sync would store them, and none is linked. The next preview then
+  holds the row back as "already exists in Teams", and the engineer links the right one with Add to site.
+- **The row already deploys to a different Teams object:** left alone.
+- **The run's re-check** (Verifying a deployment, below) reads the new queues and attendants again; one that could not be linked at
+  the time is linked then, when exactly one matches.
+
+**Found, not created.** A queue or attendant the run matched to a live object remembers that object, and its Site Data voice app is
+linked to it if it wasn't. A resource account the run dealt with (Voxshift never creates one live: `New-CsOnlineApplicationInstance`
+waits for licensing) has its Site Data record linked to the discovered account with the same UPN, when exactly one has it. One the
+run changed that Discovery hasn't stored is read back first (`Get-CsOnlineApplicationInstance -Identity`).
+
+**What-If runs never link anything**: nothing was created, and the exported script is unchanged. A re-run links nothing twice.
 
 ## Resource accounts - a genuine two-phase gate
 

@@ -51,6 +51,7 @@ import { identitySkipReasons, rejectedNumberChanges } from './validate-rows';
 import { audioImportMap } from './voice-audio';
 import { e911RowLocations, planE911SiteCalls } from './e911-deploy';
 import { siteVoiceAppNeeds } from './voice-app-needs';
+import { awaitingDiscoveryReason, voiceAppsAwaitingDiscovery } from './voice-app-link';
 import { numberHandoffsFor } from './number-handoff';
 
 export type DeploymentSheetName = 'emergency' | 'users' | 'caps' | 'resource_accounts' | 'shared_calling_policies' | 'call_queues' | 'auto_attendants';
@@ -400,6 +401,7 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
       audioImportMap(s, rows),
       liveVoiceAppNamesInUse(s, 'call_queue', rows.map((r) => r.name)),
     ]);
+    const awaitingDiscovery = await voiceAppsAwaitingDiscovery(s, 'call_queue', rows.filter((r) => !liveQueues.has(r.id)));
     const agentObjectIds = new Map<string, string>();
     for (const [upn, v] of liveIdentity) if (v.objectId) agentObjectIds.set(upn, v.objectId);
     const raObjectIds = new Map<string, string>();
@@ -440,6 +442,10 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
       const live: CallQueueLiveState | undefined = liveQueues.get(row.id);
       if (!live && namesInUse.has(row.name.trim().toLowerCase())) {
         out.push({ rowId: row.id, objectType: 'call_queue', upn: row.name, calls: [], renderedCommands: [], warnings: [], skipReasons: [nameTakenInTeamsReason('call_queue', row.name)], autoIncluded: autoIncluded.has(row.id) });
+        continue;
+      }
+      if (!live && awaitingDiscovery.has(row.id)) {
+        out.push({ rowId: row.id, objectType: 'call_queue', upn: row.name, calls: [], renderedCommands: [], warnings: [], skipReasons: [awaitingDiscoveryReason('call_queue', row.name)], autoIncluded: autoIncluded.has(row.id) });
         continue;
       }
       const calls = planCallQueueRow(planRow, agentObjectIds, raObjectIds, live, audio);
@@ -487,6 +493,7 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
     const deep = await resolveAutoAttendantDeepContext(s, crossRef);
     const liveAutoAttendants = await resolveLiveAutoAttendantState(s, rows, deep);
     const namesInUse = await liveVoiceAppNamesInUse(s, 'auto_attendant', rows.map((r) => r.name));
+    const awaitingDiscovery = await voiceAppsAwaitingDiscovery(s, 'auto_attendant', rows.filter((r) => !liveAutoAttendants.has(r.id)));
 
     const planRows: BuildAutoAttendantRow[] = rows.map((row) => ({
       id: row.id,
@@ -517,6 +524,10 @@ export async function previewSiteChanges(s: Scoped, query: DeploymentPreviewQuer
       const live: AutoAttendantLiveState | undefined = liveAutoAttendants.get(planRow.id);
       if (!live && namesInUse.has(planRow.name.trim().toLowerCase())) {
         out.push({ rowId: planRow.id, objectType: 'auto_attendant', upn: planRow.name, calls: [], renderedCommands: [], warnings: [], skipReasons: [nameTakenInTeamsReason('auto_attendant', planRow.name)], autoIncluded: autoIncluded.has(planRow.id) });
+        continue;
+      }
+      if (!live && awaitingDiscovery.has(planRow.id)) {
+        out.push({ rowId: planRow.id, objectType: 'auto_attendant', upn: planRow.name, calls: [], renderedCommands: [], warnings: [], skipReasons: [awaitingDiscoveryReason('auto_attendant', planRow.name)], autoIncluded: autoIncluded.has(planRow.id) });
         continue;
       }
       const calls = planAutoAttendantRow(planRow, crossRef, raObjectIds, userObjectIds, live, targetNames);

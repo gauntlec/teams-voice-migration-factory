@@ -15,6 +15,9 @@ import {
   resolveLiveCallQueueState,
   liveVoiceAppNamesInUse,
   nameTakenInTeamsReason,
+  voiceAppsAwaitingDiscovery,
+  awaitingDiscoveryReason,
+  linkVoiceAppRowToIdentity,
   resolveLiveIdentityState,
   resolveLiveSharedCallingPolicyState,
   planE911SiteCalls,
@@ -54,6 +57,7 @@ import { resolveAudioPlaceholders as resolveAudioPlaceholdersFor } from './deplo
 import { invokeUnlessStopped, RunStopped, stopGuard } from './deployment-stop';
 import { beforeStateResolver, planIdentityRows, planResourceAccountRows, verifyDeployment } from './deployment-verify';
 import { runIdentityRows } from './deployment-identity';
+import { CREATED_VOICE_APP_VAR, keepCreatedResult, linkCreatedVoiceApp, linkResourceAccountsAfterRun } from './voice-app-link';
 import { renderEmail } from './mail/templates';
 import type { EmailBranding } from './mail/layout';
 import { resolveMail, sendMail } from './mail/mailer';
@@ -895,17 +899,41 @@ async function handleDeploymentRun(job: Job) {
   };
 
   /**
-   * The row remembers the Teams object it deploys to (migration 0096), from the first time it is matched or created, so deleting or
-   * replacing its Site Data entry can't turn it back into a create. Only ever filled in, never changed.
+   * A row matched to its live object remembers it (migration 0096), from the first time it is matched, so deleting or replacing its
+   * Site Data entry can't turn it back into a create; its Site Data voice app is linked to the object too, when it isn't yet
+   * (packages/db voice-app-link.ts). Only ever filled in, never changed. Never in a What-If run.
    */
-  const rememberTeamsIdentity = async (kind: 'call_queue' | 'auto_attendant', rowId: string, identity: string | undefined) => {
-    if (!identity) return;
+  const rememberLiveVoiceApp = async (kind: 'call_queue' | 'auto_attendant', rowId: string, identity: string | undefined) => {
+    if (whatIf || !identity) return;
+    await linkVoiceAppRowToIdentity(scoped, kind, rowId, identity);
+  };
+
+  /** A send to Teams keeps what a create returns, so the new object's Identity can be read straight from it (voice-app-link.ts). */
+  const keepCreated = (call: CmdletInvocation) => keepCreatedResult(call, !whatIf && !teamsReadOnly);
+
+  /**
+   * Just after a live run created a call queue or auto attendant: link it to its design (linkCreatedVoiceApp). When it can't be, the
+   * create's change row says why, so the Live window and the run's results show it. Lets a later row in this same run use it too.
+   */
+  const linkCreated = async (kind: 'call_queue' | 'auto_attendant', rowId: string, name: string, createSeq: number) => {
+    // The create has happened: linking it must never fail the run.
+    const link = await linkCreatedVoiceApp(scoped, exec, { kind, rowId, name, fromVar: CREATED_VOICE_APP_VAR }).catch((e: unknown) => ({
+      linked: false,
+      identity: undefined,
+      siteDataLinked: false,
+      reason: `Created in Teams, but it could not be linked to its design (${String((e as Error)?.message ?? e).slice(0, 200)}). Run Discovery before deploying this site again.`,
+    }));
+    if (link.identity && crossRef) crossRef.set(`${kind}:${rowId}`, link.identity);
     await scoped
-      .updateTable(kind === 'call_queue' ? 'build_call_queues' : 'build_auto_attendants')
-      .set({ teams_identity: identity })
-      .where('id', '=', rowId)
-      .where('teams_identity', 'is', null)
+      .updateTable('deployment_changes')
+      .set({
+        after: sql`after || ${JSON.stringify({ link: { linked: link.linked, identity: link.identity ?? null, siteData: !!link.siteDataLinked } })}::jsonb`,
+        ...(link.reason ? { message: link.reason } : {}),
+      })
+      .where('deployment_id', '=', deploymentId)
+      .where('seq', '=', createSeq)
       .execute();
+    if (!link.linked) console.warn(`deployment ${deploymentId}: ${kind} ${rowId} not linked: ${link.reason}`);
   };
 
   // Built once, up front, whenever either sheet that can reference a
@@ -1023,6 +1051,30 @@ async function handleDeploymentRun(job: Job) {
     query: (command, params, opts) => exec.query(command, params, opts),
   });
 
+  // The resource accounts this run dealt with: each one's Site Data record points at its live account, as Add to site links it
+  // (voice-app-link.ts). Only accounts Teams has, or that this run changed; never in a What-If run. Best-effort.
+  if (!whatIf && scope.sheets.includes('resource_accounts')) {
+    const changed = new Set(
+      (
+        await scoped
+          .selectFrom('deployment_changes')
+          .select('object_id')
+          .where('deployment_id', '=', deploymentId)
+          .where('object_type', '=', 'resource_account')
+          .where('result', '=', 'applied')
+          .execute()
+      ).map((c) => c.object_id),
+    );
+    const raRows = identityRows
+      .filter((r) => r.objectType === 'resource_account' && (r.live || changed.has(r.id)))
+      .map((r) => ({ id: r.id, upn: r.upn, changed: changed.has(r.id) }));
+    if (raRows.length) {
+      await linkResourceAccountsAfterRun(scoped, exec, raRows).catch((e: unknown) => {
+        console.warn(`deployment ${deploymentId}: could not link resource accounts to Site Data`, e);
+      });
+    }
+  }
+
   if (scope.sheets.includes('call_queues')) {
     let q = scoped.selectFrom('build_call_queues').selectAll().where('site_id', '=', scope.siteId);
     if (scope.rowIds?.length) q = q.where('id', 'in', scope.rowIds);
@@ -1047,6 +1099,7 @@ async function handleDeploymentRun(job: Job) {
       audioImportMap(scoped, rows),
       liveVoiceAppNamesInUse(scoped, 'call_queue', rows.map((r) => r.name)),
     ]);
+    const queuesAwaitingDiscovery = await voiceAppsAwaitingDiscovery(scoped, 'call_queue', rows.filter((r) => !liveQueues.has(r.id)));
     const agentObjectIds = new Map<string, string>();
     for (const [upn, v] of liveIdentity) if (v.objectId) agentObjectIds.set(upn, v.objectId);
     const raObjectIds = new Map<string, string>();
@@ -1060,7 +1113,11 @@ async function handleDeploymentRun(job: Job) {
         await recordNotDeployed({ objectType: 'call_queue', id: row.id, upn: row.name }, nameTakenInTeamsReason('call_queue', row.name));
         continue;
       }
-      if (!whatIf) await rememberTeamsIdentity('call_queue', row.id, liveQueue?.identity || undefined);
+      if (!liveQueue && queuesAwaitingDiscovery.has(row.id)) {
+        await recordNotDeployed({ objectType: 'call_queue', id: row.id, upn: row.name }, awaitingDiscoveryReason('call_queue', row.name));
+        continue;
+      }
+      await rememberLiveVoiceApp('call_queue', row.id, liveQueue?.identity || undefined);
       const calls = planCallQueueRow(
         {
           id: row.id,
@@ -1085,7 +1142,7 @@ async function handleDeploymentRun(job: Job) {
         liveQueue,
         audio,
       );
-      let created = false;
+      let createdSeq: number | undefined;
       let createFailed = false;
       for (const planned of calls) {
         if (createFailed && linksNewObject(planned)) {
@@ -1093,7 +1150,9 @@ async function handleDeploymentRun(job: Job) {
           continue;
         }
         // Redirect audio prompts not yet in Teams are imported first, in this run (they must be used within 48 hours).
-        const { call, imported } = await resolveAudioPlaceholders(planned);
+        const resolved = await resolveAudioPlaceholders(planned);
+        const { imported } = resolved;
+        const call = keepCreated(resolved.call);
         const result = await runCall(call).catch(async (e: unknown) => {
           // Stopped before the queue command went out: the prompts just imported will never be used, so forget them too.
           if (e instanceof RunStopped && imported.length) await scoped.updateTable('voice_audio_files').set({ teams_audio_file_id: null, imported_at: null }).where('id', 'in', imported).execute();
@@ -1101,13 +1160,12 @@ async function handleDeploymentRun(job: Job) {
         });
         // An import the queue never took would be deleted by Teams: forget it so the next run imports again.
         if (result !== 'applied' && imported.length) await scoped.updateTable('voice_audio_files').set({ teams_audio_file_id: null, imported_at: null }).where('id', 'in', imported).execute();
-        if (call.cmdlet === 'New-CsCallQueue' && result === 'applied') created = true;
+        if (call.cmdlet === 'New-CsCallQueue' && result === 'applied') createdSeq = seq;
         if (call.cmdlet === 'New-CsCallQueue' && result === 'failed') createFailed = true;
       }
-      // See refreshCrossRefEntry - lets an Auto Attendant deployed later in
-      // THIS run transfer to a queue this run just created, instead of
-      // waiting for a Discovery sync.
-      if (created && crossRef) await rememberTeamsIdentity('call_queue', row.id, await refreshCrossRefEntry(crossRef, 'call_queue', row.id, row.name));
+      // Linked to its design straight away, so the next preview, drift, call flow diagrams and handover see it (and an Auto
+      // Attendant deployed later in THIS run can transfer to it) without waiting for a Discovery sync.
+      if (createdSeq !== undefined) await linkCreated('call_queue', row.id, row.name, createdSeq);
     }
   }
 
@@ -1163,13 +1221,18 @@ async function handleDeploymentRun(job: Job) {
     const targetNames = await buildAutoAttendantTargetNames(scoped, scope.siteId);
     const sendsToTeams = !whatIf && !teamsReadOnly;
     const aaNamesInUse = await liveVoiceAppNamesInUse(scoped, 'auto_attendant', planRows.map((r) => r.name));
+    const aasAwaitingDiscovery = await voiceAppsAwaitingDiscovery(scoped, 'auto_attendant', rows.filter((r) => !liveAutoAttendants.has(r.id)));
     for (const planRow of planRows) {
       const liveAa = liveAutoAttendants.get(planRow.id);
       if (!liveAa && aaNamesInUse.has(planRow.name.trim().toLowerCase())) {
         await recordNotDeployed({ objectType: 'auto_attendant', id: planRow.id, upn: planRow.name }, nameTakenInTeamsReason('auto_attendant', planRow.name));
         continue;
       }
-      if (!whatIf) await rememberTeamsIdentity('auto_attendant', planRow.id, liveAa?.identity || undefined);
+      if (!liveAa && aasAwaitingDiscovery.has(planRow.id)) {
+        await recordNotDeployed({ objectType: 'auto_attendant', id: planRow.id, upn: planRow.name }, awaitingDiscoveryReason('auto_attendant', planRow.name));
+        continue;
+      }
+      await rememberLiveVoiceApp('auto_attendant', planRow.id, liveAa?.identity || undefined);
       if (sendsToTeams) {
         // Discovery may not have seen a queue deployed since its last read: ask Teams before deciding it isn't there.
         for (const ref of collectAutoAttendantVoiceAppRefs(planRow)) {
@@ -1185,21 +1248,20 @@ async function handleDeploymentRun(job: Job) {
         }
       }
       const calls = planAutoAttendantRow(planRow, crossRef!, raObjectIds, userObjectIds, liveAutoAttendants.get(planRow.id), targetNames);
-      let created = false;
+      let createdSeq: number | undefined;
       let createFailed = false;
-      for (const call of calls) {
+      for (const planned of calls) {
+        const call = keepCreated(planned);
         if (createFailed && linksNewObject(call)) {
           await record(call, { result: 'skipped', before: {}, after: {}, message: 'Not linked: the auto attendant was not created, so there is nothing to link the resource account to yet.' });
           continue;
         }
         const result = await runCall(call);
-        if (call.cmdlet === 'New-CsAutoAttendant' && result === 'applied') created = true;
+        if (call.cmdlet === 'New-CsAutoAttendant' && result === 'applied') createdSeq = seq;
         if (call.cmdlet === 'New-CsAutoAttendant' && result === 'failed') createFailed = true;
       }
-      // See refreshCrossRefEntry - lets a later row in this same batch (or a
-      // future sheet, though auto_attendants already runs last) transfer to
-      // the Auto Attendant this run just created.
-      if (created && crossRef) await rememberTeamsIdentity('auto_attendant', planRow.id, await refreshCrossRefEntry(crossRef, 'auto_attendant', planRow.id, planRow.name));
+      // Linked to its design straight away, as a new call queue is above; a later row in this same batch can transfer to it.
+      if (createdSeq !== undefined) await linkCreated('auto_attendant', planRow.id, planRow.name, createdSeq);
     }
   }
 
