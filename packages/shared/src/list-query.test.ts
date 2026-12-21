@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { gatherListFilters, listQueryEntries, nextListSort, withListQuery } from './list-query';
+import { gatherListFilters, LIST_COLUMN_KEY, listQueryEntries, nextListSort, withListQuery } from './list-query';
+import { TENANT_POLICY_TYPES, tenantPolicyColumnKey } from './domain';
 import { buildListQuerySchema, discoveryListQuerySchema } from './dto';
 import { BUILD_VALIDATION_FILTERS, matchesValidationFilter } from './validation-issues';
 import type { BuildRowValidation } from './index';
@@ -82,5 +83,16 @@ describe('Validation filter', () => {
     expect(matchesValidationFilter(twice, 'not_in_tenant')).toBe(false);
     expect(matchesValidationFilter(ok, 'something else')).toBe(false);
     expect(BUILD_VALIDATION_FILTERS.map((f) => f.value)).toEqual(['issues', 'blocking', 'not_in_tenant', 'disabled', 'ok']);
+  });
+});
+
+describe('Discovery policy columns', () => {
+  it('gives every policy type its own column key that a list query accepts', () => {
+    const keys = TENANT_POLICY_TYPES.map(tenantPolicyColumnKey);
+    expect(keys[0]).toBe('policies.teams_calling_policy');
+    expect(tenantPolicyColumnKey('TenantDialPlan')).toBe('policies.tenant_dial_plan');
+    expect(tenantPolicyColumnKey('TeamsIPPhonePolicy')).toBe('policies.teams_ipphone_policy');
+    for (const k of keys) expect(k).toMatch(LIST_COLUMN_KEY);
+    expect(new Set(keys).size).toBe(keys.length);
   });
 });

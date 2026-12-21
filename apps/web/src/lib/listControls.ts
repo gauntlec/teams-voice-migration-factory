@@ -1,4 +1,4 @@
-import { compareSorted, LIST_FILTER_BLANK, LIST_FILTER_NOT_BLANK, type ListFilterKind, type ListFilters, type ListSort, type SortValue } from '@tvmf/shared';
+import { compareSorted, LIST_FILTER_BLANK, LIST_FILTER_NOT_BLANK, listQueryEntries, type ListFilterKind, type ListFilters, type ListSort, type SortValue } from '@tvmf/shared';
 
 /**
  * The plain logic behind every list's sort arrows, column filters and filter chips (components/listControls.tsx). A server-paged list
@@ -68,4 +68,22 @@ export function clientListRows<T>(rows: T[], columns: Record<string, ClientListC
     out = [...out].sort((a, b) => compareSorted(c.value(a), c.value(b), sign));
   }
   return out;
+}
+
+/**
+ * The query string of a server-sorted list (useServerList): the list's own params (type, search, toggles; empty ones left out), then its
+ * sort and column filters, then the page.
+ */
+export function serverListQuery(params: Record<string, string | undefined>, sort: ListSort | null, filters: ListFilters, page?: number, limit?: number): string {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v) qs.set(k, v);
+  for (const [k, v] of listQueryEntries(sort, filters)) qs.append(k, v);
+  if (page) qs.set('page', String(page));
+  if (limit) qs.set('limit', String(limit));
+  return qs.toString();
+}
+
+/** The query for one choice filter's values: the list's params and every other filter (not the column's own), and the column. */
+export function columnValuesQuery(params: Record<string, string | undefined>, filters: ListFilters, column: string): string {
+  return serverListQuery({ ...params, column }, null, setFilterValues(filters, column, []));
 }

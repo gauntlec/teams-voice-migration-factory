@@ -4,6 +4,7 @@ import {
   startConnectionSchema,
   tenantDiscoverySettingsSchema,
   tenantDiscoveryStartSchema,
+  tenantColumnValuesQuerySchema,
   tenantGroupsQuerySchema,
   tenantObjectsQuerySchema,
   tenantResourceAccountsImportSchema,
@@ -14,6 +15,7 @@ import {
   tenantUsersImportSchema,
   type TenantDiscoverySettingsInput,
   type TenantDiscoveryStartInput,
+  type TenantColumnValuesQuery,
   type TenantGroupsQuery,
   type TenantObjectsQuery,
   type TenantResourceAccountsImportInput,
@@ -169,6 +171,16 @@ export class TenantDiscoveryController {
   @RequirePermission('tenantdiscovery:read')
   summary(@TenantCtx() t: TenantContext, @CurrentUser() user: AuthedUser) {
     return this.svc.summary(t, user);
+  }
+
+  /**
+   * The values in use in one column of a Discovery list (its filter's choice list), given the list's search and other filters:
+   * `column-values/users?column=account_type`. Lists: users, objects (with `type`), policies, changes (with `runId`), groups.
+   */
+  @Get('column-values/:list')
+  @RequirePermission('tenantdiscovery:read')
+  columnValues(@TenantCtx() t: TenantContext, @Param('list') list: string, @Query(new ZodBody(tenantColumnValuesQuerySchema)) q: TenantColumnValuesQuery) {
+    return this.svc.columnValues(t, list, q);
   }
 
   @Get('objects')

@@ -120,18 +120,20 @@ export function Discovery() {
           base={base}
           type="phone_number"
           columns={[
-            { label: 'Number', render: (o) => o.object_key },
-            { label: 'Type', render: (o) => str(o, 'NumberType') },
+            { label: 'Number', render: (o) => o.object_key, key: 'object_key', filter: 'text' },
+            { label: 'Type', render: (o) => str(o, 'NumberType'), key: 'data.number_type', filter: 'choice' },
             {
               label: 'Assigned to',
+              key: 'data.assigned_to',
+              filter: 'text',
               render: (o) => {
                 const who = o.data.AssignedTo as { upn?: string | null; displayName?: string | null; kind?: string } | undefined;
                 if (who) return `${who.displayName ?? who.upn ?? '—'}${who.upn && who.displayName ? ` (${who.upn})` : ''}`;
                 return str(o, 'AssignedPstnTargetId') === '—' ? '—' : `${str(o, 'AssignedPstnTargetId').slice(0, 8)}… (not in this run)`;
               },
             },
-            { label: 'Status', render: (o) => str(o, 'ActivationState') },
-            { label: 'Country', render: (o) => str(o, 'IsoCountryCode') },
+            { label: 'Status', render: (o) => str(o, 'ActivationState'), key: 'data.activation_state', filter: 'choice' },
+            { label: 'Country', render: (o) => str(o, 'IsoCountryCode'), key: 'data.iso_country_code', filter: 'choice' },
           ]}
         />
       )}
@@ -140,30 +142,30 @@ export function Discovery() {
 
       {tab === 'voice_routing' && (
         <>
-          <ObjectsTable base={base} type="pstn_gateway" columns={[{ label: 'FQDN', render: (o) => o.object_key }, { label: 'Enabled', render: (o) => str(o, 'Enabled') }, { label: 'Port', render: (o) => str(o, 'SipSignalingPort') }]} />
-          <ObjectsTable base={base} type="pstn_usage" columns={[{ label: 'Usage', render: (o) => o.object_key }]} />
-          <ObjectsTable base={base} type="voice_route" columns={[{ label: 'Route', render: (o) => o.object_key }, { label: 'Pattern', render: (o) => str(o, 'NumberPattern') }, { label: 'Gateways', render: (o) => str(o, 'OnlinePstnGatewayList') }, { label: 'Usages', render: (o) => str(o, 'OnlinePstnUsages') }]} />
+          <ObjectsTable base={base} type="pstn_gateway" columns={[{ label: 'FQDN', render: (o) => o.object_key, key: 'object_key', filter: 'text' }, { label: 'Enabled', render: (o) => str(o, 'Enabled'), key: 'data.enabled', filter: 'choice' }, { label: 'Port', render: (o) => str(o, 'SipSignalingPort'), key: 'data.sip_signaling_port', filter: 'choice' }]} />
+          <ObjectsTable base={base} type="pstn_usage" columns={[{ label: 'Usage', render: (o) => o.object_key, key: 'object_key', filter: 'text' }]} />
+          <ObjectsTable base={base} type="voice_route" columns={[{ label: 'Route', render: (o) => o.object_key, key: 'object_key', filter: 'text' }, { label: 'Pattern', render: (o) => str(o, 'NumberPattern'), key: 'data.number_pattern', filter: 'text' }, { label: 'Gateways', render: (o) => str(o, 'OnlinePstnGatewayList'), key: 'data.online_pstn_gateway_list', filter: 'text' }, { label: 'Usages', render: (o) => str(o, 'OnlinePstnUsages'), key: 'data.online_pstn_usages', filter: 'text' }]} />
         </>
       )}
 
       {tab === 'emergency' && (
         <>
-          <ObjectsTable base={base} type="emergency_location" columns={[{ label: 'Location', render: (o) => o.display_name ?? o.object_key }, { label: 'Address', render: (o) => [o.data.HouseNumber, o.data.StreetName].filter((v) => v != null && v !== '').join(' ') || '—' }, { label: 'City', render: (o) => str(o, 'City') }, { label: 'Country', render: (o) => str(o, 'CountryOrRegion') }]} />
-          <ObjectsTable base={base} type="civic_address" columns={[{ label: 'Address', render: (o) => o.display_name ?? o.object_key }, { label: 'City', render: (o) => str(o, 'City') }, { label: 'Validated', render: (o) => str(o, 'ValidationStatus') }]} />
+          <ObjectsTable base={base} type="emergency_location" columns={[{ label: 'Location', render: (o) => o.display_name ?? o.object_key, key: 'display_name', filter: 'text' }, { label: 'Address', render: (o) => [o.data.HouseNumber, o.data.StreetName].filter((v) => v != null && v !== '').join(' ') || '—', key: 'data.address', filter: 'text' }, { label: 'City', render: (o) => str(o, 'City'), key: 'data.city', filter: 'text' }, { label: 'Country', render: (o) => str(o, 'CountryOrRegion'), key: 'data.country_or_region', filter: 'choice' }]} />
+          <ObjectsTable base={base} type="civic_address" columns={[{ label: 'Address', render: (o) => o.display_name ?? o.object_key, key: 'display_name', filter: 'text' }, { label: 'City', render: (o) => str(o, 'City'), key: 'data.city', filter: 'text' }, { label: 'Validated', render: (o) => str(o, 'ValidationStatus'), key: 'data.validation_status', filter: 'choice' }]} />
           {/* E911 C4: what dynamic emergency calling uses to find where a Teams client is */}
-          <ObjectsTable base={base} type="lis_subnet" columns={[{ label: 'Subnet', render: (o) => o.object_key }, { label: 'Location ID', render: (o) => str(o, 'LocationId') }, { label: 'Description', render: (o) => str(o, 'Description') }]} />
-          <ObjectsTable base={base} type="lis_wireless_access_point" columns={[{ label: 'BSSID', render: (o) => o.object_key }, { label: 'Location ID', render: (o) => str(o, 'LocationId') }, { label: 'Description', render: (o) => str(o, 'Description') }]} />
-          <ObjectsTable base={base} type="lis_switch" columns={[{ label: 'Chassis ID', render: (o) => o.object_key }, { label: 'Location ID', render: (o) => str(o, 'LocationId') }, { label: 'Description', render: (o) => str(o, 'Description') }]} />
-          <ObjectsTable base={base} type="lis_port" columns={[{ label: 'Switch | port', render: (o) => o.object_key }, { label: 'Location ID', render: (o) => str(o, 'LocationId') }, { label: 'Description', render: (o) => str(o, 'Description') }]} />
-          <ObjectsTable base={base} type="trusted_ip" columns={[{ label: 'IP address', render: (o) => o.object_key }, { label: 'Mask', render: (o) => str(o, 'MaskBits') }, { label: 'Description', render: (o) => str(o, 'Description') }]} />
+          <ObjectsTable base={base} type="lis_subnet" columns={[{ label: 'Subnet', render: (o) => o.object_key, key: 'object_key', filter: 'text' }, { label: 'Location ID', render: (o) => str(o, 'LocationId'), key: 'data.location_id', filter: 'text' }, { label: 'Description', render: (o) => str(o, 'Description'), key: 'data.description', filter: 'text' }]} />
+          <ObjectsTable base={base} type="lis_wireless_access_point" columns={[{ label: 'BSSID', render: (o) => o.object_key, key: 'object_key', filter: 'text' }, { label: 'Location ID', render: (o) => str(o, 'LocationId'), key: 'data.location_id', filter: 'text' }, { label: 'Description', render: (o) => str(o, 'Description'), key: 'data.description', filter: 'text' }]} />
+          <ObjectsTable base={base} type="lis_switch" columns={[{ label: 'Chassis ID', render: (o) => o.object_key, key: 'object_key', filter: 'text' }, { label: 'Location ID', render: (o) => str(o, 'LocationId'), key: 'data.location_id', filter: 'text' }, { label: 'Description', render: (o) => str(o, 'Description'), key: 'data.description', filter: 'text' }]} />
+          <ObjectsTable base={base} type="lis_port" columns={[{ label: 'Switch | port', render: (o) => o.object_key, key: 'object_key', filter: 'text' }, { label: 'Location ID', render: (o) => str(o, 'LocationId'), key: 'data.location_id', filter: 'text' }, { label: 'Description', render: (o) => str(o, 'Description'), key: 'data.description', filter: 'text' }]} />
+          <ObjectsTable base={base} type="trusted_ip" columns={[{ label: 'IP address', render: (o) => o.object_key, key: 'object_key', filter: 'text' }, { label: 'Mask', render: (o) => str(o, 'MaskBits'), key: 'data.mask_bits', filter: 'choice' }, { label: 'Description', render: (o) => str(o, 'Description'), key: 'data.description', filter: 'text' }]} />
         </>
       )}
 
       {tab === 'voice_apps' && (
         <>
-          <ObjectsTable base={base} type="auto_attendant" flowType="auto_attendant" addToSite={canAdd ? { kind: 'auto_attendant', onAdded: invalidateAll } : undefined} columns={[{ label: 'Name', render: (o) => o.display_name ?? o.object_key }, { label: 'Language', render: (o) => str(o, 'LanguageId') }, { label: 'Time zone', render: (o) => str(o, 'TimeZoneId') }]} />
-          <ObjectsTable base={base} type="call_queue" flowType="call_queue" addToSite={canAdd ? { kind: 'call_queue', onAdded: invalidateAll } : undefined} columns={[{ label: 'Name', render: (o) => o.display_name ?? o.object_key }, { label: 'Routing', render: (o) => str(o, 'RoutingMethod') }, { label: 'Agents', render: (o) => String((o.data.Agents as unknown[] | undefined)?.length ?? '—') }]} />
-          <ObjectsTable base={base} type="schedule" columns={[{ label: 'Name', render: (o) => o.display_name ?? o.object_key }, { label: 'Type', render: (o) => str(o, 'Type') }]} />
+          <ObjectsTable base={base} type="auto_attendant" flowType="auto_attendant" addToSite={canAdd ? { kind: 'auto_attendant', onAdded: invalidateAll } : undefined} columns={[{ label: 'Name', render: (o) => o.display_name ?? o.object_key, key: 'display_name', filter: 'text' }, { label: 'Language', render: (o) => str(o, 'LanguageId'), key: 'data.language_id', filter: 'choice' }, { label: 'Time zone', render: (o) => str(o, 'TimeZoneId'), key: 'data.time_zone_id', filter: 'choice' }]} />
+          <ObjectsTable base={base} type="call_queue" flowType="call_queue" addToSite={canAdd ? { kind: 'call_queue', onAdded: invalidateAll } : undefined} columns={[{ label: 'Name', render: (o) => o.display_name ?? o.object_key, key: 'display_name', filter: 'text' }, { label: 'Routing', render: (o) => str(o, 'RoutingMethod'), key: 'data.routing_method', filter: 'choice' }, { label: 'Agents', render: (o) => String((o.data.Agents as unknown[] | undefined)?.length ?? '—'), key: 'data.agents' }]} />
+          <ObjectsTable base={base} type="schedule" columns={[{ label: 'Name', render: (o) => o.display_name ?? o.object_key, key: 'display_name', filter: 'text' }, { label: 'Type', render: (o) => str(o, 'Type'), key: 'data.type', filter: 'choice' }]} />
         </>
       )}
 

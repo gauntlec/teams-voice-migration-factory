@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { sql, type Kysely } from 'kysely';
+import { sql, type Kysely, type SqlBool } from 'kysely';
 import { customerMicrosoftTenant, forgetMicrosoftTenant, forgetTeamsNumbers, platformDb, siteSuggestions, tenantDb, type DB } from '@tvmf/db';
 import {
   matchSitecodeFromName,
@@ -14,6 +14,7 @@ import {
   type TenantConnectionInfo,
   type TenantDiscoverySummary,
   type TenantEndpoint,
+  type TenantColumnValuesQuery,
   type TenantGroupsQuery,
   type TenantGroupSummary,
   type TenantObjectType,
@@ -39,8 +40,11 @@ import {
   type LiveCallingSettings,
   type VoiceCompareRow,
   type VoiceProfile,
+  LIST_FILTER_BLANK,
+  LIST_FILTER_NOT_BLANK,
 } from '@tvmf/shared';
 import { AuditService } from '../../common/audit.service';
+import { assertListQuery, listColumnValues, listOrder, orderByList, whereListFilters } from '../../common/list-query';
 import { assertNoMaintenanceFreeze, currentMaintenance } from '../../platform-ops/maintenance';
 import type { AuthedUser, TenantContext } from '../../common/request';
 import { InjectDb, type Db } from '../../db/db.module';
@@ -49,6 +53,24 @@ import { DataCollectionService } from '../data-collection/data-collection.servic
 import { assertSiteInScope } from '../data-collection/site-scope';
 import { TelephonyService } from '../data-collection/data-collection.telephony.service';
 import { DeploymentService } from '../deployment/deployment.service';
+import {
+  CHANGE_LIST_COLUMNS,
+  CHANGE_LIST_ORDER,
+  CHANGE_LIST_TIE,
+  GROUP_LIST_COLUMNS,
+  GROUP_LIST_ORDER,
+  GROUP_LIST_TIE,
+  OBJECT_LIST_ORDER,
+  OBJECT_LIST_TIE,
+  objectListColumns,
+  POLICY_LIST_COLUMNS,
+  POLICY_LIST_ORDER,
+  POLICY_LIST_TIE,
+  SITE_FROM_NUMBER,
+  USER_LIST_ORDER,
+  USER_LIST_TIE,
+  userListColumns,
+} from './discovery-lists';
 
 type Scoped = ReturnType<typeof tenantDb>;
 const actorOf = (u: AuthedUser) => ({ id: u.id, email: u.email });
@@ -603,6 +625,18 @@ export class TenantDiscoveryService {
       .executeTakeFirst();
     if (!run) throw new NotFoundException('discovery run not found');
 
+    assertListQuery(CHANGE_LIST_COLUMNS, q);
+    const base = whereListFilters(this.runChangesBase(t, runId, q), CHANGE_LIST_COLUMNS, q.filters);
+    const [{ n }] = await base.select((eb) => eb.fn.countAll<number>().as('n')).execute();
+    const items = (await orderByList(base.selectAll(), listOrder(CHANGE_LIST_COLUMNS, q, CHANGE_LIST_ORDER, CHANGE_LIST_TIE))
+      .limit(q.limit)
+      .offset((q.page - 1) * q.limit)
+      .execute()) as unknown as TenantObjectVersion[];
+    return { items, total: Number(n), page: q.page, limit: q.limit };
+  }
+
+  /** A run's changes before the column filters: the run, the type and the search. */
+  private runChangesBase(t: TenantContext, runId: string, q: TenantObjectsQuery) {
     let base = this.s(t).selectFrom('tenant_object_versions').where('run_id', '=', runId);
     if (q.type) base = base.where('object_type', '=', q.type);
     if (q.q) {
@@ -611,15 +645,7 @@ export class TenantDiscoveryService {
         eb.or([eb('object_key', 'ilike', like), eb('display_name', 'ilike', like)]),
       );
     }
-    const [{ n }] = await base.select((eb) => eb.fn.countAll<number>().as('n')).execute();
-    const items = (await base
-      .selectAll()
-      .orderBy('object_type')
-      .orderBy(sql`coalesce(display_name, object_key)`)
-      .limit(q.limit)
-      .offset((q.page - 1) * q.limit)
-      .execute()) as unknown as TenantObjectVersion[];
-    return { items, total: Number(n), page: q.page, limit: q.limit };
+    return base;
   }
 
   /* =============================== purge =============================== */
@@ -834,6 +860,37 @@ export class TenantDiscoveryService {
   /* =============================== objects =============================== */
 
   async listObjects(t: TenantContext, q: TenantObjectsQuery): Promise<Paginated<unknown>> {
+    const columns = objectListColumns(t.schema);
+    assertListQuery(columns, q);
+    const base = whereListFilters(this.objectsBase(t, q), columns, q.filters);
+    const [{ n }] = await base.select((eb) => eb.fn.countAll<number>().as('n')).execute();
+    const items = await orderByList(
+      base
+        .select([
+          'o.id',
+          'o.object_type',
+          'o.object_key',
+          'o.display_name',
+          'o.data',
+          'o.first_seen_run_id',
+          'o.last_seen_run_id',
+          'o.discovered_at',
+          'o.removed_at',
+          'ds.id as site_id',
+          'ds.sitecode as site_code',
+          'ds.name as site_name',
+        ])
+        .select(sql<boolean>`(va.id is not null or ra.id is not null)`.as('in_site_data')),
+      listOrder(columns, q, OBJECT_LIST_ORDER, OBJECT_LIST_TIE),
+    )
+      .limit(q.limit)
+      .offset((q.page - 1) * q.limit)
+      .execute();
+    return { items: await this.withLastSeen(t, items), total: Number(n), page: q.page, limit: q.limit };
+  }
+
+  /** An object list before its column filters: the type, removed or not, and the search. */
+  private objectsBase(t: TenantContext, q: TenantObjectsQuery) {
     let base = this.s(t)
       .selectFrom('tenant_objects as o')
       // Which Site Data site (if any) each voice app / resource account is already on, so Discovery shows the site instead of "Add to site".
@@ -854,29 +911,7 @@ export class TenantDiscoveryService {
         ]),
       );
     }
-    const [{ n }] = await base.select((eb) => eb.fn.countAll<number>().as('n')).execute();
-    const items = await base
-      .select([
-        'o.id',
-        'o.object_type',
-        'o.object_key',
-        'o.display_name',
-        'o.data',
-        'o.first_seen_run_id',
-        'o.last_seen_run_id',
-        'o.discovered_at',
-        'o.removed_at',
-        'ds.id as site_id',
-        'ds.sitecode as site_code',
-        'ds.name as site_name',
-      ])
-      .select(sql<boolean>`(va.id is not null or ra.id is not null)`.as('in_site_data'))
-      .orderBy('o.object_type')
-      .orderBy(sql`coalesce(o.display_name, o.object_key)`)
-      .limit(q.limit)
-      .offset((q.page - 1) * q.limit)
-      .execute();
-    return { items: await this.withLastSeen(t, items), total: Number(n), page: q.page, limit: q.limit };
+    return base;
   }
 
   async getObject(t: TenantContext, id: string) {
@@ -911,6 +946,78 @@ export class TenantDiscoveryService {
   /* ================================ users ================================ */
 
   async listUsers(t: TenantContext, q: TenantObjectsQuery): Promise<Paginated<unknown>> {
+    const columns = userListColumns(t.schema);
+    assertListQuery(columns, q);
+    const base = await this.usersFiltered(t, q);
+    const [{ n }] = await base.select((eb) => eb.fn.count<number>('u.id').as('n')).execute();
+    const items = await orderByList(
+      base.select([...USER_COLS, 'd.id as discovery_user_id']).select(sql<string | null>`${columns.number_type!.sql}`.as('number_type')),
+      listOrder(columns, q, USER_LIST_ORDER, USER_LIST_TIE),
+    )
+      .limit(q.limit)
+      .offset((q.page - 1) * q.limit)
+      .execute();
+    return { items, total: Number(n), page: q.page, limit: q.limit };
+  }
+
+  /** The Users list with every filter applied: its own (usersBase), the column filters and the site its number points at. `except` leaves one column out. */
+  private async usersFiltered(t: TenantContext, q: TenantObjectsQuery, except?: string) {
+    let base = whereListFilters(this.usersBase(t, q), userListColumns(t.schema), q.filters, except);
+    const wanted = except === SITE_FROM_NUMBER ? undefined : q.filters?.[SITE_FROM_NUMBER];
+    if (wanted?.length) base = base.where(await this.siteFromNumberCondition(t, wanted));
+    return base;
+  }
+
+  /**
+   * Which accounts' numbers point at the wanted sites (the "Site (from number)" column). That is worked out in code from the number
+   * ranges (site-suggestions.ts), only for accounts that have a number, so it is a short list of ids however big the tenant is.
+   */
+  private async siteFromNumberCondition(t: TenantContext, wanted: string[]) {
+    const sites = await this.accountSiteCodes(t);
+    const plain = wanted.filter((v) => v !== LIST_FILTER_BLANK && v !== LIST_FILTER_NOT_BLANK);
+    const hits = [...sites].filter(([, codes]) => wanted.includes(LIST_FILTER_NOT_BLANK) || codes.some((c) => plain.includes(c))).map(([id]) => id);
+    const parts = [sql<SqlBool>`u.id = any(${sql.val(hits)}::uuid[])`];
+    if (wanted.includes(LIST_FILTER_BLANK)) parts.push(sql<SqlBool>`not (u.id = any(${sql.val([...sites.keys()])}::uuid[]))`);
+    return parts.length === 1 ? parts[0]! : sql<SqlBool>`(${sql.join(parts, sql` or `)})`;
+  }
+
+  /** The site(s) each account's number points at, as the Users list's "Site (from number)" column shows them (getSiteSuggestions). */
+  private async accountSiteCodes(t: TenantContext): Promise<Map<string, string[]>> {
+    const { items, mixed } = await this.getSiteSuggestions(t);
+    const out = new Map<string, string[]>();
+    for (const i of items) if (i.kind === 'account') out.set(i.id, [i.sitecode]);
+    for (const m of mixed) if (m.kind === 'account' && !out.has(m.id)) out.set(m.id, m.sitecodes);
+    return out;
+  }
+
+  /** The values in use in one column of a Discovery list (its filter's choice list), given the list's search and other filters. */
+  async columnValues(t: TenantContext, list: string, q: TenantColumnValuesQuery) {
+    switch (list) {
+      case 'users': {
+        const columns = userListColumns(t.schema);
+        if (q.column === SITE_FROM_NUMBER) {
+          const codes = new Set([...(await this.accountSiteCodes(t)).values()].flat());
+          return { values: [...codes].sort(), more: false };
+        }
+        return listColumnValues(await this.usersFiltered(t, q, q.column), columns, q.column);
+      }
+      case 'objects': {
+        const columns = objectListColumns(t.schema);
+        return listColumnValues(whereListFilters(this.objectsBase(t, q), columns, q.filters, q.column), columns, q.column);
+      }
+      case 'policies':
+        return listColumnValues(whereListFilters(this.policiesBase(t, q), POLICY_LIST_COLUMNS, q.filters, q.column), POLICY_LIST_COLUMNS, q.column);
+      case 'changes':
+        if (!q.runId) throw new BadRequestException('Say which run (runId).');
+        return listColumnValues(whereListFilters(this.runChangesBase(t, q.runId, q), CHANGE_LIST_COLUMNS, q.filters, q.column), CHANGE_LIST_COLUMNS, q.column);
+      case 'groups':
+        return listColumnValues(whereListFilters(this.groupsBase(t, q), GROUP_LIST_COLUMNS, q.filters, q.column), GROUP_LIST_COLUMNS, q.column);
+    }
+    throw new BadRequestException('This list has no column values.');
+  }
+
+  /** The Users list before its column filters: removed and disabled accounts, Enterprise Voice, account type and the search. */
+  private usersBase(t: TenantContext, q: TenantObjectsQuery) {
     let base = this.s(t)
       .selectFrom('tenant_users as u')
       .leftJoin('discovery_users as d', 'd.tenant_user_id', 'u.id');
@@ -930,18 +1037,7 @@ export class TenantDiscoveryService {
         ]),
       );
     }
-    const [{ n }] = await base.select((eb) => eb.fn.count<number>('u.id').as('n')).execute();
-    // real, voice-enabled users first; leavers / ineligible accounts sink to the end
-    const items = await base
-      .select([...USER_COLS, 'd.id as discovery_user_id'])
-      .orderBy(sql`(u.account_type = 'User')`, 'desc')
-      .orderBy('u.enterprise_voice_enabled', 'desc')
-      .orderBy('u.display_name')
-      .orderBy('u.upn')
-      .limit(q.limit)
-      .offset((q.page - 1) * q.limit)
-      .execute();
-    return { items, total: Number(n), page: q.page, limit: q.limit };
+    return base;
   }
 
   /* ================================ groups ================================ */
@@ -956,6 +1052,18 @@ export class TenantDiscoveryService {
    * typeahead and Discovery's paginated "M365 groups" tab.
    */
   async listGroups(t: TenantContext, q: TenantGroupsQuery): Promise<Paginated<TenantGroupSummary>> {
+    assertListQuery(GROUP_LIST_COLUMNS, q);
+    const base = whereListFilters(this.groupsBase(t, q), GROUP_LIST_COLUMNS, q.filters);
+    const [{ n }] = await base.select((eb) => eb.fn.countAll<number>().as('n')).execute();
+    const items = await orderByList(base.selectAll(), listOrder(GROUP_LIST_COLUMNS, q, GROUP_LIST_ORDER, GROUP_LIST_TIE))
+      .limit(q.limit)
+      .offset((q.page - 1) * q.limit)
+      .execute();
+    return { items, total: Number(n), page: q.page, limit: q.limit };
+  }
+
+  /** The groups list before its column filters: the search. */
+  private groupsBase(t: TenantContext, q: Pick<TenantGroupsQuery, 'q'>) {
     let base = this.s(t).selectFrom('tenant_groups');
     const term = q.q?.trim();
     if (term && GROUP_ID.test(term)) {
@@ -968,14 +1076,7 @@ export class TenantDiscoveryService {
         eb.or([eb('display_name', 'ilike', like), eb('mail', 'ilike', like), eb('object_id', 'ilike', like)]),
       );
     }
-    const [{ n }] = await base.select((eb) => eb.fn.countAll<number>().as('n')).execute();
-    const items = await base
-      .selectAll()
-      .orderBy('display_name')
-      .limit(q.limit)
-      .offset((q.page - 1) * q.limit)
-      .execute();
-    return { items, total: Number(n), page: q.page, limit: q.limit };
+    return base;
   }
 
   /**
@@ -1096,6 +1197,18 @@ export class TenantDiscoveryService {
   /* =============================== policies =============================== */
 
   async listPolicies(t: TenantContext, q: TenantObjectsQuery): Promise<Paginated<unknown>> {
+    assertListQuery(POLICY_LIST_COLUMNS, q);
+    const base = whereListFilters(this.policiesBase(t, q), POLICY_LIST_COLUMNS, q.filters);
+    const [{ n }] = await base.select((eb) => eb.fn.countAll<number>().as('n')).execute();
+    const items = await orderByList(base.selectAll(), listOrder(POLICY_LIST_COLUMNS, q, POLICY_LIST_ORDER, POLICY_LIST_TIE))
+      .limit(q.limit)
+      .offset((q.page - 1) * q.limit)
+      .execute();
+    return { items, total: Number(n), page: q.page, limit: q.limit };
+  }
+
+  /** The Policies list before its column filters: removed or not, the type and the search. */
+  private policiesBase(t: TenantContext, q: TenantObjectsQuery) {
     let base = this.s(t).selectFrom('tenant_policies');
     if (!q.includeRemoved) base = base.where('removed_at', 'is', null);
     if (q.policyType) base = base.where('policy_type', '=', q.policyType);
@@ -1103,16 +1216,7 @@ export class TenantDiscoveryService {
       const like = `%${q.q}%`;
       base = base.where((eb) => eb.or([eb('name', 'ilike', like), eb('identity', 'ilike', like)]));
     }
-    const [{ n }] = await base.select((eb) => eb.fn.countAll<number>().as('n')).execute();
-    const items = await base
-      .selectAll()
-      .orderBy('policy_type')
-      .orderBy('is_global', 'desc')
-      .orderBy('name')
-      .limit(q.limit)
-      .offset((q.page - 1) * q.limit)
-      .execute();
-    return { items, total: Number(n), page: q.page, limit: q.limit };
+    return base;
   }
 
   /* ============================ import to DC ============================ */

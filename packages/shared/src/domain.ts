@@ -825,6 +825,12 @@ export const TENANT_POLICY_TYPES = [
 ] as const;
 export type TenantPolicyType = (typeof TENANT_POLICY_TYPES)[number];
 
+/**
+ * The column a policy type is sorted and filtered by in Discovery's Users list: `TeamsCallingPolicy` -> `policies.teams_calling_policy`
+ * (column keys are lower case: list-query.ts).
+ */
+export const tenantPolicyColumnKey = (type: TenantPolicyType): string => `policies.${type.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase()}`;
+
 export const TENANT_POLICY_TYPE_LABELS: Record<TenantPolicyType, string> = {
   TeamsCallingPolicy: 'Calling policy',
   OnlineVoiceRoutingPolicy: 'Voice routing policy',

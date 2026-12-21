@@ -18,12 +18,14 @@ import {
 } from '@fluentui/react-components';
 import { FilterFilled, FilterRegular } from '@fluentui/react-icons';
 import { LIST_FILTER_BLANK, LIST_FILTER_NOT_BLANK, nextListSort, type ListFilterKind, type ListFilters, type ListSort } from '@tvmf/shared';
-import { ALL_ROWS_SORT_TITLE, clientListRows, filterChipText, filterValueText, setFilterValues, type ClientListColumn } from '../lib/listControls';
+import { api } from '../api';
+import { ALL_ROWS_SORT_TITLE, clientListRows, columnValuesQuery, filterChipText, filterValueText, SERVER_SORT_TITLE, serverListQuery, setFilterValues, type ClientListColumn } from '../lib/listControls';
 
 /**
  * The pieces every list uses for sorting and column filters, so they look and behave the same everywhere: a heading with the sort arrow
  * and a filter button, the filter's popover, and the chips that show the filters in use. PagedSection (records.tsx) sends them to the
- * server; the Deployment page holds every row and uses `useClientList`.
+ * server; a page with its own paged tables (Discovery) uses `useServerList`; a list that holds every row (the Deployment page) uses
+ * `useClientList`.
  */
 
 /** A choice in a filter's list: the stored value and what it reads as. */
@@ -296,4 +298,75 @@ export function useClientList<T>(rows: T[], columns: Record<string, ClientListCo
   });
   const chips = <FilterChips controls={controls} filters={filters} onChange={setFilters} />;
   return { shown, header, chips, filtering: Object.keys(filters).length > 0 };
+}
+
+/** One column of a server-sorted list (useServerList): its heading's words and what the list's endpoint lets it do. */
+export interface ServerListColumn {
+  label: string;
+  /** false: filter only (default: sortable) */
+  sortable?: boolean;
+  /** why it can't be sorted, on its heading */
+  sortHint?: string;
+  filter?: ListFilterKind;
+  /** a choice filter's fixed list; without it the values in use are loaded from the list's column values */
+  options?: FilterChoice[];
+  /** what a loaded value reads as */
+  optionLabel?: (value: string) => string;
+}
+
+/**
+ * Sorting, column filters and the page for a list the server sorts and filters across every page (apps/api/src/common/list-query.ts),
+ * for a page that draws its own tables (Discovery) rather than using PagedSection. `params` are the list's own query (type, search,
+ * toggles): when they change, or the sort or a filter does, the list starts again at page 1. `valuesUrl` is the list's column-values
+ * route, which fills a choice filter's tick list.
+ */
+export function useServerList({ columns, params, valuesUrl }: { columns: Record<string, ServerListColumn>; params: Record<string, string | undefined>; valuesUrl: string }) {
+  const [sort, setSortState] = useState<ListSort | null>(null);
+  const [filters, setFiltersState] = useState<ListFilters>({});
+  const [page, setPage] = useState(1);
+  const paramsKey = JSON.stringify(params);
+  useEffect(() => setPage(1), [paramsKey]);
+  const setSort = (next: ListSort | null) => {
+    setSortState(next);
+    setPage(1);
+  };
+  const setFilters = (next: ListFilters) => {
+    setFiltersState(next);
+    setPage(1);
+  };
+  const controls: Record<string, ListColumnControl> = {};
+  for (const [key, c] of Object.entries(columns)) {
+    controls[key] = {
+      label: c.label,
+      sortable: c.sortable !== false,
+      sortHint: c.sortHint,
+      filter: c.filter,
+      options: c.options,
+      optionLabel: c.optionLabel,
+      loadOptions:
+        c.filter === 'choice' && !c.options ? () => api<{ values: string[]; more: boolean }>(`${valuesUrl}?${columnValuesQuery(params, filters, key)}`) : undefined,
+    };
+  }
+  /** Spread onto a ListHeaderCell for column `key`. */
+  const header = (key: string) => ({
+    control: controls[key]!,
+    sort: { current: sort, key },
+    onSort: setSort,
+    filterValues: filters[key],
+    onFilter: (values: string[]) => setFilters(setFilterValues(filters, key, values)),
+    sortTitle: SERVER_SORT_TITLE,
+  });
+  return {
+    sort,
+    filters,
+    page,
+    setPage,
+    /** the query string for one page of the list */
+    query: (limit: number) => serverListQuery(params, sort, filters, page, limit),
+    /** for the list's query key: what it shows changes with these */
+    key: [paramsKey, sort, filters, page] as const,
+    header,
+    chips: <FilterChips controls={controls} filters={filters} onChange={setFilters} />,
+    filtering: Object.keys(filters).length > 0,
+  };
 }
