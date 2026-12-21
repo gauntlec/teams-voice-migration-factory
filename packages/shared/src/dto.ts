@@ -1272,7 +1272,11 @@ export const buildIdentityCreateSchema = z
   .strict();
 export type BuildIdentityCreateInput = z.infer<typeof buildIdentityCreateSchema>;
 
-export const buildIdentityPatchSchema = z.object({ upn: upnSchema.optional(), ...buildIdentityWritable }).strict();
+/**
+ * `sync_site_data`: when the UPN changes, change it on the linked Site Data user (or common area phone) too, so a UPN an
+ * engineer corrects in Design & Build doesn't leave Site Data with the wrong one. Ignored for a row not linked to Site Data.
+ */
+export const buildIdentityPatchSchema = z.object({ upn: upnSchema.optional(), sync_site_data: z.boolean().optional(), ...buildIdentityWritable }).strict();
 export type BuildIdentityPatchInput = z.infer<typeof buildIdentityPatchSchema>;
 
 /**

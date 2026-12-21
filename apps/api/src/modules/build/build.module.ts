@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { TenantDiscoveryModule } from '../tenant-discovery/tenant-discovery.module';
 import { DeploymentModule } from '../deployment/deployment.module';
 import { MailModule } from '../../mail/mail.module';
+import { DataCollectionModule } from '../data-collection/data-collection.module';
 import { FilesModule } from '../files/files.module';
 import { BuildController } from './build.controller';
 import { BuildE911Controller } from './build-e911.controller';
@@ -16,7 +17,8 @@ import { BuildValidationService } from './build-validation.service';
   // TenantDiscoveryModule: the targeted live user check "Validate against
   // tenant" can trigger. DeploymentModule: DeploymentDocumentService, reused
   // for the Resource Account Request document. FilesModule: stores it.
-  imports: [BrandingModule, TenantDiscoveryModule, DeploymentModule, FilesModule, MailModule],
+  // DataCollectionModule: a UPN fixed in Design & Build is changed in Site Data too.
+  imports: [BrandingModule, TenantDiscoveryModule, DeploymentModule, FilesModule, MailModule, DataCollectionModule],
   controllers: [BuildController, BuildE911Controller],
   providers: [BuildService, BuildValidationService, BuildIssuesEmailService, BuildE911Service, BuildE911PoliciesService],
   exports: [BuildService],

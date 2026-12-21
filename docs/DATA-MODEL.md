@@ -112,6 +112,20 @@ Data's voice routing policy differs from one the user has in Teams (not the
 Global default), Site Data's is kept and the row gets the warning
 `policy_differs_from_teams` in Validation issues
 (`validation.siteDataPolicyDiffers`, worked out on every read).
+
+**A UPN fixed in Design & Build goes back to Site Data.** Editing a user or
+common area phone that was populated from Site Data shows the switch "When the
+UPN changes, change it in Site Data too" (on by default; `sync_site_data` on the
+PATCH). The engineer's UPN is the right one, so with the switch on a changed UPN
+is also saved on the linked `discovery_users` / `discovery_caps` row through
+Site Data's own edit: it is matched to the tenant again by `lower(upn)` (the
+Tenant column shows Linked when it now matches), it is recorded in "Changes
+since submitted" like any Site Data edit, and an audit entry
+`discovery.user_upn_changed` / `discovery.cap_upn_changed` says it came from
+Design & Build. If another Site Data entry of the customer already has that UPN
+the save is refused and neither side changes. Rows with no Site Data link, and
+other callers that don't send the switch (bulk edit, service requests), leave
+Site Data alone. As for auto attendant and call queue names (`rename_site_data`).
 | Table | Maps to sheet | Selected columns |
 |-------|---------------|------------------|
 | `build_users` | USERS | **site_id**, discovery_user_id, upn (unique per site), did (Populate copies the Site Data requested number into it; no longer on the edit form, still found by the grid's search), ext, e164, number_type (`DirectRouting`/`CallingPlan`/`OperatorConnect`/`SharedCalling`), revoke_ev, hold_uri, action, migration_wave (free text, always editable; Populate from Site Data puts everything one load adds in one wave: `Wave1` on the first load, then one past the highest `WaveN` the site's rows use, read in any case - users and common area phones are counted separately, other values are ignored; Quick add and Add leave it blank), `policies` jsonb (keyed by `PolicyKey` from `@tvmf/shared` - voice_routing_policy/dial_out_policy/shared_calling_policy/dial_plan/calling_policy/call_hold_policy/call_park_policy/caller_id_policy/voice_app_policy/voicemail_policy/emergency_calling_policy/emergency_call_routing_policy/ip_phone_policy), `voicemail` jsonb (`{enabled, language}` - the real `Set-CsOnlineVoicemailUserSettings` deploy target, editable in the Users tab; Populate seeds it from discovery_users as a starting point; distinct from `policies.voicemail_policy` above, a separate tenant-defined policy grant), call_forwarding/delegates/pickup_group jsonb (schema'd, not yet surfaced in the UI or deployed - next increment), comments, `emergency_place` (E911 `0107`: null = the site's default place, `none`, `main` / `address:<id>` / a place id, or `live:<LocationId>`), `validation` jsonb (last "Validate" snapshot - live-tenant check results, computed live on every read via `BuildValidationService`), `status` jsonb, `errors` text.

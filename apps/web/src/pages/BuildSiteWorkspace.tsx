@@ -806,7 +806,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
             },
             { key: 'validation', label: 'Validation', render: (r) => <ValidationBadge v={r.validation as BuildRowValidation | null} /> },
           ]}
-          fields={[...identityFields(policyFields, numberChoicesFor, { unanswered: true }), ...e911Fields]}
+          fields={[...identityFields(policyFields, numberChoicesFor, { unanswered: true, siteDataLink: 'discovery_user_id' }), ...e911Fields]}
         />
       )}
 
@@ -876,7 +876,7 @@ export function BuildSiteWorkspace({ embedded }: { embedded?: BuildEmbedding } =
             { key: 'validation', label: 'Validation', render: (r) => <ValidationBadge v={r.validation as BuildRowValidation | null} /> },
           ]}
           fields={[
-            ...identityFields(policyFields, numberChoicesFor),
+            ...identityFields(policyFields, numberChoicesFor, { siteDataLink: 'discovery_cap_id' }),
             ...e911Fields,
             { key: 'display_name', label: 'Display name' },
             { key: 'phone_model', label: 'Phone model' },
