@@ -96,7 +96,8 @@ export async function planIdentityRows(
       voicemail: (row.voicemail as { enabled?: boolean | null; language?: string | null }) ?? null,
       call_forwarding: (row.call_forwarding as CallForwardingSettings) ?? null,
       pickup_group: (row.pickup_group as PickupGroupSettings) ?? null,
-      delegates: (row.delegates as CallDelegate[]) ?? null,
+      // rows made before 2026.12.18 can hold {} here instead of an empty list
+      delegates: Array.isArray(row.delegates) ? (row.delegates as CallDelegate[]) : null,
       ...locations.get(row.id),
     };
     const calls = planIdentityRow(input, objectType, live);

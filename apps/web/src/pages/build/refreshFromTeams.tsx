@@ -50,23 +50,25 @@ function RefreshWarning({ queues }: { queues: boolean }) {
 /** What each refresh changed, before and after, or why a voice app was not refreshed. */
 export function RefreshResultsDialog({ results, onClose }: { results: VoiceAppRefreshResult[] | null; onClose: () => void }) {
   const s = useStyles();
-  const refreshed = (results ?? []).filter((r) => r.refreshed);
+  // The dialog's content is worked out while it is closed too (results null), on every page that has a refresh button.
+  const list = results ?? [];
+  const refreshed = list.filter((r) => r.refreshed);
   const changed = refreshed.filter((r) => r.changes.length > 0).length;
-  const single = (results?.length ?? 0) === 1;
+  const single = list.length === 1;
   return (
     <Dialog open={!!results} onOpenChange={(_, d) => !d.open && onClose()}>
       <DialogSurface className={s.surface}>
         <DialogBody>
-          <DialogTitle>{single ? `Refreshed ${results![0]!.name}` : 'Refreshed from Teams'}</DialogTitle>
+          <DialogTitle>{single ? `Refreshed ${list[0]!.name}` : 'Refreshed from Teams'}</DialogTitle>
           <DialogContent>
             {!single && (
               <Text size={300} block>
-                {results!.length === 0
+                {list.length === 0
                   ? 'This site has no auto attendants or call queues.'
-                  : `${refreshed.length} voice app${refreshed.length === 1 ? '' : 's'} refreshed, ${changed} with changes.${results!.length > refreshed.length ? ` ${results!.length - refreshed.length} not refreshed.` : ''}`}
+                  : `${refreshed.length} voice app${refreshed.length === 1 ? '' : 's'} refreshed, ${changed} with changes.${list.length > refreshed.length ? ` ${list.length - refreshed.length} not refreshed.` : ''}`}
               </Text>
             )}
-            {(results ?? []).map((r) => (
+            {list.map((r) => (
               <div key={r.rowId} className={s.app}>
                 {!single && (
                   <Text weight="semibold" block>

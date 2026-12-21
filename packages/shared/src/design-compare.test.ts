@@ -140,6 +140,17 @@ describe('compareDesignWithProfile against Teams', () => {
   });
 });
 
+describe('a row whose delegates were stored as {} (rows made by Populate before 2026.12.18)', () => {
+  it('reads as no delegates designed, against Teams and against a person', () => {
+    const row = design({ delegates: {} as never });
+    for (const against of ['teams', 'person'] as const) {
+      const res = compareDesignWithProfile({ row, objectType: 'user', against, other: teams(), otherName: 'Teams', calls: [] });
+      expect(res.rows.find((r) => r.label === 'Delegates')).toBeUndefined();
+      expect(res.differences).toEqual([]);
+    }
+  });
+});
+
 describe('compareDesignWithProfile against another person', () => {
   it('compares values as written, never the number, and a setting left out differs only when the colleague has something set', () => {
     const colleague = teams({
