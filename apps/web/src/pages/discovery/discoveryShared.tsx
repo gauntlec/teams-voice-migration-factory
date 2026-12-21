@@ -221,21 +221,7 @@ export function JsonDialog({ title, data, onClose }: { title: string; data: unkn
  * fetched in full since a holiday/after-hours schedule's own name rarely
  * matches its AA's name filter.
  */
-/**
- * The "as-is" call-flow diagram for one Auto Attendant or Call Queue,
- * straight from this tenant's live tenant_objects snapshot - the
- * counterpart to Design & Build's own per-object "as-designed" diagram
- * (AutoAttendantFlowDialog/CallQueueFlowDialog in BuildSiteWorkspace.tsx),
- * which reads the structured build_auto_attendants/build_call_queues
- * columns instead. For an Auto Attendant, every menu option that transfers
- * to another Auto Attendant is followed and expanded too (the sibling
- * Auto Attendant/Call Queue/Schedule lists are fetched tenant-wide to do
- * that, and to label a target with its real name) - a Call Queue's own
- * diagram needs no sibling fetch since it's always a leaf. The users list
- * is fetched either way, best-effort (capped at 200), to resolve a person
- * target's UPN instead of a raw Entra object id.
- */
-/** Reads every page of a paginated list; it lives in lib/fetchAllPages.ts, and is re-exported here for the Discovery pages. */
+/** Reads every page of a paginated list; it lives in lib/fetchAllPages.ts. Design & Build's call flow still reads Discovery's lists through it. */
 export { fetchAllPages } from '../../lib/fetchAllPages';
 
 export type TabKey =

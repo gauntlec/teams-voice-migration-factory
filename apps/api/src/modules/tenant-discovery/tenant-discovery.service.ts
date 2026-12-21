@@ -42,6 +42,11 @@ import {
   type VoiceProfile,
   LIST_FILTER_BLANK,
   LIST_FILTER_NOT_BLANK,
+  DISCOVERY_LOOKUP_MAX_ROUNDS,
+  DISCOVERY_LOOKUP_MAX_TOTAL_IDS,
+  liveObjectIdsIn,
+  type TenantDiscoveryLookup,
+  type TenantDiscoveryLookupQuery,
 } from '@tvmf/shared';
 import { AuditService } from '../../common/audit.service';
 import { assertListQuery, listColumnValues, listOrder, orderByList, whereListFilters } from '../../common/list-query';
@@ -941,6 +946,96 @@ export class TenantDiscoveryService {
       if (r.removed_at || !w || new Date(w.swept_at) <= new Date(r.discovered_at)) return r;
       return { ...r, discovered_at: w.swept_at, last_seen_run_id: w.run_id } as R;
     });
+  }
+
+  /* ================================ lookup ================================ */
+
+  /**
+   * The names a call flow diagram needs, read by id instead of every page of every list (docs/DISCOVERY.md "Names for a call flow").
+   * Each id is tried as a person's Entra object id, an auto attendant's or call queue's Identity (or one of its resource accounts, through
+   * its ApplicationInstances), a schedule id and a resource account's object id. `from` adds every id in that voice app's settings;
+   * `follow` keeps going through the voice apps found, round by round, until nothing new turns up. Removed objects are left out, as the
+   * lists leave them out, and each list comes back in the order Discovery's own list gives it.
+   */
+  async lookup(t: TenantContext, q: TenantDiscoveryLookupQuery): Promise<TenantDiscoveryLookup> {
+    const s = this.s(t);
+    const asked = new Set(q.ids.map((i) => i.toLowerCase()));
+    if (q.from) {
+      const root = await s
+        .selectFrom('tenant_objects')
+        .select(['data'])
+        .where('id', '=', q.from)
+        .where('object_type', 'in', ['auto_attendant', 'call_queue'])
+        .executeTakeFirst();
+      if (!root) throw new NotFoundException('That voice app is not in Discovery.');
+      for (const id of liveObjectIdsIn(root.data)) asked.add(id);
+    }
+    const voiceApps = ['auto_attendant', 'call_queue'];
+    // A voice app answers to its own Identity and to each of its resource accounts' object ids.
+    const voiceAppMatches = (ids: string[]) =>
+      sql<SqlBool>`(lower(o.object_key) = any(${sql.val(ids)}::text[]) or lower(o.data->>'Identity') = any(${sql.val(ids)}::text[]) or exists (
+        select 1 from jsonb_array_elements_text(case when jsonb_typeof(o.data->'ApplicationInstances') = 'array' then o.data->'ApplicationInstances' else '[]'::jsonb end) ai
+        where lower(ai) = any(${sql.val(ids)}::text[])))`;
+    let truncated = false;
+    if (q.follow) {
+      const seenApps = new Set<string>();
+      let next = [...asked];
+      for (let round = 0; next.length; round++) {
+        if (round >= DISCOVERY_LOOKUP_MAX_ROUNDS) {
+          truncated = true;
+          break;
+        }
+        const apps = await s
+          .selectFrom('tenant_objects as o')
+          .select(['o.id', 'o.data'])
+          .where('o.object_type', 'in', voiceApps)
+          .where('o.removed_at', 'is', null)
+          .where(voiceAppMatches(next))
+          .execute();
+        next = [];
+        for (const app of apps) {
+          if (seenApps.has(app.id)) continue;
+          seenApps.add(app.id);
+          for (const id of liveObjectIdsIn(app.data)) {
+            if (asked.has(id)) continue;
+            if (asked.size >= DISCOVERY_LOOKUP_MAX_TOTAL_IDS) {
+              truncated = true;
+              break;
+            }
+            asked.add(id);
+            next.push(id);
+          }
+        }
+      }
+    }
+    const ids = [...asked];
+    const [objects, users] = await Promise.all([
+      s
+        .selectFrom('tenant_objects as o')
+        .select(['o.id', 'o.object_type', 'o.object_key', 'o.display_name', 'o.data'])
+        .where('o.object_type', 'in', [...voiceApps, 'schedule', 'resource_account'])
+        .where('o.removed_at', 'is', null)
+        .where((eb) => eb.or([sql<SqlBool>`lower(o.object_key) = any(${sql.val(ids)}::text[])`, eb.and([eb('o.object_type', 'in', voiceApps), voiceAppMatches(ids)])]))
+        .$call((qb) => orderByList(qb, [...OBJECT_LIST_ORDER, ...OBJECT_LIST_TIE]))
+        .execute(),
+      s
+        .selectFrom('tenant_users as u')
+        .select(['u.id', 'u.entra_id', 'u.upn', 'u.display_name', 'u.account_enabled'])
+        // Disabled accounts too: a call flow can still name one, and it should show its UPN rather than an id.
+        .where('u.removed_at', 'is', null)
+        .where(sql<SqlBool>`lower(u.entra_id) = any(${sql.val(ids)}::text[])`)
+        .$call((qb) => orderByList(qb, [...USER_LIST_ORDER, ...USER_LIST_TIE]))
+        .execute(),
+    ]);
+    const ofType = (type: string) => objects.filter((o) => o.object_type === type).map((o) => ({ ...o, data: (o.data ?? {}) as Record<string, unknown> }));
+    return {
+      autoAttendants: ofType('auto_attendant'),
+      callQueues: ofType('call_queue'),
+      schedules: ofType('schedule'),
+      resourceAccounts: ofType('resource_account'),
+      users,
+      truncated,
+    };
   }
 
   /* ================================ users ================================ */
