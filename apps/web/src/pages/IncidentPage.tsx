@@ -62,6 +62,7 @@ import { useAuth } from '../auth';
 import { DataTable } from '../components/DataTable';
 import { AskAssistantCard, IncidentAssistantCard, type AssistantInfo } from '../components/IncidentAssistant';
 import { IncidentChecks } from '../components/IncidentChecks';
+import { IncidentCompare } from '../components/IncidentCompare';
 import { KnowledgeSuggestions, SaveKnowledgeButton } from '../components/IncidentKnowledge';
 import { IncidentMajorSection, type ChildIncident, type MajorInfo, type ParentIncident } from '../components/IncidentMajor';
 import { IncidentProblemCard, type LinkedProblem } from '../components/IncidentProblemCard';
@@ -575,6 +576,7 @@ function Overview({ base, data }: { base: string; data: IncidentPayload }) {
                 ))}
               </ul>
             )}
+            {staff && <IncidentCompare incidentId={id} itemsKey={data.items.map((i) => i.id).join(',')} />}
             {staff && (
               <div className={ps.twoCol}>
                 <Field label="Link something">

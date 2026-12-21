@@ -4,6 +4,7 @@
  * policies of one type, lists the settings inside those policies that differ.
  */
 import type { LiveCallingSettings } from './calling-settings';
+import type { CallDelegate, CallForwardingSettings, PickupGroupSettings } from './deployment';
 
 export interface VoiceProfilePolicy {
   /** the policy name; 'Global' when the user has none assigned directly */
@@ -63,17 +64,36 @@ export function policySettingDifferences(a: Record<string, unknown> | null, b: R
     .filter((d) => d.a !== d.b);
 }
 
+const target = (type?: string, t?: string | null) => (type === 'SingleTarget' ? t ?? 'a number or person' : type === 'MyDelegates' ? 'delegates' : type === 'Group' ? 'call group' : type ?? 'voicemail');
+
+/** Call forwarding in words ("Forward to sam@contoso.test", "Off"). Shared with the Design & Build comparison (design-compare.ts). */
+export function forwardingPhrase(f: CallForwardingSettings['forwarding'] | null | undefined): string {
+  return f?.enabled ? `${f.type === 'Simultaneous' ? 'Also ring' : 'Forward'} to ${target(f.targetType, f.target)}` : 'Off';
+}
+
+/** What happens to an unanswered call, in words ("After 20 s to voicemail", "Off"). */
+export function unansweredPhrase(u: CallForwardingSettings['unanswered'] | null | undefined): string {
+  return u?.enabled === false ? 'Off' : `After ${u?.delaySeconds ?? 20} s to ${target(u?.targetType ?? 'Voicemail', u?.target)}`;
+}
+
+/** A call group in words, or "None". */
+export function callGroupPhrase(p: PickupGroupSettings | null | undefined): string {
+  return p?.targets.length ? `${p.targets.join(', ')} (${p.order === 'InOrder' ? 'in order' : 'all at once'})` : 'None';
+}
+
+/** Delegates as a list of addresses, or "None". */
+export function delegatesPhrase(d: CallDelegate[] | null | undefined): string {
+  return d?.length ? d.map((x) => x.delegateUpn).join(', ') : 'None';
+}
+
 function forwardingText(cs: LiveCallingSettings | null): { forward: string; unanswered: string; busy: string; group: string; delegates: string } {
   if (!cs) return { forward: 'Not read yet', unanswered: 'Not read yet', busy: 'Not read yet', group: 'Not read yet', delegates: 'Not read yet' };
-  const f = cs.callForwarding.forwarding;
-  const u = cs.callForwarding.unanswered;
-  const target = (type?: string, t?: string | null) => (type === 'SingleTarget' ? t ?? 'a number or person' : type === 'MyDelegates' ? 'delegates' : type === 'Group' ? 'call group' : type ?? 'voicemail');
   return {
-    forward: f?.enabled ? `${f.type === 'Simultaneous' ? 'Also ring' : 'Forward'} to ${target(f.targetType, f.target)}` : 'Off',
-    unanswered: u?.enabled === false ? 'Off' : `After ${u?.delaySeconds ?? 20} s to ${target(u?.targetType ?? 'Voicemail', u?.target)}`,
+    forward: forwardingPhrase(cs.callForwarding.forwarding),
+    unanswered: unansweredPhrase(cs.callForwarding.unanswered),
     busy: cs.callForwarding.busyOnBusy ?? 'Default',
-    group: cs.pickupGroup?.targets.length ? `${cs.pickupGroup.targets.join(', ')} (${cs.pickupGroup.order === 'InOrder' ? 'in order' : 'all at once'})` : 'None',
-    delegates: cs.delegates.length ? cs.delegates.map((d) => d.delegateUpn).join(', ') : 'None',
+    group: callGroupPhrase(cs.pickupGroup),
+    delegates: delegatesPhrase(cs.delegates),
   };
 }
 

@@ -1,6 +1,7 @@
 import {
   planIdentityRow,
   planResourceAccountRow,
+  type BuildIdentityRow,
   type CallDelegate,
   type CallForwardingSettings,
   type CmdletInvocation,
@@ -30,6 +31,13 @@ export interface PlannedIdentityRow {
    * (`withSkipReasons`); empty means it deploys.
    */
   skipReasons: string[];
+  /**
+   * Users and common area phones: exactly what the planner was given (policy names resolved, a rejected number change taken out), so a
+   * comparison with Teams (packages/db/src/design-compare.ts) shows the same design the plan came from.
+   */
+  input?: BuildIdentityRow;
+  /** The number the design asked for when the engineer rejected that change. */
+  rejectedNumber?: string;
 }
 
 /**
@@ -78,24 +86,22 @@ export async function planIdentityRows(
       policies[key] = (linkedId && liveNames.get(linkedId)) || storedPolicies[key] || null;
     }
     const live = liveState.get(row.upn.toLowerCase());
-    const calls = planIdentityRow(
-      {
-        id: row.id,
-        upn: row.upn,
-        e164: keepNumber.has(row.id) ? null : row.e164,
-        number_type: row.number_type,
-        revoke_ev: row.revoke_ev,
-        policies,
-        voicemail: (row.voicemail as { enabled?: boolean | null; language?: string | null }) ?? null,
-        call_forwarding: (row.call_forwarding as CallForwardingSettings) ?? null,
-        pickup_group: (row.pickup_group as PickupGroupSettings) ?? null,
-        delegates: (row.delegates as CallDelegate[]) ?? null,
-        ...locations.get(row.id),
-      },
-      objectType,
-      live,
-    );
-    return { objectType, id: row.id, upn: row.upn, calls, live, skipReasons: skipReasons.get(row.id) ?? [] };
+    const input: BuildIdentityRow = {
+      id: row.id,
+      upn: row.upn,
+      e164: keepNumber.has(row.id) ? null : row.e164,
+      number_type: row.number_type,
+      revoke_ev: row.revoke_ev,
+      policies,
+      voicemail: (row.voicemail as { enabled?: boolean | null; language?: string | null }) ?? null,
+      call_forwarding: (row.call_forwarding as CallForwardingSettings) ?? null,
+      pickup_group: (row.pickup_group as PickupGroupSettings) ?? null,
+      delegates: (row.delegates as CallDelegate[]) ?? null,
+      ...locations.get(row.id),
+    };
+    const calls = planIdentityRow(input, objectType, live);
+    const rejected = keepNumber.get(row.id)?.designed;
+    return { objectType, id: row.id, upn: row.upn, calls, live, skipReasons: skipReasons.get(row.id) ?? [], input, ...(rejected ? { rejectedNumber: rejected } : {}) };
   });
 }
 

@@ -31,6 +31,7 @@ export * from './site-handsets';
 export * from './voice-audio';
 export * from './voice-app-needs';
 export * from './voice-app-link';
+export * from './voice-profiles';
 export { migratePlatform, provisionTenant, migrateAllTenants, dropTenantSchema } from './migrate';
 
 export interface DbHandle {

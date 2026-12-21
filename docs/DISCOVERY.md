@@ -442,7 +442,22 @@ different policies of one type it lists the settings inside those policies that 
 fields ignored) - the usual answer to "why can one person call international numbers and the other not". The dialog shows the
 age of the data (last completed sync) and can hide identical rows.
 
-Not built yet: comparing a user with a Design & Build row, and opening the comparison from an incident.
+The profiles are read by `loadVoiceProfiles` (`packages/db/src/voice-profiles.ts`), which the comparisons below share.
+
+**From an incident.** On an incident, engineers and Super Admins who can read Discovery see **Compare voice setup** under
+the affected items: each affected person linked to the incident (items of kind Person), and whoever reported it when their
+sign-in address is a person in the tenant. **Compare with...** opens a picker for the other side (people in this customer's
+tenant; switched-off accounts are never offered, as in every person picker) and then the same comparison. An affected
+person Discovery does not know is listed without the button.
+`GET /t/:id/tenant-discovery/compare/incident/:incidentId` (`tenantdiscovery:read` and `inc:read`, Managed Services on,
+and a site contact's site rule, as for opening the incident) and the picker
+`GET /t/:id/tenant-discovery/compare/people?q=&exclude=` (`tenantdiscovery:read`, switched-on people only, 20 at most),
+both in `VoiceCompareService` (`apps/api/src/modules/tenant-discovery/voice-compare.service.ts`). The web side is
+`components/IncidentCompare.tsx` and `pages/discovery/compareWith.tsx`.
+
+**Against the design.** A Design & Build user or common area phone can be compared with what Teams has for it now, or with
+another person: see [DESIGN-AND-BUILD.md](DESIGN-AND-BUILD.md), "Compare with Teams". Compared with Teams, what differs is
+the deployment planner's answer, so it always agrees with Planned changes.
 
 ## Licences & costs
 
