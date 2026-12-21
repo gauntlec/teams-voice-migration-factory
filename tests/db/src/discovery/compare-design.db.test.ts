@@ -6,6 +6,8 @@ import { BadRequestException, ForbiddenException, NotFoundException } from '@nes
 import { beforeAll, describe, expect, it } from 'vitest';
 import { platformDb } from '@tvmf/db';
 import { AuditService } from '../../../../apps/api/src/common/audit.service';
+import { BuildService } from '../../../../apps/api/src/modules/build/build.service';
+import { BuildValidationService } from '../../../../apps/api/src/modules/build/build-validation.service';
 import { DeploymentDocumentService } from '../../../../apps/api/src/modules/deployment/deployment-document.service';
 import { DeploymentService } from '../../../../apps/api/src/modules/deployment/deployment.service';
 import { REQUIRE_PERMISSION } from '../../../../apps/api/src/rbac/require-permission.decorator';
@@ -146,6 +148,39 @@ describe('Compare with Teams', () => {
     const res = await svc.design(c.t, { sheet: 'users', rowId });
     expect(res.design.rowId).toBe(rowId);
     expect(res.differences).toEqual(['Voice Routing Policy - Design: UK-International - Teams: UK-National']);
+  });
+});
+
+describe('rows made by Design & Build itself', () => {
+  const user = { id: randomUUID(), email: 'engineer@contoso.test', role: 'SUPER_ADMIN' } as never;
+  const build = () => new BuildService(handle.db, new AuditService(handle.db), new BuildValidationService(handle.db), unused('discovery'), unused('documentBuilder'), unused('files'));
+  const delegate = { delegateUpn: 'sam@contoso.test', makeCalls: true, receiveCalls: true, manageSettings: false, pickUpHeldCalls: false, joinActiveCalls: false };
+  const stored = async (upn: string) => c.s.selectFrom('build_users').select(['id', 'delegates']).where('upn', '=', upn).executeTakeFirstOrThrow();
+
+  it('Populate, Quick add and Add store no delegates as an empty list, and each row can be compared', async () => {
+    const site = (await seedSite(c.s, { sitecode: 'LON02' })).id;
+    for (const upn of ['populated@contoso.test', 'quick@contoso.test', 'added@contoso.test']) await person(upn);
+    await c.s.insertInto('discovery_users').values({ site_id: site, upn: 'populated@contoso.test' } as never).execute();
+    await build().populateUsers(c.t, user, site);
+    await build().quickAddIdentity(c.t, user, 'build_users', 'user', site, ['quick@contoso.test']);
+    await build().createUser(c.t, user, { site_id: site, upn: 'added@contoso.test' } as never);
+    for (const upn of ['populated@contoso.test', 'quick@contoso.test', 'added@contoso.test']) {
+      const row = await stored(upn);
+      expect(row.delegates, upn).toEqual([]);
+      expect((await svc.design(c.t, { sheet: 'users', rowId: row.id })).design.upn).toBe(upn);
+    }
+  });
+
+  it('Add keeps the delegates it is given', async () => {
+    await build().createUser(c.t, user, { site_id: siteId, upn: 'manager@contoso.test', delegates: [delegate] } as never);
+    expect((await stored('manager@contoso.test')).delegates).toEqual([delegate]);
+  });
+
+  it('an older row holding {} instead of a list can still be compared', async () => {
+    await person('older@contoso.test', { policies: JSON.stringify({ OnlineVoiceRoutingPolicy: 'UK-International' }) });
+    const rowId = await designRow('build_users', 'older@contoso.test', { e164: null, number_type: null, delegates: {} });
+    const res = await svc.design(c.t, { sheet: 'users', rowId });
+    expect(res.differences).toEqual([]);
   });
 });
 

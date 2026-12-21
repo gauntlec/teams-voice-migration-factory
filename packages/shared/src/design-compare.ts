@@ -253,7 +253,9 @@ export function compareDesignWithProfile(input: DesignCompareInput): DesignCompa
   if (designGroup !== NOT_DESIGNED || (otherGroup !== 'None' && !notRead)) {
     add('Calling settings', 'Call group', designGroup, otherGroup, { isPlanned: planned.has('callGroup'), fallback: 'None' });
   }
-  const designDelegates = row.delegates?.some((d) => d.delegateUpn?.trim()) ? delegatesPhrase(row.delegates.filter((d) => d.delegateUpn?.trim())) : NOT_DESIGNED;
+  // the stored value can be {} rather than an empty list on older rows
+  const named = (Array.isArray(row.delegates) ? row.delegates : []).filter((d) => d.delegateUpn?.trim());
+  const designDelegates = named.length ? delegatesPhrase(named) : NOT_DESIGNED;
   const otherDelegates = notRead ?? delegatesPhrase(cs!.delegates);
   if (designDelegates !== NOT_DESIGNED || (otherDelegates !== 'None' && !notRead)) {
     add('Calling settings', 'Delegates', designDelegates, otherDelegates, {
