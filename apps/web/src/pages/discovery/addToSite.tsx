@@ -59,6 +59,7 @@ const STATUS: Record<AddFromDiscoveryItemResult['dataCollection'], string> = {
   on_other_site: 'on another site',
   not_found: 'not found',
   ambiguous: 'more than one match - not added',
+  disabled: 'account disabled - not added',
 };
 
 function describe(r: AddFromDiscoveryItemResult): { dc: string; build: string } {

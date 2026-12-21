@@ -22,6 +22,7 @@ import {
   type CmdletSpec,
   type DiscoveryFilterOpts,
 } from './cmdlets';
+import { hasLicenceData, keepUserAccount } from './user-filter';
 
 type Rec = Record<string, unknown>;
 export type Scoped = ReturnType<typeof tenantDb>;
@@ -32,6 +33,7 @@ export const emptyProgress = (): TenantDiscoveryProgress => ({
   counts: {},
   changed: { added: 0, updated: 0, removed: 0, readded: 0 },
   skipped: { notLicensed: 0 },
+  disabledKept: 0,
   filterDisabledReason: null,
   note: null,
   errors: [],
@@ -160,7 +162,6 @@ async function runDiscovery(
     connectionId,
     operatorUserId,
     scopeTypes,
-    includeDisabled,
     includeUnlicensed,
     filterUsers,
     targetedUpns,
@@ -173,7 +174,7 @@ async function runDiscovery(
     operatorUserId?: string;
     /** object types to discover; undefined = full run (every step) */
     scopeTypes?: TenantObjectType[];
-    includeDisabled?: boolean;
+    /** (a job queued before the "include disabled" tick was retired may still carry includeDisabled: it is ignored) */
     includeUnlicensed?: boolean;
     /** customer default: false = don't filter users to Teams-licensed */
     filterUsers?: boolean;
@@ -188,7 +189,7 @@ async function runDiscovery(
   const s = tenantDb(db, schema);
   const exec = getExecutor(connectionId);
   const wantType = (t: TenantObjectType) => !scopeTypes || scopeTypes.includes(t);
-  const filterOpts: DiscoveryFilterOpts = { includeDisabled, includeUnlicensed, filterUsers };
+  const filterOpts: DiscoveryFilterOpts = { includeUnlicensed, filterUsers };
   const progress = emptyProgress();
 
   if (!exec) {
@@ -436,6 +437,7 @@ async function runDiscovery(
         counts: progress.counts,
         changed: progress.changed,
         skipped: progress.skipped,
+        disabledKept: progress.disabledKept ?? 0,
         filterDisabledReason: progress.filterDisabledReason ?? null,
         errors: progress.errors.length,
         numbers,
@@ -758,6 +760,7 @@ async function runSpec(
 ): Promise<{ stored: number; complete: boolean }> {
   const noun = nounFor(spec.objectType);
   let skippedUnlicensed = 0;
+  let disabledKept = 0;
   // Filter `User` accounts down to Teams-licensed ones, unless the customer
   // turned the filter off (filterOpts.filterUsers === false) or the engineer
   // opted in to everything for this run. Also flipped off by the probe below if
@@ -767,6 +770,9 @@ async function runSpec(
     filterOpts.filterUsers !== false &&
     !filterOpts.includeUnlicensed;
   let licenceProbed = false;
+  // Disabled accounts are fetched too, but only kept when licensed for Teams or already named in Site Data or Design & Build
+  // (user-filter.ts), so those pages can say "Disabled" rather than "not in tenant".
+  const named = spec.objectType === 'user' ? await namedUpns(s, ctx.schema) : new Set<string>();
 
   // Current snapshot for this type, keyed by object_key - one read for the step.
   progress.note = `Loading existing ${noun}…`;
@@ -838,12 +844,15 @@ async function runSpec(
           seen.add(key);
         }
         // Skip AccountType 'User' accounts not licensed for Teams - not
-        // migration candidates. Never applies to ResourceAccount /
-        // SfbOnPremUser, or when the engineer opted in, or when the probe
-        // disabled the filter.
-        if (filterUsers && str(r.AccountType) === 'User' && !isTeamsCandidate(r)) {
-          skippedUnlicensed += 1;
-          continue;
+        // migration candidates - and disabled ones nobody has named. Never
+        // applies to ResourceAccount / SfbOnPremUser.
+        if (spec.objectType === 'user' && str(r.AccountType) === 'User') {
+          const k = keepUserAccount(r, { filterUsers, includeUnlicensed: filterOpts.includeUnlicensed, named });
+          if (!k.keep) {
+            skippedUnlicensed += 1;
+            continue;
+          }
+          if (k.disabled) disabledKept += 1;
         }
         queued.push({ key, name: spec.name(r), data: r });
         if (queued.length >= STORE_BATCH) await storeQueued();
@@ -1062,6 +1071,7 @@ async function runSpec(
     await flushVersions();
     if (spec.objectType === 'user') {
       progress.skipped = { notLicensed: (progress.skipped?.notLicensed ?? 0) + skippedUnlicensed };
+      progress.disabledKept = (progress.disabledKept ?? 0) + disabledKept;
     }
     if (skippedUnlicensed) {
       progress.note = `Stored ${stored.toLocaleString()} ${noun} · skipped ${skippedUnlicensed.toLocaleString()} not licensed for Teams`;
@@ -1186,35 +1196,6 @@ const iso = (v: unknown): string | null => {
   const d = new Date(String(v).replace(/^\/Date\((\d+)\)\/$/, '$1'));
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 };
-
-const LIVE_STATUS = new Set(['Enabled', 'Warning']); // Warning = licence grace period
-
-/** The record carries FeatureTypes / AssignedPlan we can actually judge by. */
-function hasLicenceData(r: Rec): boolean {
-  return (
-    (Array.isArray(r.FeatureTypes) && r.FeatureTypes.length > 0) ||
-    (Array.isArray(r.AssignedPlan) && r.AssignedPlan.length > 0)
-  );
-}
-
-/**
- * A Teams-voice migration candidate: licensed for Teams. `FeatureTypes`
- * enumerates a user's Teams/SfB capabilities, so any entry there counts;
- * otherwise fall back to an active `MCO*` / `TEAMS*` service plan. Fails OPEN -
- * a record with no licence fields at all is kept, not dropped (the run-level
- * probe in `runSpec` handles the case where `-Filter` returns no licence data
- * for anyone). Never applied to ResourceAccount / SfbOnPremUser.
- */
-function isTeamsCandidate(r: Rec): boolean {
-  if (!hasLicenceData(r)) return true;
-  if (Array.isArray(r.FeatureTypes) && r.FeatureTypes.length > 0) return true;
-  const plans = Array.isArray(r.AssignedPlan) ? (r.AssignedPlan as Rec[]) : [];
-  return plans.some(
-    (p) =>
-      /^(MCO|TEAMS)/i.test(String(p?.Capability ?? '')) &&
-      LIVE_STATUS.has(String(p?.CapabilityStatus ?? '')),
-  );
-}
 
 async function projectUser(s: Scoped, runId: string, objectId: string, r: Rec) {
   await projectUsers(s, runId, [{ objectId, r }]);
@@ -1618,6 +1599,16 @@ export async function syncUserVoiceSettings(
     }
   }
   return { read, failed, stoppedEarly: false };
+}
+
+/** Lower-case UPNs this customer's Site Data or Design & Build names, as a user or a common area phone. */
+async function namedUpns(s: Scoped, schema: string): Promise<Set<string>> {
+  const { rows } = await sql<{ upn: string }>`
+    SELECT lower(upn) AS upn FROM ${sql.table(`${schema}.discovery_users`)} WHERE upn IS NOT NULL
+    UNION SELECT lower(upn) FROM ${sql.table(`${schema}.discovery_caps`)} WHERE upn IS NOT NULL
+    UNION SELECT lower(upn) FROM ${sql.table(`${schema}.build_users`)} WHERE upn IS NOT NULL
+    UNION SELECT lower(upn) FROM ${sql.table(`${schema}.build_caps`)} WHERE upn IS NOT NULL`.execute(s);
+  return new Set(rows.map((r) => r.upn.trim()).filter(Boolean));
 }
 
 /**

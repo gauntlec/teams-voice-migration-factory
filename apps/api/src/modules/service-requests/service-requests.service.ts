@@ -894,13 +894,16 @@ export class ServiceRequestsService {
       const upn = p.upn.toLowerCase();
       const tu = await s
         .selectFrom('tenant_users')
-        .select(['enterprise_voice_enabled', 'line_uri', 'feature_types', 'assigned_plans'])
+        .select(['enterprise_voice_enabled', 'line_uri', 'feature_types', 'assigned_plans', 'account_enabled'])
         .where(sql<string>`lower(upn)`, '=', upn)
         .where('removed_at', 'is', null)
         .executeTakeFirst();
       if (!tu) {
         if (synced) out.push(`${p.name} isn't in the synced directory yet. Check the sign-in address, or run Discovery again if they're new.`);
       } else {
+        if (tu.account_enabled === false && type !== 'remove_user') {
+          out.push(`${p.name}'s account is disabled in Microsoft 365. Calling won't work until it is enabled again.`);
+        }
         const features = (tu.feature_types ?? []) as string[];
         const plans = (Array.isArray(tu.assigned_plans) ? tu.assigned_plans : []) as { Capability?: string; CapabilityStatus?: string }[];
         const known = features.length > 0 || plans.length > 0;
@@ -2032,6 +2035,7 @@ export class ServiceRequestsService {
         .select('upn')
         .where(sql<string>`lower(display_name)`, '=', lower)
         .where('removed_at', 'is', null)
+        .where((eb) => eb.or([eb('account_enabled', 'is', null), eb('account_enabled', '=', true)]))
         .execute();
       if (rows.length === 0) {
         rows = await s.selectFrom('discovery_users').select('upn').where(sql<string>`lower(display_name)`, '=', lower).execute();

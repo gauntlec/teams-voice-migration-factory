@@ -50,10 +50,11 @@ export interface CmdletSpec {
   buckets?: (opts: DiscoveryFilterOpts) => { label: string; filter: string }[];
 }
 
-/** Engineer toggles that widen the user sync beyond migration candidates. */
+/**
+ * Engineer toggles that widen the user sync beyond migration candidates. (The old "include disabled accounts" tick is gone: disabled
+ * accounts are always fetched, and user-filter.ts decides which to keep.)
+ */
 export interface DiscoveryFilterOpts {
-  /** also fetch AccountEnabled = false accounts */
-  includeDisabled?: boolean;
   /** also fetch Guest / IneligibleUser and keep accounts not licensed for Teams */
   includeUnlicensed?: boolean;
   /**
@@ -71,29 +72,29 @@ export interface DiscoveryFilterOpts {
  * small fraction of the tenant, so the fetch phase shows real progress and no
  * single call can time out on a big tenant.
  *
- * By default only the Teams-voice migration candidates are fetched: enabled
- * `User` accounts, resource accounts, SfB-on-prem users. Guests, disabled and
- * unlicensed accounts (and the invalid "ApplicationEndpoint" type) are left out
- * unless the engineer opts in. Valid AccountType enum: User, ResourceAccount,
- * Guest, SfbOnPremUser, Unknown, IneligibleUser.
+ * Fetched: every `User` account, enabled or disabled, plus resource accounts
+ * and SfB-on-prem users. Disabled accounts are fetched so a user Site Data or
+ * Design & Build names can be shown as "Disabled" instead of "not in tenant";
+ * the sync then keeps only the disabled ones that are licensed for Teams or
+ * named (user-filter.ts). Guests and ineligible accounts (and the invalid
+ * "ApplicationEndpoint" type) are left out unless the engineer opts in. Valid
+ * AccountType enum: User, ResourceAccount, Guest, SfbOnPremUser, Unknown,
+ * IneligibleUser.
  */
 const UPN_FIRST = [...'abcdefghijklmnopqrstuvwxyz0123456789'];
-const userBuckets = (opts: DiscoveryFilterOpts = {}): { label: string; filter: string }[] => {
+export const userBuckets = (opts: DiscoveryFilterOpts = {}): { label: string; filter: string }[] => {
   // This filter string is sent through renderCommand -> psQuote (deployment.ts),
-  // which always wraps it in single quotes - PowerShell never interpolates
-  // inside single-quoted strings, so `$true` needs no backtick escape. A
-  // stray backtick here used to pass through literally into the -Filter
-  // argument value and break every bucket's OPATH syntax on the remote side
-  // (Get-CsOnlineUser -Filter "...AccountEnabled -eq `$true..." -> BadArgument).
-  const enabled = opts.includeDisabled ? '' : ' -and AccountEnabled -eq $true';
+  // which always wraps it in single quotes, so PowerShell never interpolates it.
+  // Never put a backtick in it: it would pass through literally and break the
+  // OPATH syntax on the remote side (BadArgument).
   const out = UPN_FIRST.map((c) => ({
     label: `users ${c}*`,
-    filter: `AccountType -eq 'User'${enabled} -and UserPrincipalName -like '${c}*'`,
+    filter: `AccountType -eq 'User' -and UserPrincipalName -like '${c}*'`,
   }));
   const notAny = UPN_FIRST.map((c) => `UserPrincipalName -notlike '${c}*'`).join(' -and ');
   out.push({
     label: 'users (other)',
-    filter: `AccountType -eq 'User'${enabled} -and ${notAny}`,
+    filter: `AccountType -eq 'User' -and ${notAny}`,
   });
   // always relevant, regardless of enabled/licence state
   for (const t of ['ResourceAccount', 'SfbOnPremUser', 'Unknown']) {

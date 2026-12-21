@@ -184,11 +184,12 @@ without a second datastore to run, sync and back up.
 
 - **Autofill:** on the site *Users* tab, leaving the UPN field calls
   `GET /t/:id/tenant-discovery/users/lookup?upn=` and prefills the display name,
-  showing "Found in tenant: +1913… · Enterprise Voice on · Calling policy X".
+  showing "Found in tenant: +1913… · Enterprise Voice on · Calling policy X" (or that the account is disabled).
 - **Link:** `addUser` / `updateUser` set `tenant_user_id` when the UPN matches a
-  live tenant user; the table shows a **Linked** badge.
+  live tenant user; the Tenant column shows a **Linked** badge, or **Disabled** when the linked account is disabled in
+  Microsoft 365 (the Users and Common area phones lists return `tenant_account_enabled`).
 - **Bulk import:** Discovery → Users → *Import into Site Data…* creates a
-  Site Data user for every discovered (optionally EV-enabled) tenant user
+  Site Data user for every discovered (optionally EV-enabled), enabled tenant user
   not yet captured, under a chosen site, and links unlinked matches. For a site
   that has been submitted for review, the import is recorded in the site's changes
   since submission.
@@ -201,7 +202,8 @@ without a second datastore to run, sync and back up.
 `GET runs/:id/changes?type=&q=&page=&limit=` (the per-run changelog),
 `GET summary`, `GET objects?type=&q=&page=&limit=`, `GET objects/:id`,
 `GET objects/:id/versions` (an object's change timeline),
-`GET users?q=`, `GET users/lookup?upn=`, `GET policies?policyType=&q=`,
+`GET users?q=` (leaves disabled accounts out unless `includeDisabled=true`: every picker uses the default, Discovery's own Users
+tab asks for them), `GET users/lookup?upn=`, `GET policies?policyType=&q=`,
 `GET import-users/preview`, `POST import-users`,
 `DELETE /t/:tenantId/tenant-discovery` (purge — see below).
 Other modules should read `GET policies` (e.g. Design & Build policy pickers) and
@@ -255,7 +257,7 @@ with the deleted row counts (including `callingPolicyMappingsRemoved`).
   `TEAMS_COMMAND_TIMEOUT_MS` (default 15 min).
 - **The user filter (Teams-licensed candidates only).** By default an
   `AccountType='User'` record is stored only if it is licensed for Teams —
-  `isTeamsCandidate()` in `run.ts`: any `FeatureTypes` entry, or an active
+  `isTeamsCandidate()` in `user-filter.ts`: any `FeatureTypes` entry, or an active
   (`Enabled`/`Warning`) `MCO*`/`TEAMS*` service plan in `AssignedPlan`. It
   **fails open**: a record with no licence fields at all is kept, and a run-level
   **probe** on the first slice of real `User` records turns the filter off
@@ -270,6 +272,19 @@ with the deleted row counts (including `callingPolicyMappingsRemoved`).
   and every run stores all enabled users. A single run can also be widened with
   the "Include accounts not licensed for Teams" tick. `startRun` resolves the
   customer default and that per-run toggle into one `filterUsers` flag on the job.
+- **Disabled accounts (2026-12).** The user slices ask for every `User` account, enabled or not (there used to be an
+  `AccountEnabled -eq $true` filter and an "Include disabled accounts" tick; the tick is gone, and an `includeDisabled` sent by an
+  older page or job is accepted and ignored). A **disabled** account is kept only when it holds a Teams licence (positive evidence:
+  for a disabled account there is no failing open, since a leaver's licences are usually gone) **or** Site Data or Design & Build
+  already names its UPN (users or common area phones, any case) - `keepUserAccount()` in `user-filter.ts`, unit-tested. The rest are
+  skipped and counted in `skipped.notLicensed` as before; "Include accounts not licensed for Teams" keeps them all. So a person in
+  Site Data whose account was switched off shows as **Disabled** (Site Data's Tenant column, Design & Build's Validation column and
+  the `account_disabled` issue) instead of "not in tenant". The run records how many it kept (`progress.disabledKept`, shown as
+  "N disabled accounts kept" on the run card); the Overview's **Users** tile counts enabled accounts and a **Disabled accounts** tile
+  the rest (`summary.disabledUsers`). Disabled accounts are listed on Discovery's Users tab with a **Disabled** badge but are never
+  offered in pickers (`GET users` default), imported into Site Data, suggested for a site, added by **Add to site** (the result says
+  "account disabled - not added") or resolved as a call queue agent. Typing one in Design & Build's quick add is allowed; the row then
+  shows the Disabled warning. A service request that names a disabled person says so in its checks.
 - **A slow cmdlet no longer kills the run.** The runner only aborts with
   "lost the tenant sign-in" when the pwsh session is genuinely gone
   (`executor.alive` is false, or the error names a dropped connection). A plain

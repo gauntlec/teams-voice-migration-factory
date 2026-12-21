@@ -251,6 +251,11 @@ export interface TenantDiscoveryProgress {
    * unavailable). Persisted so a low user count is always explained.
    */
   skipped?: { notLicensed: number };
+  /**
+   * Disabled `User` accounts this run kept (they are in `counts.user` too): kept only when licensed for Teams or already named in
+   * Site Data or Design & Build, so those pages show "Disabled" instead of "not in tenant".
+   */
+  disabledKept?: number;
   /** set when the run could not read licence data and so did not filter users */
   filterDisabledReason?: string | null;
   /** free-text detail for the current step, e.g. "Fetching users…" / "Storing 3,400 users…" */
@@ -423,8 +428,11 @@ export interface TenantDiscoverySummary {
   activeConnections: TenantConnectionInfo[];
   /** true when the caller may run a sync on any engineer's session (SUPER_ADMIN) */
   canManageConnections: boolean;
+  /** live objects per type; `user` counts enabled accounts only (disabled ones are in `disabledUsers`) */
   counts: Partial<Record<import('./domain').TenantObjectType, number>>;
   linkedDiscoveryUsers: number;
+  /** disabled accounts Discovery kept because they are licensed for Teams or named in Site Data or Design & Build */
+  disabledUsers: number;
   /** rows in `tenant_groups` - see `TenantGroupSummary` */
   groupsCount: number;
   /** per-customer Discovery settings */
@@ -520,7 +528,8 @@ export interface AddFromDiscoveryItemResult {
   label: string;
   /** the unique key it was matched on: the UPN, or the object's own id/GUID */
   key: string;
-  dataCollection: 'added' | 'already_on_site' | 'on_other_site' | 'not_found' | 'ambiguous';
+  /** `disabled`: the account is disabled in Microsoft 365, so it is not added */
+  dataCollection: 'added' | 'already_on_site' | 'on_other_site' | 'not_found' | 'ambiguous' | 'disabled';
   /** an account added as a user or as a common area phone: where it was routed */
   as?: 'user' | 'cap';
   /** Design & Build: not attempted when switched off or Site Data did not take it */

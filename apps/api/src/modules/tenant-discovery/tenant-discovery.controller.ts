@@ -123,8 +123,8 @@ export class TenantDiscoveryController {
     @CurrentUser() user: AuthedUser,
     @Body(new ZodBody(tenantDiscoveryStartSchema)) body: TenantDiscoveryStartInput,
   ) {
+    // body.includeDisabled is retired and ignored (disabled accounts are always read now)
     return this.svc.startRun(t, user, body.connectionId, body.scopeTypes, {
-      includeDisabled: body.includeDisabled,
       includeUnlicensed: body.includeUnlicensed,
     });
   }

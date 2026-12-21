@@ -512,14 +512,7 @@ export function SiteWorkspace() {
             {
               key: 'tenant_user_id',
               label: 'Tenant',
-              render: (r) =>
-                r.tenant_user_id ? (
-                  <Badge appearance="tint" color="success" size="small">
-                    Linked
-                  </Badge>
-                ) : (
-                  '—'
-                ),
+              render: (r) => <TenantLinkCell linked={!!r.tenant_user_id} enabled={r.tenant_account_enabled as boolean | null | undefined} />,
             },
           ]}
           suggest={{
@@ -528,7 +521,11 @@ export function SiteWorkspace() {
               const hit = await api<TenantUserSummary | null>(
                 `/t/${tid}/tenant-discovery/users/lookup?upn=${encodeURIComponent(upn)}`,
               );
-              if (!hit) return { found: false, note: 'Not found in the last Discovery run.' };
+              if (!hit)
+                return {
+                  found: false,
+                  note: 'Not found in the last Discovery run. A disabled account is found once Discovery has run again after it is added here.',
+                };
               const bits = [
                 hit.line_uri ? hit.line_uri.replace(/^tel:/, '') : null,
                 hit.enterprise_voice_enabled ? 'Enterprise Voice on' : 'Enterprise Voice off',
@@ -538,7 +535,10 @@ export function SiteWorkspace() {
               return {
                 found: true,
                 values: { display_name: hit.display_name ?? '' },
-                note: `Found in tenant: ${bits.join(' · ')}`,
+                note:
+                  hit.account_enabled === false
+                    ? `Found in tenant, but the account is disabled in Microsoft 365: ${bits.join(' · ')}`
+                    : `Found in tenant: ${bits.join(' · ')}`,
               };
             },
           }}
@@ -654,14 +654,7 @@ export function SiteWorkspace() {
             {
               key: 'tenant_user_id',
               label: 'Tenant',
-              render: (r) =>
-                r.tenant_user_id ? (
-                  <Badge appearance="tint" color="success" size="small">
-                    Linked
-                  </Badge>
-                ) : (
-                  '—'
-                ),
+              render: (r) => <TenantLinkCell linked={!!r.tenant_user_id} enabled={r.tenant_account_enabled as boolean | null | undefined} />,
             },
           ]}
           fields={siteCapFields(numberChoicesFor, policyChoices)}
@@ -1045,3 +1038,20 @@ export function SiteWorkspace() {
 }
 
 /* -------------------------------- overview ------------------------------- */
+
+/** The Tenant column of Users and Common area phones: linked to a Discovery account, and whether that account is disabled. */
+function TenantLinkCell({ linked, enabled }: { linked: boolean; enabled: boolean | null | undefined }) {
+  if (!linked) return <>—</>;
+  if (enabled === false) {
+    return (
+      <Badge appearance="tint" color="warning" size="small" title="Linked to the tenant, but the account is disabled in Microsoft 365">
+        Disabled
+      </Badge>
+    );
+  }
+  return (
+    <Badge appearance="tint" color="success" size="small">
+      Linked
+    </Badge>
+  );
+}

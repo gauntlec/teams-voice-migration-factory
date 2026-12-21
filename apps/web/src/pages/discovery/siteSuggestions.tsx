@@ -156,7 +156,7 @@ function ReviewDialog({ siteId, sitecode, items, elsewhere, onClose, onAdded }: 
                 <ul>
                   {results.map((r) => (
                     <li key={r.id}>
-                      {r.label}: {r.dataCollection === 'added' ? 'added' : r.dataCollection === 'already_on_site' ? 'already on this site' : r.dataCollection === 'on_other_site' ? `on ${r.otherSite ?? 'another site'} (not moved)` : r.dataCollection}
+                      {r.label}: {r.dataCollection === 'added' ? 'added' : r.dataCollection === 'already_on_site' ? 'already on this site' : r.dataCollection === 'on_other_site' ? `on ${r.otherSite ?? 'another site'} (not moved)` : r.dataCollection === 'disabled' ? 'account disabled - not added' : r.dataCollection}
                       {r.designAndBuild === 'added' ? ' and in Design & Build' : ''}
                       {r.note ? ` - ${r.note}` : ''}
                     </li>

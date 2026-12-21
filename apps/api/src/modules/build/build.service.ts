@@ -2787,7 +2787,13 @@ export class BuildService {
     // entirely from the created row - confirmed live) and listed in the
     // returned warnings so it's easy to find and fix.
     const [tenantUsers, siteUsers] = await Promise.all([
-      s.selectFrom('tenant_users').select(['id', 'upn', 'display_name']).where('removed_at', 'is', null).execute(),
+      // a disabled account is never resolved as a call target
+      s
+        .selectFrom('tenant_users')
+        .select(['id', 'upn', 'display_name'])
+        .where('removed_at', 'is', null)
+        .where((eb) => eb.or([eb('account_enabled', 'is', null), eb('account_enabled', '=', true)]))
+        .execute(),
       s.selectFrom('discovery_users').select(['upn', 'display_name', 'tenant_user_id']).where('site_id', '=', siteId).execute(),
     ]);
     const tenantUserUpnById = new Map(tenantUsers.map((u) => [u.id, u.upn]));

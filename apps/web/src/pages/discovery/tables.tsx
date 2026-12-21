@@ -59,7 +59,8 @@ function LiveCallFlowDialog({ base, type, row, onClose }: { base: string; type: 
   });
   const usersQ = useQuery({
     queryKey: ['tdisc', 'callflow-users-all', base],
-    queryFn: () => fetchAllPages<TenantUserSummary>(`${base}/users?`),
+    // disabled accounts too: a call flow can still name one, and it should show its UPN rather than an id
+    queryFn: () => fetchAllPages<TenantUserSummary>(`${base}/users?includeDisabled=true`),
   });
 
   // Get-CsAutoAttendant/Get-CsCallQueue's own CallTarget/Agent ObjectId
@@ -475,7 +476,7 @@ export function UsersTable({ base, canImport, canAdd, onImported }: { base: stri
     queryKey: ['tdisc', 'users', base, q, page, evOnly, acctType],
     queryFn: () =>
       api<Paginated<TenantUserSummary>>(
-        `${base}/users?page=${page}&limit=${limit}${q ? `&q=${encodeURIComponent(q)}` : ''}${evOnly ? '&ev=true' : ''}${acctType ? `&accountType=${acctType}` : ''}`,
+        `${base}/users?includeDisabled=true&page=${page}&limit=${limit}${q ? `&q=${encodeURIComponent(q)}` : ''}${evOnly ? '&ev=true' : ''}${acctType ? `&accountType=${acctType}` : ''}`,
       ),
     placeholderData: keepPreviousData,
   });
@@ -577,6 +578,16 @@ export function UsersTable({ base, canImport, canAdd, onImported }: { base: stri
                         CAP
                       </Badge>
                     )}
+                    {u.account_enabled === false && (
+                      <Badge
+                        appearance="tint"
+                        color="warning"
+                        size="small"
+                        title="The account is disabled in Microsoft 365. Discovery keeps it because it is licensed for Teams or already in Site Data or Design & Build. It is never offered in pickers or added to a site."
+                      >
+                        Disabled
+                      </Badge>
+                    )}
                   </TableCell>
                   <TableCell>
                     {u.enterprise_voice_enabled ? (
@@ -619,7 +630,7 @@ export function UsersTable({ base, canImport, canAdd, onImported }: { base: stri
                       <Button size="small" appearance="subtle" icon={<EyeRegular />} onClick={() => setView(u)}>
                         View
                       </Button>
-                      {canAdd && (
+                      {canAdd && u.account_enabled !== false && (
                         <Button size="small" appearance="subtle" onClick={() => setAddItems([toItem(u)])}>
                           Add to site…
                         </Button>
