@@ -829,9 +829,12 @@ export function PagedSection({
   bulkDelete,
   fitScreen,
   noAdd,
+  onSearchChange,
 }: {
   /** hide Add (rows can still be edited), e.g. for a list that holds at most one row and has it */
   noAdd?: boolean;
+  /** told the search text whenever it settles, for a caller that acts on the same rows as the list (e.g. Export to Excel) */
+  onSearchChange?: (q: string) => void;
   title: string;
   hint?: string;
   endpoint: string;
@@ -894,6 +897,8 @@ export function PagedSection({
 
   useEffect(() => {
     setPage(1);
+    onSearchChange?.(q);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the search settles, not when the caller's function changes
   }, [q]);
 
   const qs = new URLSearchParams();
