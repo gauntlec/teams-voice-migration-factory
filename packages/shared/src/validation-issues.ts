@@ -220,6 +220,38 @@ export function hasValidationIssue(v: BuildRowValidation | null | undefined): bo
   return validationIssues(v).some((i) => i.severity !== 'info');
 }
 
+/**
+ * The Validation column's filter on Design & Build's Users and Common area phones lists. Validation is worked out in code on every
+ * read, not stored, so it can't be sorted; the list endpoint validates the site's matching rows and keeps those the filter asks for.
+ */
+export const BUILD_VALIDATION_FILTERS = [
+  { value: 'issues', label: 'Has issues' },
+  { value: 'blocking', label: 'Blocking issues' },
+  { value: 'not_in_tenant', label: 'Not in tenant' },
+  { value: 'disabled', label: 'Disabled account' },
+  { value: 'ok', label: 'No issues' },
+] as const;
+export type BuildValidationFilter = (typeof BUILD_VALIDATION_FILTERS)[number]['value'];
+
+/** Whether a row's validation matches one of the Validation filter's values. */
+export function matchesValidationFilter(v: BuildRowValidation | null | undefined, value: string): boolean {
+  const all = validationIssues(v);
+  switch (value as BuildValidationFilter) {
+    case 'issues':
+      return all.some((i) => i.severity !== 'info');
+    case 'blocking':
+      return all.some((i) => i.severity === 'blocking');
+    case 'not_in_tenant':
+      return !!v && !v.existsInTenant;
+    case 'disabled':
+      return all.some((i) => i.code === 'account_disabled');
+    case 'ok':
+      return !all.some((i) => i.severity !== 'info');
+    default:
+      return false;
+  }
+}
+
 /** One line of the Validation issues tab: an issue and the row it is on. */
 /** The Design & Build tabs an issue can be on - each is also the tab's own name, so "Open" goes straight to it. */
 export const BUILD_ISSUE_SHEETS = ['users', 'caps', 'resource-accounts', 'auto-attendants', 'call-queues', 'e911', 'emergency-calling'] as const;

@@ -64,6 +64,7 @@ import { useAuth } from '../auth';
 import { DataTable } from '../components/DataTable';
 import { Page } from '../components/Page';
 import { LoadError, NoTenant, useRecordStyles } from '../components/records';
+import { ListHeaderCell, useClientList } from '../components/listControls';
 import { DangerText } from '../components/ui';
 import { DeploymentRunBanners, HeldBackList } from '../components/DeploymentRunBanners';
 import { DeploymentLivePanel } from '../components/DeploymentLivePanel';
@@ -601,6 +602,35 @@ export function DeploymentSiteWorkspace() {
     onSuccess: (file) => setGeneratedFile(file),
   });
 
+  // Sort and filters on the page's lists. Each holds every row already, so they work here in the browser, with the same headings
+  // and chips as the server-paged lists elsewhere (components/listControls.tsx).
+  const planList = useClientList(preview.data ?? [], {
+    upn: { label: 'UPN', value: (r) => r.upn, filter: 'text' },
+    type: { label: 'Type', value: (r) => OBJECT_TYPE_LABEL[r.objectType], filter: 'choice' },
+    commands: { label: 'Commands', value: () => null, sortable: false },
+  });
+  const driftList = useClientList(drift.data?.rows ?? [], {
+    name: { label: 'Name', value: (r) => r.name, filter: 'text' },
+    type: { label: 'Type', value: (r) => OBJECT_TYPE_LABEL[r.objectType], filter: 'choice' },
+    differs: { label: 'What differs', value: () => null, sortable: false },
+    lastDeployed: { label: 'Last deployed', value: (r) => r.lastDeployedAt ?? null },
+    actions: { label: 'Actions', value: () => null, sortable: false },
+  });
+  const runList = useClientList(deployments.data ?? [], {
+    created: { label: 'Created', value: (d) => d.created_at },
+    mode: { label: 'Mode', value: (d) => d.mode, filter: 'choice' },
+    status: { label: 'Status', value: (d) => runStatusBadge(d).label, filter: 'choice' },
+    summary: { label: 'Summary', value: () => null, sortable: false },
+    verification: { label: 'Verification', value: () => null, sortable: false },
+  });
+  const changeList = useClientList(changes.data ?? [], {
+    seq: { label: '#', value: (c) => c.seq },
+    object: { label: 'Object', value: (c) => c.object_type, filter: 'choice' },
+    cmdlet: { label: 'Cmdlet', value: (c) => c.cmdlet, filter: 'choice' },
+    result: { label: 'Result', value: (c) => c.result, filter: 'choice' },
+    detail: { label: 'Detail', value: (c) => c.message, filter: 'text', sortable: false },
+  });
+
   if (!tid) return <NoTenant />;
   if (rollup.isLoading) return <Spinner label="Loading site…" />;
   if (rollup.isError) return <LoadError message={(rollup.error as Error).message} />;
@@ -622,8 +652,18 @@ export function DeploymentSiteWorkspace() {
       else next.add(rowId);
       return next;
     });
+  // The heading's tick box ticks the rows shown (all of them, unless a filter is on); rows hidden by a filter keep their ticks.
+  const shownSelectable = planList.shown.filter((r) => !isSettling(r));
+  const allShownTicked = shownSelectable.length > 0 && shownSelectable.every((r) => selectedRowIds.has(r.rowId));
   const toggleAll = () =>
-    setSelectedRowIds((prev) => (prev.size === selectable.length ? new Set() : new Set(selectable.map((r) => r.rowId))));
+    setSelectedRowIds((prev) => {
+      const next = new Set(prev);
+      for (const r of shownSelectable) {
+        if (allShownTicked) next.delete(r.rowId);
+        else next.add(r.rowId);
+      }
+      return next;
+    });
   /** Ticks a whole group (a wave, or an object type); unticks it when every row in it is already ticked. */
   const toggleGroup = (ids: string[]) =>
     setSelectedRowIds((prev) => {
@@ -636,7 +676,7 @@ export function DeploymentSiteWorkspace() {
       return next;
     });
   // The groups the table shows, in order: object types in deployment order, or waves in name order (rows keep their type order inside a wave).
-  const groups = groupDeploymentRows(rows, groupBy, GROUP_ORDER, OBJECT_TYPE_LABEL);
+  const groups = groupDeploymentRows(planList.shown, groupBy, GROUP_ORDER, OBJECT_TYPE_LABEL);
   // What the next live run would send, when it would hang up on every call (a row held back sends nothing, so isn't asked about).
   const hangUpNames = rows
     .filter((r) => r.hangsUpOnEveryCall && !r.skipReasons?.length && (selectedRowIds.size === 0 || selectedRowIds.has(r.rowId)))
@@ -927,15 +967,27 @@ export function DeploymentSiteWorkspace() {
               No changes are planned for this site right now.
             </Text>
           ) : (
+            <>
+            {planList.chips}
+            {planList.shown.length === 0 && (
+              <Text size={200} className={s.muted}>
+                No planned changes match the filters.
+              </Text>
+            )}
             <DataTable size="small" minWidth={900} stickyHeader>
               <TableHeader>
                 <TableRow>
                   <TableHeaderCell>
-                    <Checkbox checked={selectable.length > 0 && selectedRowIds.size === selectable.length} disabled={selectable.length === 0} onChange={toggleAll} />
+                    <Checkbox
+                      checked={allShownTicked ? true : shownSelectable.some((r) => selectedRowIds.has(r.rowId)) ? 'mixed' : false}
+                      disabled={shownSelectable.length === 0}
+                      onChange={toggleAll}
+                      aria-label={planList.filtering ? 'Select the rows shown' : 'Select all rows'}
+                    />
                   </TableHeaderCell>
-                  <TableHeaderCell>UPN</TableHeaderCell>
-                  <TableHeaderCell>Type</TableHeaderCell>
-                  <TableHeaderCell>Commands</TableHeaderCell>
+                  <ListHeaderCell {...planList.header('upn')}>UPN</ListHeaderCell>
+                  <ListHeaderCell {...planList.header('type')}>Type</ListHeaderCell>
+                  <ListHeaderCell {...planList.header('commands')}>Commands</ListHeaderCell>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -1058,6 +1110,7 @@ export function DeploymentSiteWorkspace() {
                 })}
               </TableBody>
             </DataTable>
+            </>
           )}
         </Card>
       )}
@@ -1095,18 +1148,19 @@ export function DeploymentSiteWorkspace() {
                   </Button>
                 </div>
               )}
+              {driftList.chips}
               <DataTable size="small" minWidth={1040} stickyHeader>
                 <TableHeader>
                   <TableRow>
-                    <TableHeaderCell>Name</TableHeaderCell>
-                    <TableHeaderCell>Type</TableHeaderCell>
-                    <TableHeaderCell>What differs</TableHeaderCell>
-                    <TableHeaderCell>Last deployed</TableHeaderCell>
-                    <TableHeaderCell>Actions</TableHeaderCell>
+                    <ListHeaderCell {...driftList.header('name')}>Name</ListHeaderCell>
+                    <ListHeaderCell {...driftList.header('type')}>Type</ListHeaderCell>
+                    <ListHeaderCell {...driftList.header('differs')}>What differs</ListHeaderCell>
+                    <ListHeaderCell {...driftList.header('lastDeployed')}>Last deployed</ListHeaderCell>
+                    <ListHeaderCell {...driftList.header('actions')}>Actions</ListHeaderCell>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {drift.data.rows.map((r) => (
+                  {driftList.shown.map((r) => (
                     <TableRow key={r.rowId}>
                       <TableCell>
                         {r.name}
@@ -1166,19 +1220,20 @@ export function DeploymentSiteWorkspace() {
               Run history
             </Text>
             {rollbackError && <DangerText>{rollbackError}</DangerText>}
+            {runList.chips}
             <DataTable size="small" minWidth={1000} stickyHeader>
               <TableHeader>
                 <TableRow>
-                  <TableHeaderCell>Created</TableHeaderCell>
-                  <TableHeaderCell>Mode</TableHeaderCell>
-                  <TableHeaderCell>Status</TableHeaderCell>
-                  <TableHeaderCell>Summary</TableHeaderCell>
-                  <TableHeaderCell>Verification</TableHeaderCell>
+                  <ListHeaderCell {...runList.header('created')}>Created</ListHeaderCell>
+                  <ListHeaderCell {...runList.header('mode')}>Mode</ListHeaderCell>
+                  <ListHeaderCell {...runList.header('status')}>Status</ListHeaderCell>
+                  <ListHeaderCell {...runList.header('summary')}>Summary</ListHeaderCell>
+                  <ListHeaderCell {...runList.header('verification')}>Verification</ListHeaderCell>
                   <TableHeaderCell></TableHeaderCell>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {siteDeployments.map((d) => {
+                {runList.shown.map((d) => {
                   const badge = runStatusBadge(d);
                   return (
                   <TableRow key={d.id}>
@@ -1285,18 +1340,20 @@ export function DeploymentSiteWorkspace() {
               {changes.isLoading ? (
                 <Spinner size="tiny" />
               ) : (
+                <>
+                {changeList.chips}
                 <DataTable size="small" minWidth={880} stickyHeader>
                   <TableHeader>
                     <TableRow>
-                      <TableHeaderCell>#</TableHeaderCell>
-                      <TableHeaderCell>Object</TableHeaderCell>
-                      <TableHeaderCell>Cmdlet</TableHeaderCell>
-                      <TableHeaderCell>Result</TableHeaderCell>
-                      <TableHeaderCell>Detail</TableHeaderCell>
+                      <ListHeaderCell {...changeList.header('seq')}>#</ListHeaderCell>
+                      <ListHeaderCell {...changeList.header('object')}>Object</ListHeaderCell>
+                      <ListHeaderCell {...changeList.header('cmdlet')}>Cmdlet</ListHeaderCell>
+                      <ListHeaderCell {...changeList.header('result')}>Result</ListHeaderCell>
+                      <ListHeaderCell {...changeList.header('detail')}>Detail</ListHeaderCell>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {(changes.data ?? []).map((c) => (
+                    {changeList.shown.map((c) => (
                       <TableRow
                         key={c.id}
                         style={c.result === 'failed' ? { backgroundColor: 'var(--colorPaletteRedBackground1)' } : undefined}
@@ -1320,6 +1377,7 @@ export function DeploymentSiteWorkspace() {
                     ))}
                   </TableBody>
                 </DataTable>
+                </>
               )}
             </Card>
           )}

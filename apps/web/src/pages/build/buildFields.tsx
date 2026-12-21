@@ -8,6 +8,7 @@ export function policyColumns(): ColumnDef[] {
   return POLICY_KINDS.map((k) => ({
     key: `policies.${k.key}`,
     label: k.label,
+    list: { filter: 'choice' as const },
     render: (r: Row) => {
       const target = (r.policies as Record<string, string>)?.[k.key];
       if (!target) return '—';

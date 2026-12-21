@@ -16,7 +16,7 @@ import { Page } from '../components/Page';
 import { WizardTiles, useTeamChoices } from '../components/WizardTiles';
 import { CallFlowsPreviewWizard, PreviewBadge } from '../components/CallFlowsPreviewWizard';
 import { useNotify } from '../hooks/useNotify';
-import { BulkEditDialog, LoadError, NoTenant, PagedSection, useRecordStyles, type Choice, type FieldDef, type Row } from '../components/records';
+import { BulkEditDialog, filterChoices, LoadError, NoTenant, PagedSection, useRecordStyles, type Choice, type FieldDef, type Row } from '../components/records';
 import { RelinkUsersButton, TAB_LABEL, isFlowStale, TABS, numKey, type SiteSummary, type TabKey } from './site/siteShared';
 import { OverviewTab, NetworkDiagramCard } from './site/siteOverview';
 import { HandsetCell, HandsetListFilterDropdown, HandsetTrackerCard, type HandsetListFilter } from './site/siteHandsets';
@@ -29,6 +29,17 @@ import { EmergencyLocationsTab } from './site/siteEmergencyLocations';
 import { NumberInventory, FlowImportButton, RaNumbersButton } from './site/siteNumbers';
 import { siteCapFields, siteUserFields } from './site/siteFields';
 
+
+/** The Tenant column's filter: linked to a Microsoft 365 account, linked but the account is disabled, or not linked. */
+const TENANT_LINK_CHOICES = [
+  { value: 'linked', label: 'Linked' },
+  { value: 'disabled', label: 'Disabled' },
+  { value: 'not_linked', label: 'Not linked' },
+];
+const VOICE_APP_KIND_CHOICES = [
+  { value: 'auto_attendant', label: 'Auto attendant' },
+  { value: 'call_queue', label: 'Call queue' },
+];
 const useLocalStyles = makeStyles({
   inlineFlexItemsCenterGap6: { display: "inline-flex", ...shorthands.gap('6px'), alignItems: "center" },
   flexWrapGap4: { display: "flex", ...shorthands.gap('4px'), flexWrap: "wrap" },
@@ -354,30 +365,33 @@ export function SiteWorkspace() {
             </>
           }
           columns={[
-            { key: 'range_start', label: 'From' },
-            { key: 'range_end', label: 'To' },
-            { key: 'kind', label: 'Number transition', render: (r) => NUMBER_RANGE_KIND_LABELS[r.kind as NumberRangeKind] ?? String(r.kind ?? '—') },
+            { key: 'range_start', label: 'From', list: { filter: 'text' } },
+            { key: 'range_end', label: 'To', list: { filter: 'text' } },
+            { key: 'kind', label: 'Number transition', list: { filter: 'choice', options: filterChoices(NUMBER_RANGE_KIND_LABELS) }, render: (r) => NUMBER_RANGE_KIND_LABELS[r.kind as NumberRangeKind] ?? String(r.kind ?? '—') },
             {
               key: 'size',
               label: 'Numbers',
+              list: {},
               render: (r) => String((r as Row & { counts: { total: number } }).counts?.total ?? 0),
             },
             {
               key: 'assigned',
               label: 'Assigned',
+              list: {},
               render: (r) =>
                 String((r as Row & { counts: { assigned: number } }).counts?.assigned ?? 0),
             },
-            { key: 'carrier', label: 'Carrier' },
+            { key: 'carrier', label: 'Carrier', list: { filter: 'choice' } },
             {
               key: 'new_carrier',
               label: 'Moving to',
+              list: { filter: 'choice' },
               render: (r) => (r.kind === 'port' ? ((r.new_carrier as string | null) ?? '—') : '—'),
             },
             {
               key: 'port_status',
               label: 'Port status',
-              sortValue: (r) => portStageText(r as never),
+              list: { filter: 'choice', optionLabel: (v) => v.replace(/_/g, ' ') },
               render: (r) => {
                 if (r.kind === 'retain') return 'not applicable';
                 if (r.kind !== 'port') return r.port_status ? String(r.port_status).replace(/_/g, ' ') : '—';
@@ -456,11 +470,12 @@ export function SiteWorkspace() {
             </>
           }
           columns={[
-            { key: 'upn', label: 'UPN' },
-            { key: 'display_name', label: 'Name' },
+            { key: 'upn', label: 'UPN', list: { filter: 'text' } },
+            { key: 'display_name', label: 'Name', list: { filter: 'text' } },
             {
               key: 'phone_number',
               label: 'Number',
+              list: { filter: 'text' },
               render: (r) => {
                 const linked = (r.phone_number as string | null) ?? null;
                 const requested = (r.requested_number as string | null) ?? null;
@@ -499,19 +514,27 @@ export function SiteWorkspace() {
             {
               key: 'calling_policy_id',
               label: 'Calling policy',
+              list: { filter: 'choice' },
               render: (r) => policyName(r.calling_policy_id),
             },
-            { key: 'caller_id', label: 'Caller ID' },
-            { key: 'voicemail_enabled', label: 'Voicemail', render: (r) => yesNo(r.voicemail_enabled) },
+            { key: 'caller_id', label: 'Caller ID', list: { filter: 'choice' } },
+            {
+              key: 'voicemail_enabled',
+              label: 'Voicemail',
+              list: { filter: 'choice', options: [{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }] },
+              render: (r) => yesNo(r.voicemail_enabled),
+            },
             {
               key: 'handset_model',
               label: 'Handset',
-              sortValue: (r) => (r.handset_model as string | null) || (r.requires_handset ? ' ' : ''),
+              // the model; "needs a handset" is the Handset filter above the list
+              list: { filter: 'text' },
               render: (r) => <HandsetCell needed={!!r.requires_handset} model={r.handset_model as string | null} installedAt={r.handset_installed_at as string | null} />,
             },
             {
               key: 'tenant_user_id',
               label: 'Tenant',
+              list: { filter: 'choice', options: TENANT_LINK_CHOICES },
               render: (r) => <TenantLinkCell linked={!!r.tenant_user_id} enabled={r.tenant_account_enabled as boolean | null | undefined} />,
             },
           ]}
@@ -642,18 +665,20 @@ export function SiteWorkspace() {
             </>
           }
           columns={[
-            { key: 'display_name', label: 'Display name' },
-            { key: 'phone_number', label: 'Number' },
-            { key: 'device_model', label: 'Device' },
+            { key: 'display_name', label: 'Display name', list: { filter: 'text' } },
+            { key: 'phone_number', label: 'Number', list: { filter: 'text' } },
+            { key: 'device_model', label: 'Device', list: { filter: 'choice' } },
             {
               key: 'calling_policy_id',
               label: 'Calling policy',
+              list: { filter: 'choice' },
               render: (r) => policyName(r.calling_policy_id),
             },
-            { key: 'caller_id', label: 'Caller ID' },
+            { key: 'caller_id', label: 'Caller ID', list: { filter: 'choice' } },
             {
               key: 'tenant_user_id',
               label: 'Tenant',
+              list: { filter: 'choice', options: TENANT_LINK_CHOICES },
               render: (r) => <TenantLinkCell linked={!!r.tenant_user_id} enabled={r.tenant_account_enabled as boolean | null | undefined} />,
             },
           ]}
@@ -714,8 +739,8 @@ export function SiteWorkspace() {
             );
           }}
           columns={[
-            { key: 'name', label: 'Name' },
-            { key: 'kind', label: 'Kind', render: (r) => (r.kind === 'call_queue' ? 'Call queue' : 'Auto attendant') },
+            { key: 'name', label: 'Name', list: { filter: 'text' } },
+            { key: 'kind', label: 'Kind', list: { filter: 'choice', options: VOICE_APP_KIND_CHOICES }, render: (r) => (r.kind === 'call_queue' ? 'Call queue' : 'Auto attendant') },
             {
               key: 'resource_accounts',
               label: 'Resource accounts',
@@ -758,7 +783,7 @@ export function SiteWorkspace() {
                 );
               },
             },
-            { key: 'business_hours', label: 'Business hours' },
+            { key: 'business_hours', label: 'Business hours', list: { filter: 'text' } },
           ]}
           fields={[
             { key: 'name', label: 'Name of service', required: true, placeholder: 'Main Line' },
@@ -784,10 +809,11 @@ export function SiteWorkspace() {
           fixed={{ site_id: siteId, kind: 'other' }}
           readOnly={locked}
           columns={[
-            { key: 'name', label: 'Name' },
+            { key: 'name', label: 'Name', list: { filter: 'text' } },
             {
               key: 'description',
               label: 'Description',
+              list: { filter: 'text' },
               render: (r) => {
                 const v = (r.description as string) ?? '';
                 return v.length > 90 ? `${v.slice(0, 90)}…` : v || '—';
@@ -827,12 +853,14 @@ export function SiteWorkspace() {
             ) : null
           }
           columns={[
-            { key: 'name', label: 'Name' },
-            { key: 'upn', label: 'UPN' },
-            { key: 'kind', label: 'Kind', render: (r) => (r.kind === 'call_queue' ? 'Call queue' : 'Auto attendant') },
+            { key: 'name', label: 'Name', list: { filter: 'text' } },
+            { key: 'upn', label: 'UPN', list: { filter: 'text' } },
+            { key: 'kind', label: 'Kind', list: { filter: 'choice', options: VOICE_APP_KIND_CHOICES }, render: (r) => (r.kind === 'call_queue' ? 'Call queue' : 'Auto attendant') },
             {
               key: 'phone_numbers',
               label: 'Numbers',
+              // by the first of its numbers
+              list: { filter: 'text' },
               render: (r) => {
                 const nums = (r.phone_numbers as { e164: string }[] | undefined) ?? [];
                 const found = r.discovered_number as string | null;
@@ -848,7 +876,7 @@ export function SiteWorkspace() {
                 );
               },
             },
-            { key: 'voice_app_name', label: 'Answers for', render: (r) => (r.voice_app_name as string | null) ?? '—' },
+            { key: 'voice_app_name', label: 'Answers for', list: { filter: 'text' }, render: (r) => (r.voice_app_name as string | null) ?? '—' },
           ]}
           fields={[
             { key: 'name', label: 'Name', required: true, placeholder: 'Main Line RA' },
@@ -874,12 +902,12 @@ export function SiteWorkspace() {
             readOnly={locked}
             onChanged={refreshSummary}
             columns={[
-              { key: 'scope', label: 'Scope' },
-              { key: 'subnet', label: 'Subnet' },
-              { key: 'mask', label: 'Mask' },
-              { key: 'location', label: 'Location' },
-              { key: 'vlan_id', label: 'VLAN ID', render: (r) => (r.vlan_id as number | null) ?? '—' },
-              { key: 'network_type', label: 'Type' },
+              { key: 'scope', label: 'Scope', list: { filter: 'choice', options: NETWORK_SCOPES.map((v) => ({ value: v, label: v })) } },
+              { key: 'subnet', label: 'Subnet', list: { filter: 'text' } },
+              { key: 'mask', label: 'Mask', list: {} },
+              { key: 'location', label: 'Location', list: { filter: 'choice', options: NETWORK_LOCATIONS.map((v) => ({ value: v, label: v })) } },
+              { key: 'vlan_id', label: 'VLAN ID', list: {}, render: (r) => (r.vlan_id as number | null) ?? '—' },
+              { key: 'network_type', label: 'Type', list: { filter: 'choice', options: NETWORK_TYPES.map((v) => ({ value: v, label: v })) } },
               // Where the subnet is, for E911 (C1): only while E911 is on for the site.
               ...(e911.on ? [{ key: 'place_label', label: 'Where it is (E911)' }] : []),
             ]}

@@ -7,6 +7,9 @@ import {
 import { sql } from 'kysely';
 import { platformDb, setHandsetStage, setHandsetInstalled, siteHandsetDevices, siteHandsets, tenantDb } from '@tvmf/db';
 import {
+  NETWORK_LOCATIONS,
+  NETWORK_SCOPES,
+  NETWORK_TYPES,
   asSiteRegion,
   contactUserIds,
   E911_ITEMS,
@@ -41,6 +44,7 @@ import type {
   DiscoverySiteOverviewInput,
 } from '@tvmf/shared';
 import { AuditService } from '../../common/audit.service';
+import { assertListQuery, listOrder, orderByList, whereListFilters, type ListColumns } from '../../common/list-query';
 import type { AuthedUser, TenantContext } from '../../common/request';
 import { InjectDb, type Db } from '../../db/db.module';
 import { cleanPatch } from './clean-patch';
@@ -527,18 +531,40 @@ export class DataCollectionService {
     return t.siteScope;
   }
 
+  /** What the Subnets list can be sorted and filtered by (common/list-query.ts). */
+  private static readonly NETWORK_COLUMNS: ListColumns = {
+    scope: { sql: sql.ref('discovery_network.scope'), filter: 'choice', options: NETWORK_SCOPES },
+    subnet: { sql: sql.ref('discovery_network.subnet'), filter: 'text' },
+    mask: { sql: sql.ref('discovery_network.mask'), type: 'number' },
+    location: { sql: sql.ref('discovery_network.location'), filter: 'choice', options: NETWORK_LOCATIONS },
+    vlan_id: { sql: sql.ref('discovery_network.vlan_id'), type: 'number' },
+    network_type: { sql: sql.ref('discovery_network.network_type'), filter: 'choice', options: NETWORK_TYPES },
+  };
+
+  /** What the Other call routing list can be sorted and filtered by. */
+  private static readonly FLOW_COLUMNS: ListColumns = {
+    name: { sql: sql.ref('discovery_flows.name'), filter: 'text' },
+    description: { sql: sql.ref('discovery_flows.description'), filter: 'text' },
+  };
+
   async listNetwork(t: TenantContext, q: DiscoveryListQuery) {
     const s = this.scoped(t);
     const sites = this.siteIdFilter(t, q.siteId);
     const { page, limit, offset } = this.pageOf(q);
+    const columns = DataCollectionService.NETWORK_COLUMNS;
+    assertListQuery(columns, q);
     let b = s.selectFrom('discovery_network');
     if (sites) b = b.where('site_id', 'in', sites);
     if (q.q) {
       const like = `%${q.q}%`;
       b = b.where((eb) => eb.or([eb('subnet', 'ilike', like), eb('location', 'ilike', like)]));
     }
+    b = whereListFilters(b, columns, q.filters);
     const [rows, cnt] = await Promise.all([
-      b.selectAll().orderBy('scope').orderBy('subnet').limit(limit).offset(offset).execute(),
+      orderByList(b.selectAll(), listOrder(columns, q, [sql.ref('discovery_network.scope'), sql.ref('discovery_network.subnet')], [sql.ref('discovery_network.id')]))
+        .limit(limit)
+        .offset(offset)
+        .execute(),
       b.select((eb) => eb.fn.countAll<string>().as('n')).executeTakeFirst(),
     ]);
     // Where each subnet is, for E911 (C1): the picker's value and how it reads.
@@ -551,6 +577,8 @@ export class DataCollectionService {
     const s = this.scoped(t);
     const sites = this.siteIdFilter(t, q.siteId);
     const { page, limit, offset } = this.pageOf(q);
+    const columns = DataCollectionService.FLOW_COLUMNS;
+    assertListQuery(columns, q);
     let b = s.selectFrom('discovery_flows');
     if (sites) b = b.where('site_id', 'in', sites);
     if (q.kind) b = b.where('kind', '=', q.kind);
@@ -558,8 +586,12 @@ export class DataCollectionService {
       const like = `%${q.q}%`;
       b = b.where((eb) => eb.or([eb('name', 'ilike', like), eb('description', 'ilike', like)]));
     }
+    b = whereListFilters(b, columns, q.filters);
     const [items, cnt] = await Promise.all([
-      b.selectAll().orderBy('kind').orderBy('name').limit(limit).offset(offset).execute(),
+      orderByList(b.selectAll(), listOrder(columns, q, [sql.ref('discovery_flows.kind'), sql.ref('discovery_flows.name')], [sql.ref('discovery_flows.id')]))
+        .limit(limit)
+        .offset(offset)
+        .execute(),
       b.select((eb) => eb.fn.countAll<string>().as('n')).executeTakeFirst(),
     ]);
     return { items, total: Number(cnt?.n ?? 0), page, limit };

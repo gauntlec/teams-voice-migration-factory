@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { BadRequestException, ConflictException, Injectable, Optional, NotFoundException } from '@nestjs/common';
 import { sql, type Kysely, type Selectable } from 'kysely';
+import { assertListQuery, listColumnValues, listOrder, orderByList, whereListFilters, type ListColumns } from '../../common/list-query';
 import { computeSiteDrift, coolingUntil, knownCallQueueGroupIds, makeAutoAttendantTargetResolver, refreshNumberConflict, releasedNumber, resolveLiveNumberTypes, resolvePlannedPolicyNames, siteVoiceAppNeeds, tenantDb, type DB } from '@tvmf/db';
 import {
   isPlannedPolicyId,
@@ -30,6 +31,9 @@ import {
   liveIdList,
   POLICY_KIND_TO_TENANT_TYPE,
   POLICY_KINDS,
+  BUILD_VALIDATION_FILTERS,
+  matchesValidationFilter,
+  type BuildColumnValuesQuery,
   isPolicyKey,
   renderCommand,
   RESOURCE_ACCOUNT_APPLICATION_IDS,
@@ -878,7 +882,43 @@ export class BuildService {
 
   /* ======================= users/caps - shared core ======================= */
 
-  private async listIdentity(t: TenantContext, table: 'build_users' | 'build_caps', q: BuildListQuery) {
+  /**
+   * What the Users and Common area phones lists can be sorted and filtered by (common/list-query.ts). The name is looked up the same way
+   * the search and the Name column do it. Validation is worked out in code, so it has no SQL: listIdentity filters by it itself.
+   */
+  private identityColumns(t: TenantContext, table: 'build_users' | 'build_caps'): ListColumns {
+    const c = (k: string) => sql.ref(`${table}.${k}`);
+    const tbl = (name: string) => sql.table(`${t.schema}.${name}`);
+    const linkTable = table === 'build_users' ? 'discovery_users' : 'discovery_caps';
+    const linkCol = table === 'build_users' ? 'discovery_user_id' : 'discovery_cap_id';
+    const tenantName = sql`(select nullif(btrim(tu.display_name), '') from ${tbl('tenant_users')} tu where lower(tu.upn) = lower(${c('upn')}) and tu.removed_at is null limit 1)`;
+    const linkedName = sql`(select nullif(btrim(d.display_name), '') from ${tbl(linkTable)} d where d.id = ${c(linkCol)})`;
+    const name = table === 'build_caps' ? sql`coalesce(nullif(btrim(${c('display_name')}), ''), ${tenantName}, ${linkedName})` : sql`coalesce(${tenantName}, ${linkedName})`;
+    const policies: ListColumns = Object.fromEntries(POLICY_KINDS.map((k) => [`policies.${k.key}`, { sql: sql`${c('policies')}->>${k.key}`, filter: 'choice' as const }]));
+    return {
+      upn: { sql: c('upn'), filter: 'text' },
+      display_name: { sql: name, filter: 'text' },
+      e164: { sql: c('e164'), filter: 'text' },
+      number_type: { sql: c('number_type'), filter: 'choice' },
+      migration_wave: { sql: c('migration_wave'), filter: 'choice' },
+      emergency_place: { sql: c('emergency_place'), sort: false, filter: 'choice' },
+      ...policies,
+      ...(table === 'build_users'
+        ? {
+            voicemail_target: {
+              sql: sql`case ${c('voicemail')}->>'enabled' when 'true' then 'on' when 'false' then 'off' end`,
+              filter: 'choice' as const,
+              options: ['on', 'off'],
+            },
+            requested_handset_model: { sql: sql`(select d.handset_model from ${tbl('discovery_users')} d where d.id = ${c('discovery_user_id')})`, filter: 'text' as const },
+          }
+        : { phone_model: { sql: c('phone_model'), filter: 'choice' as const } }),
+      validation: { filter: 'choice', options: BUILD_VALIDATION_FILTERS.map((f) => f.value) },
+    };
+  }
+
+  /** The rows of a Users or Common area phones list before its column filters: the site, the service request, hidden, handset, search. */
+  private identityBase(t: TenantContext, table: 'build_users' | 'build_caps', q: BuildListQuery) {
     const s = this.s(t);
     let base = s.selectFrom(table).where('site_id', '=', q.siteId);
     // A service request's Design tab lists only the rows designed for it.
@@ -907,15 +947,74 @@ export class BuildService {
         ]),
       );
     }
+    return base;
+  }
+
+  /**
+   * The ids of the rows whose validation matches the Validation filter, among the site's rows that pass everything else, and their
+   * validation (so the page shown isn't validated twice). Validation isn't stored, so the site's matching rows are validated here,
+   * as the Validation issues tab does for the whole site.
+   */
+  private async identityValidationMatches(t: TenantContext, base: ReturnType<BuildService['identityBase']>, wanted: string[]) {
+    const rows = await base.selectAll().execute();
+    const validated = new Map<string, BuildRowValidation>();
+    for (let i = 0; i < rows.length; i += 1000) {
+      for (const [id, v] of await this.validation.validateRows(t, rows.slice(i, i + 1000) as Parameters<BuildValidationService['validateRows']>[1])) validated.set(id, v);
+    }
+    const ids = rows.filter((r) => wanted.some((w) => matchesValidationFilter(validated.get(r.id), w))).map((r) => r.id);
+    return { ids, validated };
+  }
+
+  /** The values in use in one column of a Design & Build list (its filter's choice list), given the list's other filters. */
+  async columnValues(t: TenantContext, list: string, q: BuildColumnValuesQuery) {
+    switch (list) {
+      case 'resource-accounts': {
+        const columns = this.voiceListColumns(t, list);
+        return listColumnValues(whereListFilters(this.resourceAccountsBase(t, q), columns, q.filters, q.column), columns, q.column);
+      }
+      case 'shared-calling-policies': {
+        const columns = this.voiceListColumns(t, list);
+        return listColumnValues(whereListFilters(this.sharedCallingPoliciesBase(t, q), columns, q.filters, q.column), columns, q.column);
+      }
+      case 'call-queues': {
+        const columns = this.voiceListColumns(t, list);
+        return listColumnValues(whereListFilters(this.callQueuesBase(t, q), columns, q.filters, q.column), columns, q.column);
+      }
+      case 'auto-attendants': {
+        const columns = this.voiceListColumns(t, list);
+        return listColumnValues(whereListFilters(this.autoAttendantsBase(t, q), columns, q.filters, q.column), columns, q.column);
+      }
+    }
+    if (list !== 'users' && list !== 'caps') throw new BadRequestException('This list has no column values.');
+    const table = list === 'users' ? 'build_users' : 'build_caps';
+    const columns = this.identityColumns(t, table);
+    let base = whereListFilters(this.identityBase(t, table, q), columns, q.filters, q.column);
+    const wanted = q.column === 'validation' ? undefined : q.filters?.validation;
+    if (wanted?.length) {
+      const { ids } = await this.identityValidationMatches(t, base, wanted);
+      if (!ids.length) return { values: [], more: false };
+      base = base.where('id', 'in', ids);
+    }
+    return listColumnValues(base, columns, q.column);
+  }
+
+  private async listIdentity(t: TenantContext, table: 'build_users' | 'build_caps', q: BuildListQuery) {
+    const columns = this.identityColumns(t, table);
+    assertListQuery(columns, q);
+    let base = whereListFilters(this.identityBase(t, table, q), columns, q.filters);
+    let known: Map<string, BuildRowValidation> | null = null;
+    if (q.filters?.validation?.length) {
+      const { ids, validated } = await this.identityValidationMatches(t, base, q.filters.validation);
+      base = ids.length ? base.where('id', 'in', ids) : base.where(sql<boolean>`false`);
+      known = validated;
+    }
     const [{ n }] = await base.select((eb) => eb.fn.countAll<number>().as('n')).execute();
-    const rows = await base
-      .selectAll()
-      .orderBy('upn')
+    const rows = await orderByList(base.selectAll(), listOrder(columns, q, [sql.ref(`${table}.upn`)], [sql.ref(`${table}.id`)]))
       .limit(q.limit)
       .offset((q.page - 1) * q.limit)
       .execute();
     const names = await this.nameLookup(t, table, rows);
-    const validated = await this.validation.validateRows(
+    const validated = known ?? await this.validation.validateRows(
       t,
       rows as {
         id: string;
@@ -1446,7 +1545,47 @@ export class BuildService {
 
   /* ======================== resource accounts ======================== */
 
-  async listResourceAccounts(t: TenantContext, q: BuildListQuery) {
+  /** What the other Design & Build lists can be sorted and filtered by (common/list-query.ts), by the list's route name. */
+  private voiceListColumns(t: TenantContext, list: 'resource-accounts' | 'shared-calling-policies' | 'call-queues' | 'auto-attendants'): ListColumns {
+    const tbl = (name: string) => sql.table(`${t.schema}.${name}`);
+    if (list === 'resource-accounts') {
+      const c = (k: string) => sql.ref(`build_resource_accounts.${k}`);
+      return {
+        display_name: { sql: c('display_name'), filter: 'text' },
+        kind: { sql: c('kind'), filter: 'choice', options: ['auto_attendant', 'call_queue'] },
+        upn: { sql: c('upn'), filter: 'text' },
+        phone_number: { sql: c('phone_number'), filter: 'text' },
+        emergency_place: { sql: c('emergency_place'), sort: false, filter: 'choice' },
+      };
+    }
+    if (list === 'shared-calling-policies') {
+      const c = (k: string) => sql.ref(`build_shared_calling_policies.${k}`);
+      return {
+        name: { sql: c('name'), filter: 'text' },
+        resource_account_id: { sql: sql`(select r.display_name from ${tbl('build_resource_accounts')} r where r.id = ${c('resource_account_id')})`, filter: 'text' },
+      };
+    }
+    if (list === 'call-queues') {
+      const c = (k: string) => sql.ref(`build_call_queues.${k}`);
+      return {
+        name: { sql: c('name'), filter: 'text' },
+        routing_method: { sql: c('routing_method'), filter: 'choice' },
+        agent_alert_time: { sql: c('agent_alert_time'), type: 'number' },
+        overflow: { sql: sql`${c('overflow')}->>'action'`, filter: 'choice' },
+        timeout: { sql: sql`${c('timeout')}->>'action'`, filter: 'choice' },
+        no_agent_action: { sql: sql`${c('no_agent_action')}->>'action'`, filter: 'choice' },
+      };
+    }
+    const c = (k: string) => sql.ref(`build_auto_attendants.${k}`);
+    return {
+      name: { sql: c('name'), filter: 'text' },
+      language_id: { sql: c('language_id'), filter: 'choice' },
+      time_zone_id: { sql: c('time_zone_id'), filter: 'choice' },
+      voice_id: { sql: c('voice_id'), filter: 'choice' },
+    };
+  }
+
+  private resourceAccountsBase(t: TenantContext, q: BuildListQuery) {
     const s = this.s(t);
     let base = s.selectFrom('build_resource_accounts').where('site_id', '=', q.siteId);
     // A service request's Design tab lists only the rows designed for it.
@@ -1455,10 +1594,42 @@ export class BuildService {
       const like = `%${q.q}%`;
       base = base.where((eb) => eb.or([eb('upn', 'ilike', like), eb('display_name', 'ilike', like)]));
     }
+    return base;
+  }
+
+  private sharedCallingPoliciesBase(t: TenantContext, q: BuildListQuery) {
+    const s = this.s(t);
+    let base = s.selectFrom('build_shared_calling_policies').where('site_id', '=', q.siteId);
+    // A service request's Design tab lists only the rows designed for it.
+    if (q.serviceRequestId) base = base.where('id', 'in', s.selectFrom('service_request_items').select('row_id').where('request_id', '=', q.serviceRequestId));
+    if (q.q) base = base.where('name', 'ilike', `%${q.q}%`);
+    return base;
+  }
+
+  private callQueuesBase(t: TenantContext, q: BuildListQuery) {
+    const s = this.s(t);
+    let base = s.selectFrom('build_call_queues').where('site_id', '=', q.siteId);
+    // A service request's Design tab lists only the rows designed for it.
+    if (q.serviceRequestId) base = base.where('id', 'in', s.selectFrom('service_request_items').select('row_id').where('request_id', '=', q.serviceRequestId));
+    if (q.q) base = base.where('name', 'ilike', `%${q.q}%`);
+    return base;
+  }
+
+  private autoAttendantsBase(t: TenantContext, q: BuildListQuery) {
+    const s = this.s(t);
+    let base = s.selectFrom('build_auto_attendants').where('site_id', '=', q.siteId);
+    // A service request's Design tab lists only the rows designed for it.
+    if (q.serviceRequestId) base = base.where('id', 'in', s.selectFrom('service_request_items').select('row_id').where('request_id', '=', q.serviceRequestId));
+    if (q.q) base = base.where('name', 'ilike', `%${q.q}%`);
+    return base;
+  }
+
+  async listResourceAccounts(t: TenantContext, q: BuildListQuery) {
+    const columns = this.voiceListColumns(t, 'resource-accounts');
+    assertListQuery(columns, q);
+    const base = whereListFilters(this.resourceAccountsBase(t, q), columns, q.filters);
     const [{ n }] = await base.select((eb) => eb.fn.countAll<number>().as('n')).execute();
-    const rows = await base
-      .selectAll()
-      .orderBy('display_name')
+    const rows = await orderByList(base.selectAll(), listOrder(columns, q, [sql.ref('build_resource_accounts.display_name')], [sql.ref('build_resource_accounts.id')]))
       .limit(q.limit)
       .offset((q.page - 1) * q.limit)
       .execute();
@@ -1615,15 +1786,11 @@ export class BuildService {
   /* shared calling policies */
 
   async listSharedCallingPolicies(t: TenantContext, q: BuildListQuery) {
-    const s = this.s(t);
-    let base = s.selectFrom('build_shared_calling_policies').where('site_id', '=', q.siteId);
-    // A service request's Design tab lists only the rows designed for it.
-    if (q.serviceRequestId) base = base.where('id', 'in', s.selectFrom('service_request_items').select('row_id').where('request_id', '=', q.serviceRequestId));
-    if (q.q) base = base.where('name', 'ilike', `%${q.q}%`);
+    const columns = this.voiceListColumns(t, 'shared-calling-policies');
+    assertListQuery(columns, q);
+    const base = whereListFilters(this.sharedCallingPoliciesBase(t, q), columns, q.filters);
     const [{ n }] = await base.select((eb) => eb.fn.countAll<number>().as('n')).execute();
-    const rows = await base
-      .selectAll()
-      .orderBy('name')
+    const rows = await orderByList(base.selectAll(), listOrder(columns, q, [sql.ref('build_shared_calling_policies.name')], [sql.ref('build_shared_calling_policies.id')]))
       .limit(q.limit)
       .offset((q.page - 1) * q.limit)
       .execute();
@@ -2350,13 +2517,17 @@ export class BuildService {
   /* ========================== call queues ========================== */
 
   async listCallQueues(t: TenantContext, q: BuildListQuery) {
-    const s = this.s(t);
-    let base = s.selectFrom('build_call_queues').where('site_id', '=', q.siteId);
-    // A service request's Design tab lists only the rows designed for it.
-    if (q.serviceRequestId) base = base.where('id', 'in', s.selectFrom('service_request_items').select('row_id').where('request_id', '=', q.serviceRequestId));
-    if (q.q) base = base.where('name', 'ilike', `%${q.q}%`);
+    const columns = this.voiceListColumns(t, 'call-queues');
+    assertListQuery(columns, q);
+    const base = whereListFilters(this.callQueuesBase(t, q), columns, q.filters);
     const [{ n }] = await base.select((eb) => eb.fn.countAll<number>().as('n')).execute();
-    const items = await this.withSrRefs(t, await base.selectAll().orderBy('name').limit(q.limit).offset((q.page - 1) * q.limit).execute());
+    const items = await this.withSrRefs(
+      t,
+      await orderByList(base.selectAll(), listOrder(columns, q, [sql.ref('build_call_queues.name')], [sql.ref('build_call_queues.id')]))
+        .limit(q.limit)
+        .offset((q.page - 1) * q.limit)
+        .execute(),
+    );
     return { items, total: Number(n), page: q.page, limit: q.limit } satisfies Paginated<unknown>;
   }
 
@@ -2469,13 +2640,17 @@ export class BuildService {
   /* ======================== auto attendants ========================= */
 
   async listAutoAttendants(t: TenantContext, q: BuildListQuery) {
-    const s = this.s(t);
-    let base = s.selectFrom('build_auto_attendants').where('site_id', '=', q.siteId);
-    // A service request's Design tab lists only the rows designed for it.
-    if (q.serviceRequestId) base = base.where('id', 'in', s.selectFrom('service_request_items').select('row_id').where('request_id', '=', q.serviceRequestId));
-    if (q.q) base = base.where('name', 'ilike', `%${q.q}%`);
+    const columns = this.voiceListColumns(t, 'auto-attendants');
+    assertListQuery(columns, q);
+    const base = whereListFilters(this.autoAttendantsBase(t, q), columns, q.filters);
     const [{ n }] = await base.select((eb) => eb.fn.countAll<number>().as('n')).execute();
-    const items = await this.withSrRefs(t, await base.selectAll().orderBy('name').limit(q.limit).offset((q.page - 1) * q.limit).execute());
+    const items = await this.withSrRefs(
+      t,
+      await orderByList(base.selectAll(), listOrder(columns, q, [sql.ref('build_auto_attendants.name')], [sql.ref('build_auto_attendants.id')]))
+        .limit(q.limit)
+        .offset((q.page - 1) * q.limit)
+        .execute(),
+    );
     return { items, total: Number(n), page: q.page, limit: q.limit } satisfies Paginated<unknown>;
   }
 

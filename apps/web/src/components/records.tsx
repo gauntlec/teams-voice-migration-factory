@@ -49,7 +49,9 @@ import {
   EditRegular,
   TableSettingsRegular,
 } from '@fluentui/react-icons';
-import { compareSorted, isCoordinateText, parseCoordinatePair, type Paginated } from '@tvmf/shared';
+import { compareSorted, isCoordinateText, listQueryEntries, parseCoordinatePair, type ListFilterKind, type ListFilters, type ListSort, type Paginated } from '@tvmf/shared';
+import { FilterChips, ListHeaderCell, type FilterChoice, type ListColumnControl } from './listControls';
+import { ALL_ROWS_SORT_TITLE, SERVER_SORT_TITLE, setFilterValues } from '../lib/listControls';
 import { api, ApiError } from '../api';
 import { AutoGrowTextarea } from './AutoGrowTextarea';
 import { DataTable } from './DataTable';
@@ -128,6 +130,47 @@ export interface ColumnDef {
   sortValue?: (r: Row) => string | number | boolean | null | undefined;
   /** Set false to stop a column being sortable (it is sortable when the rows hold a plain value to sort by). */
   sortable?: boolean;
+  /**
+   * In a PagedSection: how the list endpoint sorts and filters this column, on the server, across every page (the endpoint's list of
+   * columns: apps/api/src/common/list-query.ts). A column without it can't be sorted or filtered there.
+   */
+  list?: ColumnListSpec;
+}
+
+/** How a PagedSection column is sorted and filtered on the server. */
+export interface ColumnListSpec {
+  /** the endpoint's name for the column (default: the column's own key) */
+  key?: string;
+  /** false: filter only (default: sortable) */
+  sort?: boolean;
+  /** why it can't be sorted, on its heading */
+  sortHint?: string;
+  filter?: ListFilterKind;
+  /** a choice filter's fixed list; without it the values in use are loaded from the endpoint */
+  options?: FilterChoice[];
+  /** what a loaded value reads as */
+  optionLabel?: (value: string) => string;
+}
+
+/** A fixed choice list from stored values and how each reads. */
+export const filterChoices = (labels: Readonly<Record<string, string>>): FilterChoice[] => Object.entries(labels).map(([value, label]) => ({ value, label }));
+
+/** The state of a PagedSection's list, for a caller that acts on the same rows (e.g. Export to Excel). */
+export interface PagedListState {
+  q: string;
+  sort: ListSort | null;
+  filters: ListFilters;
+  /** how many rows match the search and filters */
+  total: number;
+}
+
+/**
+ * Where a list's column values come from: `<base>/users` -> `<base>/column-values/users`. Every Site Data and Design & Build list
+ * endpoint has one.
+ */
+export function columnValuesEndpoint(endpoint: string): string {
+  const i = endpoint.lastIndexOf('/');
+  return `${endpoint.slice(0, i)}/column-values/${endpoint.slice(i + 1)}`;
 }
 
 /**
@@ -858,12 +901,15 @@ export function PagedSection({
   bulkDelete,
   fitScreen,
   noAdd,
-  onSearchChange,
+  onListStateChange,
 }: {
   /** hide Add (rows can still be edited), e.g. for a list that holds at most one row and has it */
   noAdd?: boolean;
-  /** told the search text whenever it settles, for a caller that acts on the same rows as the list (e.g. Export to Excel) */
-  onSearchChange?: (q: string) => void;
+  /**
+   * Told the search, sort, filters and matching count whenever they settle, for a caller that acts on the same rows as the list
+   * (e.g. Export to Excel).
+   */
+  onListStateChange?: (state: PagedListState) => void;
   title: string;
   hint?: string;
   endpoint: string;
@@ -924,23 +970,54 @@ export function PagedSection({
   const [editing, setEditing] = useState<Row | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Sorted and filtered on the server, across every page (common/list-query.ts in the API).
+  const [sort, setSortState] = useState<ListSort | null>(null);
+  const [filters, setFiltersState] = useState<ListFilters>({});
+  // A new sort or filter starts again at page 1.
+  const setSort = (next: ListSort | null) => {
+    setSortState(next);
+    setPage(1);
+  };
+  const setFilters = (next: ListFilters) => {
+    setFiltersState(next);
+    setPage(1);
+  };
+
   useEffect(() => {
     setPage(1);
-    onSearchChange?.(q);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the search settles, not when the caller's function changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the search settles
   }, [q]);
 
-  const qs = new URLSearchParams();
-  for (const [k, v] of Object.entries(params ?? {})) if (v) qs.set(k, v);
-  if (q) qs.set('q', q);
+  /** The list's own params, its search and its column filters (no sort or page): what the column values and an export follow. */
+  const filterQs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params ?? {})) if (v) filterQs.set(k, v);
+  if (q) filterQs.set('q', q);
+  for (const [k, v] of listQueryEntries(null, filters)) filterQs.append(k, v);
+  const qs = new URLSearchParams(filterQs);
+  for (const [k, v] of listQueryEntries(sort, null)) qs.set(k, v);
   qs.set('page', String(page));
   qs.set('limit', String(pageSize));
 
   const list = useQuery({
-    queryKey: [...queryKey, params, q, page, pageSize],
+    queryKey: [...queryKey, params, q, sort, filters, page, pageSize],
     queryFn: () => api<Paginated<Row>>(`${endpoint}?${qs.toString()}`),
     placeholderData: keepPreviousData,
   });
+
+  const matching = list.data?.total;
+  useEffect(() => {
+    if (matching !== undefined) onListStateChange?.({ q, sort, filters, total: matching });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- when what the list shows changes, not when the caller's function does
+  }, [q, sort, filters, matching]);
+
+  /** A choice filter's values: those in use in the column, given the list's other filters. */
+  const loadColumnValues = (key: string) => {
+    const vq = new URLSearchParams(filterQs);
+    vq.delete(`f.${key}`);
+    vq.set('column', key);
+    return api<{ values: string[]; more: boolean }>(`${columnValuesEndpoint(endpoint)}?${vq.toString()}`);
+  };
+  const filtering = Object.keys(filters).length > 0;
 
   const invalidate = () => {
     qc.invalidateQueries({ queryKey });
@@ -978,6 +1055,8 @@ export function PagedSection({
   });
 
   const total = list.data?.total ?? 0;
+  // Whether the list endpoint sorts and filters (some column says how): otherwise the old headings, see noSort below.
+  const serverList = columns.some((c) => c.list);
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const items = (list.data?.items ?? []) as Row[];
 
@@ -1032,15 +1111,36 @@ export function PagedSection({
       {error && <LoadError message={error} />}
       {list.isError && <LoadError message={(list.error as Error).message} />}
 
+      {filtering && (
+        <FilterChips
+          controls={Object.fromEntries(columns.filter((c) => c.list?.filter).map((c) => [c.list!.key ?? c.key, listControlOf(c)]))}
+          filters={filters}
+          onChange={setFilters}
+        />
+      )}
+
       {list.isLoading ? (
         <Spinner size="tiny" />
       ) : items.length === 0 ? (
         <Text size={200} className={s.muted}>
-          {q ? 'No matches.' : emptyText}
+          {q || filtering ? 'No matches.' : emptyText}
         </Text>
       ) : (
         <>
           <RecordTable
+            server={
+              serverList
+                ? {
+                    sort,
+                    onSort: setSort,
+                    filters,
+                    onFilter: (key, values) => setFilters(setFilterValues(filters, key, values)),
+                    loadOptions: loadColumnValues,
+                  }
+                : undefined
+            }
+            // A list whose endpoint can't sort (no column has a `list`) sorts in the browser only while every row is on this page.
+            noSort={!serverList && total > items.length}
             tableId={title}
             rows={items}
             columns={columns}
@@ -1172,6 +1272,21 @@ function BulkDeleteDialog({
 }
 
 /* ------------------------------ the table ------------------------------ */
+
+/** A PagedSection column's sorting and filter, for its heading and chip. */
+function listControlOf(c: ColumnDef, loadOptions?: (key: string) => Promise<{ values: string[]; more: boolean }>): ListColumnControl {
+  const spec = c.list;
+  const key = spec?.key ?? c.key;
+  return {
+    label: c.label,
+    sortable: !!spec && spec.sort !== false,
+    sortHint: spec?.sortHint,
+    filter: spec?.filter,
+    options: spec?.options,
+    optionLabel: spec?.optionLabel,
+    loadOptions: spec?.filter === 'choice' && !spec.options && loadOptions ? () => loadOptions(key) : undefined,
+  };
+}
 
 /** The value a column sorts by: its own `sortValue`, or the row's plain value for it. */
 function sortValueOf(c: ColumnDef, r: Row): string | number | boolean | null | undefined {
@@ -1305,7 +1420,22 @@ function RecordTable({
   onSelectedChange,
   fitScreen,
   stickyHeader,
+  server,
+  noSort,
 }: {
+  /**
+   * A PagedSection's table: the headings sort and filter on the server (across every page) through these, by each column's `list`.
+   * Without it the table sorts the rows it was given (a CrudSection holds every row).
+   */
+  /** no click-to-sort headings (a list that can only sort the page on screen, and has more than one page) */
+  noSort?: boolean;
+  server?: {
+    sort: ListSort | null;
+    onSort: (next: ListSort | null) => void;
+    filters: ListFilters;
+    onFilter: (key: string, values: string[]) => void;
+    loadOptions: (key: string) => Promise<{ values: string[]; more: boolean }>;
+  };
   /** Names this table for remembering which columns a person hid. */
   tableId?: string;
   rows: Row[];
@@ -1344,10 +1474,11 @@ function RecordTable({
   const [sort, setSort] = useState<{ key: string; dir: 'ascending' | 'descending' } | null>(null);
   const sortedRows = useMemo(() => {
     const col = sort && columns.find((c) => c.key === sort.key);
-    if (!sort || !col) return rows;
+    // sorted on the server already
+    if (!sort || !col || server) return rows;
     const sign = sort.dir === 'ascending' ? (1 as const) : (-1 as const);
     return [...rows].sort((a, b) => compareSorted(sortValueOf(col, a), sortValueOf(col, b), sign));
-  }, [rows, columns, sort]);
+  }, [rows, columns, sort, server]);
   const stickyIdentifier = columns.length >= 6;
   // Pinned headings are positioned by DataTable (sticky), which also anchors the resize handle; only unpinned ones need 'relative'. The
   // headings pinned to the left as well sit above the others, which slide under them when the list scrolls sideways.
@@ -1413,7 +1544,26 @@ function RecordTable({
             </TableHeaderCell>
           )}
           {visible.map((c, i) => {
-            const canSort = columnSortable(c, rows);
+            if (server) {
+              const key = c.list?.key ?? c.key;
+              return (
+                <ListHeaderCell
+                  key={c.key}
+                  control={listControlOf(c, server.loadOptions)}
+                  sort={{ current: server.sort, key }}
+                  onSort={server.onSort}
+                  filterValues={server.filters[key]}
+                  onFilter={c.list?.filter ? (values) => server.onFilter(key, values) : undefined}
+                  sortTitle={SERVER_SORT_TITLE}
+                  className={stickyIdentifier && i === 0 ? s.stickyFirst : undefined}
+                  style={{ position: stickyIdentifier && i === 0 ? undefined : 'relative', ...(stickyIdentifier && i === 0 ? { left: selectable ? 40 : 0 } : {}), ...widthStyle(c.key) }}
+                  aside={<ColumnResizeHandle label={c.label} onResize={(w, persist) => setWidth(c.key, w, persist)} onReset={() => setWidth(c.key, null)} />}
+                >
+                  {c.label}
+                </ListHeaderCell>
+              );
+            }
+            const canSort = !noSort && columnSortable(c, rows);
             const dir = sort?.key === c.key ? sort.dir : undefined;
             return (
               <TableHeaderCell
@@ -1424,7 +1574,7 @@ function RecordTable({
                 sortable={canSort}
                 sortDirection={dir}
                 onClick={canSort ? () => setSort(dir === 'ascending' ? { key: c.key, dir: 'descending' } : dir === 'descending' ? null : { key: c.key, dir: 'ascending' }) : undefined}
-                title={canSort ? 'Sorts the rows on this page' : undefined}
+                title={canSort ? ALL_ROWS_SORT_TITLE : undefined}
               >
                 {c.label}
               </TableHeaderCell>

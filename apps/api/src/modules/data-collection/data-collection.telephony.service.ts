@@ -7,6 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { sql, type Kysely } from 'kysely';
+import { assertListQuery, listColumnValues, listOrder, orderByList, whereListFilters, type ListColumns } from '../../common/list-query';
 import { cooloffDays, coolingUntil, reconcileNumbersWithTeams, refreshNumberConflict, releasedNumber, setNumbersParked, tenantDb, type DB } from '@tvmf/db';
 import {
   MAX_RANGE_SIZE,
@@ -290,11 +291,124 @@ export class TelephonyService {
     };
   }
 
-  async listUsers(t: TenantContext, q: DiscoveryListQuery) {
-    const s = this.s(t);
+  /* ---------- the columns each list can be sorted and filtered by (common/list-query.ts) ---------- */
+
+  /** A table of this customer's schema, for a column worked out from another table. */
+  private tbl(t: TenantContext, name: string) {
+    return sql.table(`${t.schema}.${name}`);
+  }
+
+  /** Linked to a tenant user, linked but the account is disabled, or not linked: the Tenant column. */
+  private tenantStateSql(t: TenantContext, table: 'discovery_users' | 'discovery_caps') {
+    const link = sql.ref(`${table}.tenant_user_id`);
+    return sql`case when ${link} is null then 'not_linked' when (select tu.account_enabled from ${this.tbl(t, 'tenant_users')} tu where tu.id = ${link}) is false then 'disabled' else 'linked' end`;
+  }
+
+  /** The number a user or common area phone holds (Site Data's Number column). */
+  private heldNumberSql(t: TenantContext, table: 'discovery_users' | 'discovery_caps', holder: 'user' | 'cap') {
+    return sql`(select n.e164 from ${this.tbl(t, 'phone_numbers')} n where n.holder_type = ${holder} and n.holder_id = ${sql.ref(`${table}.id`)} order by n.e164 limit 1)`;
+  }
+
+  private callingPolicySql(t: TenantContext, table: 'discovery_users' | 'discovery_caps') {
+    return sql`(select p.name from ${this.tbl(t, 'discovery_calling_policies')} p where p.id = ${sql.ref(`${table}.calling_policy_id`)})`;
+  }
+
+  private userColumns(t: TenantContext): ListColumns {
+    const c = (k: string) => sql.ref(`discovery_users.${k}`);
+    return {
+      upn: { sql: c('upn'), filter: 'text' },
+      display_name: { sql: c('display_name'), filter: 'text' },
+      phone_number: { sql: this.heldNumberSql(t, 'discovery_users', 'user'), filter: 'text' },
+      calling_policy_id: { sql: this.callingPolicySql(t, 'discovery_users'), filter: 'choice' },
+      caller_id: { sql: c('caller_id'), filter: 'choice' },
+      voicemail_enabled: { sql: sql`coalesce(${c('voicemail_enabled')}, false)`, type: 'boolean', filter: 'choice', options: ['true', 'false'] },
+      handset_model: { sql: c('handset_model'), filter: 'text' },
+      tenant_user_id: { sql: this.tenantStateSql(t, 'discovery_users'), filter: 'choice', options: ['linked', 'disabled', 'not_linked'] },
+    };
+  }
+
+  private capColumns(t: TenantContext): ListColumns {
+    const c = (k: string) => sql.ref(`discovery_caps.${k}`);
+    return {
+      upn: { sql: c('upn'), filter: 'text' },
+      display_name: { sql: c('display_name'), filter: 'text' },
+      phone_number: { sql: this.heldNumberSql(t, 'discovery_caps', 'cap'), filter: 'text' },
+      device_model: { sql: c('device_model'), filter: 'choice' },
+      calling_policy_id: { sql: this.callingPolicySql(t, 'discovery_caps'), filter: 'choice' },
+      caller_id: { sql: c('caller_id'), filter: 'choice' },
+      tenant_user_id: { sql: this.tenantStateSql(t, 'discovery_caps'), filter: 'choice', options: ['linked', 'disabled', 'not_linked'] },
+    };
+  }
+
+  private voiceAppColumns(): ListColumns {
+    const c = (k: string) => sql.ref(`discovery_voice_apps.${k}`);
+    return {
+      name: { sql: c('name'), filter: 'text' },
+      kind: { sql: c('kind'), filter: 'choice', options: ['auto_attendant', 'call_queue'] },
+      business_hours: { sql: c('business_hours'), filter: 'text' },
+    };
+  }
+
+  private resourceAccountColumns(t: TenantContext): ListColumns {
+    const c = (k: string) => sql.ref(`discovery_resource_accounts.${k}`);
+    return {
+      name: { sql: c('name'), filter: 'text' },
+      upn: { sql: c('upn'), filter: 'text' },
+      kind: { sql: c('kind'), filter: 'choice', options: ['auto_attendant', 'call_queue'] },
+      phone_numbers: {
+        sql: sql`(select n.e164 from ${this.tbl(t, 'phone_numbers')} n where n.holder_type = 'resource_account' and n.holder_id = ${c('id')} order by n.e164 limit 1)`,
+        filter: 'text',
+      },
+      voice_app_name: { sql: sql`(select v.name from ${this.tbl(t, 'discovery_voice_apps')} v where v.id = ${c('voice_app_id')})`, filter: 'text' },
+    };
+  }
+
+  private rangeColumns(t: TenantContext): ListColumns {
+    const c = (k: string) => sql.ref(`discovery_number_ranges.${k}`);
+    const count = (where: string) =>
+      sql`(select count(*) from ${this.tbl(t, 'phone_numbers')} n where n.range_id = ${c('id')}${sql.raw(where ? ` and n.status = '${where}'` : '')})`;
+    return {
+      range_start: { sql: c('range_start'), filter: 'text' },
+      range_end: { sql: c('range_end'), filter: 'text' },
+      kind: { sql: c('kind'), filter: 'choice' },
+      size: { sql: count(''), type: 'number' },
+      assigned: { sql: count('assigned'), type: 'number' },
+      carrier: { sql: c('carrier'), filter: 'choice' },
+      new_carrier: { sql: sql`case when ${c('kind')} = 'port' then ${c('new_carrier')} end`, filter: 'choice' },
+      port_status: { sql: c('port_status'), filter: 'choice' },
+    };
+  }
+
+  /** The list behind each name the column-values route takes, before its column filters. */
+  private listBase(t: TenantContext, list: string, q: DiscoveryListQuery) {
+    switch (list) {
+      case 'users':
+        return { base: this.usersBase(t, q), columns: this.userColumns(t) };
+      case 'caps':
+        return { base: this.capsBase(t, q), columns: this.capColumns(t) };
+      case 'voice-apps':
+        return { base: this.voiceAppsBase(t, q), columns: this.voiceAppColumns() };
+      case 'resource-accounts':
+        return { base: this.resourceAccountsBase(t, q), columns: this.resourceAccountColumns(t) };
+      default:
+        return null;
+    }
+  }
+
+  /** The values in use in one column of a list (its filter's choice list), given the list's other filters. */
+  async columnValues(t: TenantContext, list: string, q: DiscoveryListQuery & { column: string }) {
+    if (list === 'number-ranges') {
+      const columns = this.rangeColumns(t);
+      return listColumnValues(whereListFilters(await this.rangesBase(t, q), columns, q.filters, q.column), columns, q.column);
+    }
+    const found = this.listBase(t, list, q);
+    if (!found) throw new BadRequestException('This list has no column values.');
+    return listColumnValues(whereListFilters(found.base, found.columns, q.filters, q.column), found.columns, q.column);
+  }
+
+  private usersBase(t: TenantContext, q: DiscoveryListQuery) {
     const sites = this.siteIdFilter(t, q.siteId);
-    const { page, limit, offset } = this.pageOf(q);
-    let b = s.selectFrom('discovery_users');
+    let b = this.s(t).selectFrom('discovery_users');
     if (sites) b = b.where('site_id', 'in', sites);
     if (q.q) {
       const like = `%${q.q}%`;
@@ -305,8 +419,17 @@ export class TelephonyService {
       const has = sql<boolean>`(requires_handset or coalesce(btrim(handset_model), '') <> '')`;
       b = b.where(q.handset === 'yes' ? has : sql<boolean>`not ${has}`);
     }
+    return b;
+  }
+
+  async listUsers(t: TenantContext, q: DiscoveryListQuery) {
+    const s = this.s(t);
+    const { page, limit, offset } = this.pageOf(q);
+    const columns = this.userColumns(t);
+    assertListQuery(columns, q);
+    const b = whereListFilters(this.usersBase(t, q), columns, q.filters);
     const [items, cnt] = await Promise.all([
-      b.selectAll().orderBy('upn').limit(limit).offset(offset).execute(),
+      orderByList(b.selectAll(), listOrder(columns, q, [sql.ref('discovery_users.upn')], [sql.ref('discovery_users.id')])).limit(limit).offset(offset).execute(),
       b.select((eb) => eb.fn.countAll<string>().as('n')).executeTakeFirst(),
     ]);
     const ids = items.map((u) => u.id);
@@ -351,18 +474,25 @@ export class TelephonyService {
     };
   }
 
-  async listCaps(t: TenantContext, q: DiscoveryListQuery) {
-    const s = this.s(t);
+  private capsBase(t: TenantContext, q: DiscoveryListQuery) {
     const sites = this.siteIdFilter(t, q.siteId);
-    const { page, limit, offset } = this.pageOf(q);
-    let b = s.selectFrom('discovery_caps');
+    let b = this.s(t).selectFrom('discovery_caps');
     if (sites) b = b.where('site_id', 'in', sites);
     if (q.q) {
       const like = `%${q.q}%`;
       b = b.where((eb) => eb.or([eb('display_name', 'ilike', like), eb('upn', 'ilike', like)]));
     }
+    return b;
+  }
+
+  async listCaps(t: TenantContext, q: DiscoveryListQuery) {
+    const s = this.s(t);
+    const { page, limit, offset } = this.pageOf(q);
+    const columns = this.capColumns(t);
+    assertListQuery(columns, q);
+    const b = whereListFilters(this.capsBase(t, q), columns, q.filters);
     const [items, cnt] = await Promise.all([
-      b.selectAll().orderBy('display_name').limit(limit).offset(offset).execute(),
+      orderByList(b.selectAll(), listOrder(columns, q, [sql.ref('discovery_caps.display_name')], [sql.ref('discovery_caps.id')])).limit(limit).offset(offset).execute(),
       b.select((eb) => eb.fn.countAll<string>().as('n')).executeTakeFirst(),
     ]);
     const ids = items.map((c) => c.id);
@@ -420,15 +550,22 @@ export class TelephonyService {
   }
 
   /** Voice apps (auto attendants and call queues), each with the resource accounts that answer for it. */
-  async listVoiceApps(t: TenantContext, q: DiscoveryListQuery) {
-    const s = this.s(t);
+  private voiceAppsBase(t: TenantContext, q: DiscoveryListQuery) {
     const sites = this.siteIdFilter(t, q.siteId);
-    const { page, limit, offset } = this.pageOf(q);
-    let b = s.selectFrom('discovery_voice_apps');
+    let b = this.s(t).selectFrom('discovery_voice_apps');
     if (sites) b = b.where('site_id', 'in', sites);
     if (q.q) b = b.where('name', 'ilike', `%${q.q}%`);
+    return b;
+  }
+
+  async listVoiceApps(t: TenantContext, q: DiscoveryListQuery) {
+    const s = this.s(t);
+    const { page, limit, offset } = this.pageOf(q);
+    const columns = this.voiceAppColumns();
+    assertListQuery(columns, q);
+    const b = whereListFilters(this.voiceAppsBase(t, q), columns, q.filters);
     const [items, cnt] = await Promise.all([
-      b.selectAll().orderBy('name').orderBy('id').limit(limit).offset(offset).execute(),
+      orderByList(b.selectAll(), listOrder(columns, q, [sql.ref('discovery_voice_apps.name')], [sql.ref('discovery_voice_apps.id')])).limit(limit).offset(offset).execute(),
       b.select((eb) => eb.fn.countAll<string>().as('n')).executeTakeFirst(),
     ]);
     const ids = items.map((r) => r.id);
@@ -449,15 +586,22 @@ export class TelephonyService {
   }
 
   /** Resource accounts, each with its numbers and the voice app it answers for. */
-  async listResourceAccounts(t: TenantContext, q: DiscoveryListQuery) {
-    const s = this.s(t);
+  private resourceAccountsBase(t: TenantContext, q: DiscoveryListQuery) {
     const sites = this.siteIdFilter(t, q.siteId);
-    const { page, limit, offset } = this.pageOf(q);
-    let b = s.selectFrom('discovery_resource_accounts');
+    let b = this.s(t).selectFrom('discovery_resource_accounts');
     if (sites) b = b.where('site_id', 'in', sites);
     if (q.q) b = b.where((eb) => eb.or([eb('name', 'ilike', `%${q.q}%`), eb('upn', 'ilike', `%${q.q}%`)]));
+    return b;
+  }
+
+  async listResourceAccounts(t: TenantContext, q: DiscoveryListQuery) {
+    const s = this.s(t);
+    const { page, limit, offset } = this.pageOf(q);
+    const columns = this.resourceAccountColumns(t);
+    assertListQuery(columns, q);
+    const b = whereListFilters(this.resourceAccountsBase(t, q), columns, q.filters);
     const [items, cnt] = await Promise.all([
-      b.selectAll().orderBy('name').orderBy('id').limit(limit).offset(offset).execute(),
+      orderByList(b.selectAll(), listOrder(columns, q, [sql.ref('discovery_resource_accounts.name')], [sql.ref('discovery_resource_accounts.id')])).limit(limit).offset(offset).execute(),
       b.select((eb) => eb.fn.countAll<string>().as('n')).executeTakeFirst(),
     ]);
     const byHolder = await this.numbersOf(t, items.map((r) => r.id));
@@ -486,11 +630,9 @@ export class TelephonyService {
     };
   }
 
-  async listRanges(t: TenantContext, q: DiscoveryListQuery) {
-    const s = this.s(t);
+  private async rangesBase(t: TenantContext, q: DiscoveryListQuery) {
     const codes = await this.sitecodeFilter(t, q.siteId);
-    const { page, limit, offset } = this.pageOf(q);
-    let b = s.selectFrom('discovery_number_ranges');
+    let b = this.s(t).selectFrom('discovery_number_ranges');
     if (codes) b = b.where('sitecode', 'in', codes);
     if (q.q) {
       const like = `%${q.q}%`;
@@ -503,8 +645,23 @@ export class TelephonyService {
         ]),
       );
     }
+    return b;
+  }
+
+  async listRanges(t: TenantContext, q: DiscoveryListQuery) {
+    const s = this.s(t);
+    const { page, limit, offset } = this.pageOf(q);
+    const columns = this.rangeColumns(t);
+    assertListQuery(columns, q);
+    const b = whereListFilters(await this.rangesBase(t, q), columns, q.filters);
     const [items, cnt] = await Promise.all([
-      b.selectAll().orderBy('sitecode').orderBy('range_start').limit(limit).offset(offset).execute(),
+      orderByList(
+        b.selectAll(),
+        listOrder(columns, q, [sql.ref('discovery_number_ranges.sitecode'), sql.ref('discovery_number_ranges.range_start')], [sql.ref('discovery_number_ranges.id')]),
+      )
+        .limit(limit)
+        .offset(offset)
+        .execute(),
       b.select((eb) => eb.fn.countAll<string>().as('n')).executeTakeFirst(),
     ]);
     const ids = items.map((r) => r.id);
@@ -537,10 +694,28 @@ export class TelephonyService {
     };
   }
 
+  /** What the Numbers list can be sorted and filtered by: the number, its range, its status and who holds it (by name). */
+  private numberColumns(t: TenantContext): ListColumns {
+    // as the Holder column reads: who holds it in Site Data, or else who has it in Teams
+    const holder = sql`coalesce(case n.holder_type
+      when 'user' then (select coalesce(nullif(btrim(hu.display_name), ''), hu.upn) from ${this.tbl(t, 'discovery_users')} hu where hu.id = n.holder_id)
+      when 'cap' then (select hc.display_name from ${this.tbl(t, 'discovery_caps')} hc where hc.id = n.holder_id)
+      when 'resource_account' then (select hr.name from ${this.tbl(t, 'discovery_resource_accounts')} hr where hr.id = n.holder_id)
+    end, n.live_holder_name, n.live_holder_upn)`;
+    return {
+      e164: { sql: sql.ref('n.e164'), filter: 'text' },
+      range: { sql: sql.ref('r.range_start') },
+      status: { sql: sql.ref('n.status') },
+      holder: { sql: holder, filter: 'text' },
+    };
+  }
+
   async listNumbers(t: TenantContext, q: DiscoveryListQuery) {
     const s = this.s(t);
     const codes = await this.sitecodeFilter(t, q.siteId);
     const { page, limit, offset } = this.pageOf(q);
+    const columns = this.numberColumns(t);
+    assertListQuery(columns, q);
     let b = s
       .selectFrom('phone_numbers as n')
       .innerJoin('discovery_number_ranges as r', 'r.id', 'n.range_id');
@@ -558,8 +733,9 @@ export class TelephonyService {
         ]),
       );
     }
+    b = whereListFilters(b, columns, q.filters);
     const [items, cnt] = await Promise.all([
-      b
+      orderByList(b, listOrder(columns, q, [sql.ref('n.e164')], [sql.ref('n.id')]))
         .select([
           'n.id as id',
           'n.e164 as e164',
@@ -580,7 +756,6 @@ export class TelephonyService {
           'r.range_end as range_end',
           'r.sitecode as sitecode',
         ])
-        .orderBy('n.e164')
         .limit(limit)
         .offset(offset)
         .execute(),
