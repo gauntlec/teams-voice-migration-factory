@@ -1,8 +1,8 @@
 // How fast the Discovery Users list sorts and filters at the size of a big customer (50,000 users). Not part of the normal run: it seeds
-// 50,000 rows and prints timings and query plans. Run it with LIST_SPEED=1 (tests/db: LIST_SPEED=1 npx vitest run src/lists/discovery-list-speed).
+// 50,000 rows and prints timings and query plans, and the call flow name lookup against reading every page. Run it with LIST_SPEED=1 (tests/db: LIST_SPEED=1 npx vitest run src/lists/discovery-list-speed).
 import { sql } from 'kysely';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { tenantColumnValuesQuerySchema, tenantObjectsQuerySchema, tenantPolicyColumnKey } from '@tvmf/shared';
+import { tenantColumnValuesQuerySchema, tenantDiscoveryLookupSchema, tenantObjectsQuerySchema, tenantPolicyColumnKey } from '@tvmf/shared';
 import { AuditService } from '../../../../apps/api/src/common/audit.service';
 import { TenantDiscoveryService } from '../../../../apps/api/src/modules/tenant-discovery/tenant-discovery.service';
 import { seedCustomer, seedNumbers, seedSite, unused, useDb, type TestCustomer } from '../helpers';
@@ -35,9 +35,9 @@ describe.skipIf(!process.env.LIST_SPEED)('Discovery Users list at 50,000 users',
       insert into ${tbl('tenant_objects')} (object_type, object_key, display_name, data)
       select 'user', 'user' || g || '@contoso.test', 'Person ' || md5(g::text), '{}'::jsonb from generate_series(1, ${USERS}) g`.execute(handle.db);
     await sql`
-      insert into ${tbl('tenant_users')} (object_id, upn, display_name, account_type, account_enabled, enterprise_voice_enabled, line_uri,
+      insert into ${tbl('tenant_users')} (object_id, upn, entra_id, display_name, account_type, account_enabled, enterprise_voice_enabled, line_uri,
         feature_types, policies, department, usage_location, assigned_plans)
-      select o.id, o.object_key, o.display_name,
+      select o.id, o.object_key, md5('entra' || g)::uuid::text, o.display_name,
         case when g % 50 = 0 then 'ResourceAccount' when g % 97 = 0 then 'Guest' else 'User' end,
         g % 40 <> 0,
         g % 10 = 0,
@@ -54,6 +54,22 @@ describe.skipIf(!process.env.LIST_SPEED)('Discovery Users list at 50,000 users',
       insert into ${tbl('tenant_objects')} (object_type, object_key, display_name, data)
       select 'phone_number', '+44207946' || lpad(g::text, 4, '0'), null, jsonb_build_object('NumberType', case when g % 3 = 0 then 'CallingPlan' else 'DirectRouting' end)
       from generate_series(0, 9999) g`.execute(handle.db);
+    // A call flow: an attendant whose menu reaches a queue of 150 people and another attendant, in a tenant with 200 other voice apps.
+    const entra = (g: number) => sql`md5('entra' || ${g}::int)::uuid::text`;
+    const person = async (g: number) => (await sql<{ id: string }>`select ${entra(g)} as id`.execute(handle.db)).rows[0]!.id;
+    const agents = await Promise.all(Array.from({ length: 150 }, (_, i) => person(1000 + i * 10)));
+    const opt = (d: number, Id: string, Type: number) => ({ DtmfResponse: d, Action: 2, CallTarget: { Id, Type } });
+    const aa = (n: number) => `a0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const cq = (n: number) => `c0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const voiceApps: [string, string, string, Record<string, unknown>][] = [
+      ['auto_attendant', aa(1), 'Main line', { Identity: aa(1), DefaultCallFlow: { Id: 'cf', Menu: { MenuOptions: [opt(1, cq(1), 2), opt(2, aa(2), 1), opt(3, await person(10), 0)] } } }],
+      ['auto_attendant', aa(2), 'Sales', { Identity: aa(2), DefaultCallFlow: { Id: 'cf', Menu: { MenuOptions: [opt(100, await person(20), 0)] } } }],
+      ['call_queue', cq(1), 'Support', { Identity: cq(1), Agents: agents.map((ObjectId) => ({ ObjectId })) }],
+      ...Array.from({ length: 200 }, (_, i): [string, string, string, Record<string, unknown>] => ['call_queue', cq(100 + i), `Other queue ${i}`, { Identity: cq(100 + i), Agents: [{ ObjectId: agents[i % 150] }] }]),
+    ];
+    for (const [type, key, name, data] of voiceApps) {
+      await c.s.insertInto('tenant_objects').values({ object_type: type, object_key: key, display_name: name, data: JSON.stringify(data) } as never).execute();
+    }
     await sql`analyze ${tbl('tenant_users')}`.execute(handle.db);
     await sql`analyze ${tbl('tenant_objects')}`.execute(handle.db);
   }, 300_000);
@@ -86,5 +102,25 @@ describe.skipIf(!process.env.LIST_SPEED)('Discovery Users list at 50,000 users',
       order by lower(nullif(btrim((u.department)::text), '')) asc nulls last, u.id limit 50`.execute(handle.db);
     process.stdout.write(plan.rows.map((r) => r['QUERY PLAN']).join('\n'));
     expect((await svc.listUsers(c.t, q({}))).total).toBe(USERS);
+  }, 300_000);
+
+  it('prints the call flow lookup timing', async () => {
+    const root = await c.s.selectFrom('tenant_objects').select('id').where('object_key', '=', 'a0000000-0000-4000-8000-000000000001').executeTakeFirstOrThrow();
+    const body = tenantDiscoveryLookupSchema.parse({ from: root.id, follow: true });
+    const lookupMs = await time(() => svc.lookup(c.t, body));
+    // What the dialog did before: every page of the users list, 200 at a time (and the same again for each kind of voice app).
+    const t0 = performance.now();
+    let pages = 0;
+    for (let page = 1; ; page++) {
+      const res = await svc.listUsers(c.t, tenantObjectsQuerySchema.parse({ includeDisabled: 'true', limit: '200', page: String(page) }));
+      pages++;
+      if (page * 200 >= res.total) break;
+    }
+    const pagesMs = Math.round(performance.now() - t0);
+    process.stdout.write(`\nCall flow names, ${USERS.toLocaleString()} users:\n${'one lookup (follow)'.padEnd(40)} ${String(lookupMs).padStart(6)} ms\n${`every users page (${pages} requests)`.padEnd(40)} ${String(pagesMs).padStart(6)} ms\n`);
+    const found = await svc.lookup(c.t, body);
+    expect(found.callQueues.map((r) => r.display_name)).toEqual(['Support']);
+    expect(found.autoAttendants.map((r) => r.display_name)).toEqual(['Main line', 'Sales']);
+    expect(found.users).toHaveLength(152);
   }, 300_000);
 });

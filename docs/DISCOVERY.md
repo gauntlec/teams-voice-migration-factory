@@ -127,9 +127,38 @@ the headings, filters and chips behave, and which columns each list offers, is i
 every row and sort and filter in the browser with the same headings. The column headings stay on screen while the rows
 scroll.
 
-The call flow dialog (Voice apps > Call flow) still reads every page of users, auto attendants, call queues, schedules
-and resource accounts to put names on call targets. That is a lookup, not a list a person pages through, so it was left
-as it is; on a very big tenant it is the slow part of opening a call flow.
+The call flow dialog (Voice apps > Call flow) is a lookup, not a list a person pages through: it reads only what the diagram
+names, in one request (see "Names for a call flow" below).
+
+## Names for a call flow
+
+The Call flow dialog (Voice apps > Call flow) puts names on every box: the auto attendants and call queues a call goes to, the
+people, the schedules and the resource account behind a front door. Teams names each of these by its object id, so the dialog
+asks for just those ids in one request instead of reading every page of every list (on a 50,000-user customer that was about 250
+requests each time a call flow was opened; it is now one, plus the group names a queue already looked up).
+
+`POST /t/:tenantId/tenant-discovery/lookup` (`tenantdiscovery:read`, like every Discovery route; only this customer's data):
+
+| Field | What it does |
+|---|---|
+| `ids` | Up to 500 object ids. More is refused (400): send them in parts. Each id is tried as a person's Entra object id, an auto attendant's or call queue's Identity, one of a voice app's resource accounts (its `ApplicationInstances`), a schedule id and a resource account's object id. Case does not matter. |
+| `from` | A voice app (`tenant_objects.id` of an auto attendant or call queue, removed or not). Every object id in its settings is looked up too. 404 if it is not in Discovery. |
+| `follow` | Keep going: look up the ids in the voice apps found, then in the ones those lead to, until nothing new turns up (at most 25 rounds and 20,000 ids; past that `truncated` is true). |
+
+It answers `{autoAttendants, callQueues, schedules, resourceAccounts, users, truncated}`. Removed objects and people are left out, as
+the lists leave them out; disabled people are included, so a call flow that still names one shows their UPN. An id that is not found
+is simply missing, and the diagram shows it as it always has: a person as `User (1a2b3c4d…)`, a voice app not at all.
+
+The dialog asks with `from` set to the voice app it shows. An auto attendant also sets `follow`, because its diagram follows every
+attendant its menus lead to (and draws the queues they reach, and where those queues send calls). A call queue does not: its diagram
+only names the people and voice apps in its own settings. The ids are every object id (GUID) in the settings (`liveObjectIdsIn`),
+so the lookup returns everything the diagram reads and the diagram comes out the same as when it read every list
+(`buildLiveCallFlowGraph` in `packages/shared/src/discovery-lookup.ts`; tested in `tests/db/src/discovery/call-flow-lookup.db.test.ts`).
+People are found through an index on `lower(entra_id)` (migration 0114). With 50,000 people the lookup for an attendant, a queue of
+150 agents and a second attendant takes a few milliseconds (`LIST_SPEED=1` speed test in `tests/db/src/lists`).
+
+Design & Build's own call flow, for a voice app it reaches in Teams, still reads Discovery's lists page by page; it can move to the
+same lookup.
 
 ## Microsoft 365 groups
 

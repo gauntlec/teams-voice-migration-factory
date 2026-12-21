@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards, ParseUUIDPipe } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, UseGuards, ParseUUIDPipe } from '@nestjs/common';
 import {
   can,
   startConnectionSchema,
@@ -10,6 +10,8 @@ import {
   tenantResourceAccountsImportSchema,
   tenantResourceAccountsPreviewQuerySchema,
   tenantUserLookupSchema,
+  tenantDiscoveryLookupSchema,
+  type TenantDiscoveryLookupQuery,
   tenantUserCompareSchema,
   type TenantUserCompareQuery,
   tenantUsersImportSchema,
@@ -190,6 +192,17 @@ export class TenantDiscoveryController {
     @Query(new ZodBody(tenantObjectsQuerySchema)) q: TenantObjectsQuery,
   ) {
     return this.svc.listObjects(t, q);
+  }
+
+  /**
+   * The names a call flow diagram needs, by id (at most 500 a call): auto attendants, call queues, schedules, resource accounts and
+   * people. `from` starts at a voice app; `follow` goes on through the voice apps it leads to. One call instead of every page of every list.
+   */
+  @Post('lookup')
+  @HttpCode(200)
+  @RequirePermission('tenantdiscovery:read')
+  lookup(@TenantCtx() t: TenantContext, @Body(new ZodBody(tenantDiscoveryLookupSchema)) body: TenantDiscoveryLookupQuery) {
+    return this.svc.lookup(t, body);
   }
 
   @Get('objects/:id')

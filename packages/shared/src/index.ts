@@ -12,6 +12,7 @@ export * from './deployment-status';
 export * from './deployment-live';
 export * from './aa-live-parse';
 export * from './call-flow-graph';
+export * from './discovery-lookup';
 export * from './color';
 export * from './site-match';
 export * from './wizard';

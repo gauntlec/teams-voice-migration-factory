@@ -4,7 +4,7 @@ import { Badge, Button, Card, Checkbox, DialogActions, DialogBody, DialogContent
 import { Dialog } from '../../components/AppDialog';
 import { EyeRegular } from '@fluentui/react-icons';
 import { Link as RouterLink } from 'react-router';
-import { buildAutoAttendantFlowGraphFromLive, buildCallQueueFlowGraphFromLive, isCommonAreaPhone, liveCallQueueGroupIds, TENANT_OBJECT_TYPE_LABELS, TENANT_POLICY_TYPE_LABELS, TENANT_POLICY_TYPES, tenantPolicyColumnKey, type ListFilterKind, type Paginated, type TenantEndpoint, type TenantObject, type TenantObjectType, type TenantPolicySummary, type TenantUserSummary, type TenantGroupSummary } from '@tvmf/shared';
+import { buildLiveCallFlowGraph, isCommonAreaPhone, liveCallQueueGroupIds, TENANT_OBJECT_TYPE_LABELS, TENANT_POLICY_TYPE_LABELS, TENANT_POLICY_TYPES, tenantPolicyColumnKey, type ListFilterKind, type Paginated, type TenantEndpoint, type TenantObject, type TenantObjectType, type TenantDiscoveryLookup, type TenantPolicySummary, type TenantUserSummary, type TenantGroupSummary } from '@tvmf/shared';
 import { api, ApiError } from '../../api';
 import { useAuth } from '../../auth';
 import { CallFlowDiagram } from '../../components/CallFlowDiagram';
@@ -13,7 +13,7 @@ import { ListHeaderCell, useClientList, useServerList, type FilterChoice, type S
 import { LoadError } from '../../components/records';
 import { useDebounced } from '../../hooks/useDebounced';
 import { useGroupNames } from '../../hooks/useGroupNames';
-import { useStyles, fmt, Pager, JsonDialog, str, fetchAllPages } from './discoveryShared';
+import { useStyles, fmt, Pager, JsonDialog, str } from './discoveryShared';
 import { HistoryButton } from './history';
 import { AddToSiteDialog, useRowSelection, type AddItem } from './addToSite';
 import { SuggestedSiteCell, useSiteSuggestions } from './siteSuggestions';
@@ -32,87 +32,24 @@ const useLocalStyles = makeStyles({
 });
 
 
+/**
+ * The "as-is" call flow diagram for one live auto attendant or call queue, from this tenant's Discovery snapshot (Design & Build draws the
+ * "as-designed" one). An attendant's menus are followed through every attendant they lead to, and each target is named from one lookup.
+ */
 function LiveCallFlowDialog({ base, type, row, onClose }: { base: string; type: 'auto_attendant' | 'call_queue'; row: TenantObject; onClose: () => void }) {
   const ls = useLocalStyles();
   const s = useStyles();
-  const needsSiblings = type === 'auto_attendant';
-  // Every page, not just the first 200: on a big tenant a menu option or
-  // agent beyond the first page would otherwise show as a raw id.
-  const aaQ = useQuery({
-    queryKey: ['tdisc', 'callflow-aa-all', base],
-    queryFn: () => fetchAllPages<TenantObject>(`${base}/objects?type=auto_attendant`),
+  // One request for just what this call flow names (POST .../lookup), not every page of every list: an attendant follows every voice app
+  // its menus lead to; a queue needs only the people and voice apps in its own settings.
+  const lookupQ = useQuery({
+    queryKey: ['tdisc', 'callflow-lookup', base, row.id],
+    queryFn: () => api<TenantDiscoveryLookup>(`${base}/lookup`, { method: 'POST', body: JSON.stringify({ from: row.id, follow: type === 'auto_attendant' }) }),
   });
-  const cqQ = useQuery({
-    queryKey: ['tdisc', 'callflow-cq-all', base],
-    queryFn: () => fetchAllPages<TenantObject>(`${base}/objects?type=call_queue`),
-  });
-  const schedQ = useQuery({
-    queryKey: ['tdisc', 'callflow-sched-all', base],
-    queryFn: () => fetchAllPages<TenantObject>(`${base}/objects?type=schedule`),
-    enabled: needsSiblings,
-  });
-  // The tenant's resource accounts: an attendant's ApplicationInstances are their object ids, so the front door can name its account and number.
-  const raQ = useQuery({
-    queryKey: ['tdisc', 'callflow-ra-all', base],
-    queryFn: () => fetchAllPages<TenantObject>(`${base}/objects?type=resource_account`),
-    enabled: needsSiblings,
-  });
-  const usersQ = useQuery({
-    queryKey: ['tdisc', 'callflow-users-all', base],
-    // disabled accounts too: a call flow can still name one, and it should show its UPN rather than an id
-    queryFn: () => fetchAllPages<TenantUserSummary>(`${base}/users?includeDisabled=true`),
-  });
-
-  // Get-CsAutoAttendant/Get-CsCallQueue's own CallTarget/Agent ObjectId
-  // fields are tenant_users.entra_id, not object_id - matching on the wrong
-  // column silently resolved nothing.
   // A queue's group agents are named from Discovery's group list, through the same map (an attendant's queues show their ids).
   const groupNames = useGroupNames(base.match(/^\/t\/([^/]+)/)?.[1], type === 'call_queue' ? liveCallQueueGroupIds(row.data) : []);
-  const usersByEntraId = useMemo(
-    () => new Map([...(usersQ.data?.items ?? []).filter((u) => u.entra_id).map((u) => [u.entra_id!.toLowerCase(), u.upn] as [string, string]), ...Object.entries(groupNames)]),
-    [usersQ.data, groupNames],
-  );
-
-  const resourceAccountsByObjectId = useMemo(
-    () =>
-      new Map(
-        (raQ.data?.items ?? []).map((o) => [
-          o.object_key.toLowerCase(),
-          {
-            name: o.display_name ?? null,
-            upn: typeof o.data.UserPrincipalName === 'string' ? o.data.UserPrincipalName : null,
-            number: typeof o.data.PhoneNumber === 'string' && o.data.PhoneNumber ? o.data.PhoneNumber : null,
-          },
-        ]),
-      ),
-    [raQ.data],
-  );
-
-  const graph = useMemo(() => {
-    if (type === 'call_queue') {
-      // Siblings name a Forward-to-voice-app target; drawn without them until they load.
-      const siblings =
-        aaQ.data && cqQ.data
-          ? {
-              autoAttendants: aaQ.data.items.map((o) => ({ name: o.display_name ?? o.object_key, data: o.data })),
-              callQueues: cqQ.data.items.map((o) => ({ name: o.display_name ?? o.object_key, data: o.data })),
-            }
-          : undefined;
-      return buildCallQueueFlowGraphFromLive({ name: row.display_name ?? row.object_key, data: row.data }, usersByEntraId, siblings);
-    }
-    if (!aaQ.data || !cqQ.data || !schedQ.data) return null;
-    return buildAutoAttendantFlowGraphFromLive(
-      { name: row.display_name ?? row.object_key, data: row.data },
-      aaQ.data.items.map((o) => ({ name: o.display_name ?? o.object_key, data: o.data })),
-      cqQ.data.items.map((o) => ({ name: o.display_name ?? o.object_key, data: o.data })),
-      schedQ.data.items.map((o) => ({ key: o.object_key, data: o.data })),
-      usersByEntraId,
-      resourceAccountsByObjectId,
-    );
-  }, [type, row, aaQ.data, cqQ.data, schedQ.data, usersByEntraId, resourceAccountsByObjectId]);
-
-  const loading = (needsSiblings && (aaQ.isLoading || cqQ.isLoading || schedQ.isLoading || raQ.isLoading)) || usersQ.isLoading;
-  const loadError = ((needsSiblings ? (aaQ.error ?? cqQ.error ?? schedQ.error) : null) ?? usersQ.error) as Error | null;
+  const graph = useMemo(() => (lookupQ.data ? buildLiveCallFlowGraph(type, row, lookupQ.data, groupNames) : null), [type, row, lookupQ.data, groupNames]);
+  const loading = lookupQ.isLoading;
+  const loadError = lookupQ.error as Error | null;
 
   return (
     <Dialog open onOpenChange={(_, d) => !d.open && onClose()}>
