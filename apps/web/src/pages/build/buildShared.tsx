@@ -1,7 +1,8 @@
 import { Badge, Tab , makeStyles } from '@fluentui/react-components';
 import { CheckmarkCircleRegular, WarningRegular } from '@fluentui/react-icons';
-import { AA_SUPPORTED_LANGUAGES, AA_TIME_ZONES, VOICEMAIL_PROMPT_LANGUAGES, validationIssues, type BuildRowValidation, type CallDelegate, type CallForwardingSettings, type PickupGroupSettings } from '@tvmf/shared';
+import { AA_SUPPORTED_LANGUAGES, AA_TIME_ZONES, VOICEMAIL_PROMPT_LANGUAGES, type BuildRowValidation, type CallDelegate, type CallForwardingSettings, type PickupGroupSettings } from '@tvmf/shared';
 import { type Choice, type ColumnDef, type Row } from '../../components/records';
+import { validationBadgeState } from '../../lib/designBuildRow';
 
 const useLocalStyles = makeStyles({
   ml6: { marginLeft: '6px' },
@@ -43,26 +44,26 @@ export function ValidationBadge({ v }: { v: BuildRowValidation | null }) {
       </Badge>
     );
   }
-  const list = validationIssues(v);
-  const issues = list.length;
+  const { open, title: issuesTitle } = validationBadgeState(v);
+  const issues = open.length;
   // Renames aren't a real issue - deployment always resolves the live name
   // via policy_ids regardless - but still worth surfacing so the stale
   // display text next to it isn't mistaken for what will actually deploy.
   if (issues === 0) {
-    const renameTitle = v.renamedPolicies.map((p) => `${p.label}: policy was renamed to "${p.liveName}" - refresh to sync`).join('\n');
+    const renameLines = v.renamedPolicies.map((p) => `${p.label}: policy was renamed to "${p.liveName}" - refresh to sync`);
+    const title = [...renameLines, ...(issuesTitle ? [issuesTitle] : [])].join('\n') || undefined;
     return v.renamedPolicies.length ? (
-      <Badge appearance="tint" color="informative" title={renameTitle}>
+      <Badge appearance="tint" color="informative" title={title}>
         {v.renamedPolicies.length} renamed
       </Badge>
     ) : (
-      <Badge appearance="tint" color="success" icon={<CheckmarkCircleRegular />}>
+      <Badge appearance="tint" color="success" icon={<CheckmarkCircleRegular />} title={title}>
         matches
       </Badge>
     );
   }
-  const title = list.map((i) => i.detail).join('\n');
   return (
-    <Badge appearance="tint" color="warning" icon={<WarningRegular />} title={title}>
+    <Badge appearance="tint" color="warning" icon={<WarningRegular />} title={issuesTitle}>
       {issues} issue{issues === 1 ? '' : 's'}
     </Badge>
   );
