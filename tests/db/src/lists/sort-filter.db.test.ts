@@ -16,7 +16,7 @@ let build: BuildService;
 let tel: TelephonyService;
 let siteId: string;
 
-type Item = { id: string; upn: string; display_name?: string | null };
+type Item = { id: string; upn: string; display_name?: string | null; e164?: string };
 
 /** Every page of a list, read `limit` at a time, as the web would page through it. */
 async function allPages(read: (page: number) => Promise<{ items: unknown[]; total: number }>) {
@@ -216,7 +216,7 @@ describe('Site Data users and common area phones', () => {
     const byHolder = await allPages((page) => tel.listNumbers(c.t, dq({ sort: 'holder', page: String(page), limit: '1' })));
     expect(byHolder.rows.map((r) => r.e164)).toEqual(['+442079460003', '+442079460001', '+442079460002']);
     const bob = await tel.listNumbers(c.t, dq({ 'f.holder': 'bob' }));
-    expect((bob.items as Item[]).map((r) => r.e164)).toEqual(['+442079460001']);
+    expect(bob.items.map((r) => r.e164)).toEqual(['+442079460001']);
     await expect(tel.listNumbers(c.t, dq({ 'f.status': 'assigned' }))).rejects.toThrow(BadRequestException);
   });
 });
