@@ -14,7 +14,7 @@
   "dependencies": {
     "@tvmf/db": "0.1.0",
     "@tvmf/shared": "0.1.0",
-    "bullmq": "5.81.5",
+    "bullmq": "6.9.0",
     "dotenv": "16.4.5",
     "ioredis": "5.11.1",
     "kysely": "0.29.6",
